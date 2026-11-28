@@ -602,6 +602,8 @@ class ReferenceBank:
         None when there is no aligner or it cannot tell.  A saying it cannot hear is not one to copy: the model copies the mumble ("nineteen ninety four" said as "nin'teen nin'ty four": 0.04)."""
         if self.aligner is None:
             return None
+        if re.search(r"[A-Z]{2,}", str(name_text)):          # a name with a spelled acronym in it (ActionSA, EFF, SABC): the speaker says the letter names ("ess ay") and the aligner looks for the letters (s, a), so every saying of it scores near 0 (ActionSA 0.02-0.06 at the reporter's "Action SA"): it cannot tell, and a name it cannot tell about is kept, as the ear had it (prod-y1: priming ActionSA was fine; the floor sent it to the dictionary's "Akshen Es Ey", three words)
+            return None
         key = (a, z, name_text)
         if key not in self._clarity:
             value = None
@@ -1816,6 +1818,8 @@ MIX_MIN_FADE_S = 0.03          # the shortest cross-fade, in a silence too short
 MIX_EXTEND_WORDS = 2           # a stretch with no quiet pair beside it takes the next word too, at most this many times a side
 MIX_ONSET_S = 0.04             # where the next word has no room beside the name, a join is made this far into it, past its first sound
 MIX_PAUSE_KEEP_S = 0.04        # a pause is shortened to this at the least
+MIX_MIN_ENV_CORR = 0.4         # a join with speech in both tracks whose loudness shapes agree less than this is not the same moment of the words (prod-y8 unit 2, after i-ActionSA: 0.20, and the listener heard "izalwa" for yazalwa); every other join of that job was 0.54-0.98
+MIX_SPEECH_AT_JOIN = 0.25      # the level at a join, against the track's speech level, from which there is speech there to compare (a join in a pause has nothing to disagree about)
 
 
 def _quietest(audio: np.ndarray, rate: int, t0: float, t1: float) -> int:
@@ -2092,8 +2096,15 @@ def mix_word_run(part: np.ndarray, rate: int, times: Sequence[Mapping[str, Any] 
                 return (best[1], best[2], best[3])
         return None
 
+    def weak(found: tuple[int, int, int] | None) -> bool:
+        """A pair of quiet points that exists but is not the same moment of the words: speech in both tracks there, and their loudness shapes disagree.  It is treated as no pair, so the next word is taken and the join made after it."""
+        if not found:
+            return False
+        probe = sync_join(part, found[0], snippet, found[1], rate, found[2])
+        return min(float(probe["level_host"]), float(probe["level_snippet"])) >= MIX_SPEECH_AT_JOIN and float(probe["env_corr"]) < MIX_MIN_ENV_CORR
+
     found_before, found_after = join_between("before"), join_between("after")
-    if found_after is None and extend > 0 and last + 2 < len(times) and last + 2 < len(snippet_times) and s_last + 2 < len(snippet_times) and times[last + 2] and snippet_times[s_last + 2]:
+    if (found_after is None or weak(found_after)) and extend > 0 and last + 2 < len(times) and s_last + 2 < len(snippet_times) and times[last + 2] and snippet_times[s_last + 2]:          # the host's word index and the primed sentence's are different counts (the host carries the lead sentences): each is checked against its own list
         return mix_word_run(part, rate, times, first, last + 1, snippet, snippet_times, s_first, s_last + 1, opens_sentence, sync, notes, extend - 1)          # no quiet pair after the name (the voice ran it into the next word): the next word is taken too, and the join is made after it
     if found_before is None and not opens_sentence and extend > 0 and first >= 2 and s_first >= 2 and times[first - 2] and snippet_times[s_first - 2]:
         return mix_word_run(part, rate, times, first - 1, last, snippet, snippet_times, s_first - 1, s_last, opens_sentence, sync, notes, extend - 1)
@@ -2232,6 +2243,7 @@ class OmniVoiceTTSBackend:
         self.splice_refine = False          # a splice cuts where the two generations look alike, matches the name's level to its host and blends with equal power
         self.source_clarity_min = SOURCE_CLARITY_MIN          # a name the aligner cannot hear in the speaker's saying is left to the dictionary's respelling (ReferenceBank._audible); 0 primes every name the speaker says
         self.primer_align = True            # the names the speaker says are cut from their audio at the edges the aligner finds from the name's spelling, not at the recogniser's word times
+        self.spread_slack = False           # the time a unit's speech leaves short of its window goes into the joins between its spans, as pauses (the finish sets it; the agent's own measurements do not)
         self.pace_from_match = False        # each unit is cloned from the speaker's one reference, and its pace is pinned to what its matching clip says (ReferenceBank.pace_ratio)
         self.reference_per_unit = False     # each unit is cloned from the clip that matches its own delivery, not one clip for the speaker (ReferenceBank._unit_key); the listener's per-speaker choice is not used
         self.name_alone = True              # every name of a sentence is primed alone (a primed sentence for each name: narrow_primer); False: one primer carries all the names of the span
@@ -2283,6 +2295,8 @@ class OmniVoiceTTSBackend:
         backend.splice_mix = (env.get("OMNIVOICE_SPLICE_MIX") or "1").strip().lower() not in {"0", "false", "no", "off"}
         backend.reference_per_unit = (env.get("OMNIVOICE_REFERENCE_PER_UNIT") or "0").strip().lower() in {"1", "true", "yes", "on"}
         backend.pace_from_match = (env.get("OMNIVOICE_PACE_FROM_MATCH") or "0").strip().lower() in {"1", "true", "yes", "on"}
+        spread = (env.get("OMNIVOICE_SPREAD_SLACK") or "").strip()          # "all", or the ids of the units whose shortfall goes into pauses ("u-03,u-04")
+        backend.spread_slack = True if spread.lower() == "all" else frozenset(x.strip() for x in spread.split(",") if x.strip())
         backend.splice_sync = (env.get("OMNIVOICE_SPLICE_SYNC") or "1").strip().lower() not in {"0", "false", "no", "off"}
         backend.splice_inside_prefix = (env.get("OMNIVOICE_SPLICE_INSIDE_PREFIX") or "").strip().lower() in {"1", "true", "yes", "on"}
         backend.splice_phrases = (env.get("OMNIVOICE_SPLICE_PHRASES") or "").strip().lower() in {"1", "true", "yes", "on"}
@@ -2395,6 +2409,58 @@ class OmniVoiceTTSBackend:
         except Exception:                      # noqa: BLE001 - where to cut is an improvement, never a reason a unit cannot be spoken
             return None
 
+    SLACK_SHARE = 0.7              # of the time left, this much is spent on pauses (the estimate is good to about 3%: the rest keeps a long take from overrunning)
+    SLACK_MIN_S = 0.3              # less than this is left as it is
+    SLACK_GAP_MAX_MS = 1500        # no join is made longer than this
+    SLACK_JOIN_BASE_MS = 400       # every join takes a share, a longer one (the source speaker's pause) a larger share
+
+    def _spread_active(self, group: Mapping[str, Any]) -> bool:
+        """Whether this unit's shortfall goes into pauses: every unit when ``spread_slack`` is True, else only the units named in it (a repair run's own units: the ones the agent wrote for natural density)."""
+        flag = self.spread_slack
+        if flag is True:
+            return True
+        return bool(flag) and str(group.get("group_id") or group.get("item_id") or "") in flag
+
+    def spread_pause_ms(self, group: Mapping[str, Any], voice_info: Mapping[str, Any], job_root: Path | str | None, shortfall_ms: int) -> int:
+        """How much of ``shortfall_ms`` the render will put into the pauses between this unit's spans (what _spread_slack does), so that the score can leave it out of the dead air: 0 for a unit that does not
+        spread, with one span, or short by less than SLACK_MIN_S; else the share it spends, held to the room its joins have."""
+        if not self._spread_active(group) or shortfall_ms < 1000 * self.SLACK_MIN_S:
+            return 0
+        try:
+            spans, gaps = self.plan(group, voice_info, job_root)
+        except Exception:                                  # noqa: BLE001 - no plan, no pauses counted
+            return 0
+        joins = len(spans) - 1
+        if joins < 1:
+            return 0
+        room = sum(max(0, self.SLACK_GAP_MAX_MS - (int(gaps[i]) if i < len(gaps) else 0)) for i in range(joins))
+        return int(min(self.SLACK_SHARE * shortfall_ms, room))
+
+    def _spread_slack(self, group: Mapping[str, Any], spans: Sequence[str], gaps: Sequence[int], job_root: Path | str | None) -> list[int]:
+        """The joins between a unit's spans with the time its speech leaves short of the window put into them: a unit whose words were chosen for how they sound and not to fill the window is shorter than it, and
+        silence at the end of the unit is heard as the unit stopping while the speaker is still on screen; between the sentences it is a pause, as the source speaker makes.  Off unless ``spread_slack``."""
+        gaps = [int(g) for g in gaps]
+        if not self._spread_active(group) or len(spans) < 2:
+            return gaps
+        try:
+            start = int(group.get("start_ms") or 0)
+            end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
+            slack = (end - start) / 1000.0 - float(self.estimate_seconds(group, {}, job_root))
+        except Exception:                                  # noqa: BLE001 - no estimate: the joins stay as they are
+            return gaps
+        if slack < self.SLACK_MIN_S:
+            return gaps
+        joins = max(0, len(spans) - 1)
+        room = [max(0, self.SLACK_GAP_MAX_MS - (gaps[i] if i < len(gaps) else 0)) for i in range(joins)]
+        weights = [((gaps[i] if i < len(gaps) else 0) + self.SLACK_JOIN_BASE_MS) if room[i] else 0 for i in range(joins)]
+        total = sum(weights)
+        if not total:
+            return gaps
+        out = list(gaps) + [0] * (joins - len(gaps))
+        for i in range(joins):
+            out[i] = int(round(out[i] + min(room[i], 1000.0 * self.SLACK_SHARE * slack * weights[i] / total)))
+        return out
+
     def pinned_ratio(self, bank: "ReferenceBank", group: Mapping[str, Any]) -> tuple[float, dict[str, Any]]:
         """The pace to pin to a unit (ReferenceBank.pace_ratio) and what it was made of.  Exactly what the unit's matching clip says: a unit that this pace makes overrun its window is for the agent to fit by
         writing for the pace (its length estimate uses the same ratio), not for the pace to be bent to hide it."""
@@ -2411,6 +2477,7 @@ class OmniVoiceTTSBackend:
         MAX_TAKES times and the best take of each span is kept (voice_takes); the spans are joined over the source's room tone, not digital silence.  When even the best takes leave a lot of the
         voice's own silence inside the speech, one more synthesis is made with the next-best reference clip and used if it scores better overall."""
         from . import voice_takes as vt
+        gaps = self._spread_slack(group, spans, gaps, job_root)
 
         bank = self.bank_for(job_root)
         ranked = bank.ranked(str(group.get("speaker_id") or ""), int(group.get("start_ms") or 0),

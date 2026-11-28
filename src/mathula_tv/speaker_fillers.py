@@ -111,9 +111,11 @@ def _letters(text: str) -> int:
     return sum(ch.isalpha() for ch in re.sub(r"~\w+", "", text))
 
 
-def budget_rows(items: Sequence[Mapping[str, Any]], unit_ids: Iterable[str], estimate_ms: Any) -> list[dict[str, Any]]:
+def budget_rows(items: Sequence[Mapping[str, Any]], unit_ids: Iterable[str], estimate_ms: Any, measure_ms: Any = None) -> list[dict[str, Any]]:
     """For each named unit: its window, the length its text is estimated to take (``estimate_ms(text, speaker_id, start_ms, end_ms)``, the free estimate with the unit's own pinned pace),
-    how far short of the window or over it that is, and how many letters would close the gap at that pace (positive: add, negative: cut)."""
+    how far short of the window or over it that is, and how many letters would close the gap at that pace (positive: add, negative: cut).  ``measure_ms`` (optional, same arguments) is the length of
+    the take of this text that is in the dub now: used when it answers, since the formula runs 2-4% high on some units (unit 2 of prod-y7: 47.2 s estimated, 46.0 s spoken, so it read "at its edge"
+    with 1.8 s of quiet), and the row says which it was."""
     wanted = {str(u) for u in unit_ids}
     rows: list[dict[str, Any]] = []
     for item in items:
@@ -122,14 +124,20 @@ def budget_rows(items: Sequence[Mapping[str, Any]], unit_ids: Iterable[str], est
         text = str(item.get("zulu_text") or item.get("text") or "")
         start, end = int(item["start_ms"]), int(item["end_ms"])
         speaker = str(item.get("speaker_id") or "SPEAKER_00")
-        estimated = estimate_ms(text, speaker, start, end)
+        measured = None
+        if measure_ms is not None:
+            try:
+                measured = measure_ms(text, speaker, start, end)
+            except Exception:  # noqa: BLE001 - no take to measure: the formula answers
+                measured = None
+        estimated = measured or estimate_ms(text, speaker, start, end)
         if not estimated or not _letters(text):
             continue
         window = end - start
         letters_per_s = _letters(text) / (estimated / 1000.0)
         gap_s = (window - estimated) / 1000.0
         rows.append({"item_id": str(item["item_id"]), "speaker_id": speaker, "window_s": round(window / 1000.0, 1), "estimated_s": round(estimated / 1000.0, 1), "gap_s": round(gap_s, 1),
-                     "letters_now": _letters(text), "letters_to_change": int(round(gap_s * letters_per_s)), "letters_within": max(2, int(round(0.5 * letters_per_s)))})
+                     "letters_now": _letters(text), "letters_to_change": int(round(gap_s * letters_per_s)), "letters_within": max(2, int(round(0.5 * letters_per_s))), "measured": bool(measured)})
     return rows
 
 
@@ -137,16 +145,18 @@ def budget_note(rows: Sequence[Mapping[str, Any]], fillers: Mapping[str, Sequenc
     """The part of a repair task message that says, for each unit in scope, what to write: how many letters to add or cut to reach its window, and the speaker's own padding words."""
     if not rows:
         return ""
-    lines = ["Each unit in scope and what it needs (OmniVoice's length formula at the pace this unit will be spoken at; good to about 2%): "]
+    lines = ["Each unit in scope and what it needs (the length of the take that is in the dub now where it is marked measured, else OmniVoice's length formula at the pace the unit is spoken at, good to about 2-3%): "]
     for row in rows:
-        if row["gap_s"] >= 0.3:
-            need = f"{row['gap_s']:.1f} s short: ADD about {row['letters_to_change']} letters"
-        elif row["gap_s"] <= -0.1:
-            need = f"{-row['gap_s']:.1f} s over: CUT about {-row['letters_to_change']} letters"
+        change, within = row["letters_to_change"], row["letters_within"]
+        if change >= within:
+            need = f"{row['gap_s']:.1f} s short: ADD about {change} letters"
+        elif change <= -within:
+            need = f"{-row['gap_s']:.1f} s over its window: CUT about {-change} letters"
         else:
             need = "already at its edge: leave it"
-        lines.append(f"{row['item_id']} {row['speaker_id']} ({row['window_s']} s window, {row['estimated_s']} s now, {row['letters_now']} letters): {need}, to land within about {row['letters_within']} letters of that.")
-    speakers = {row["speaker_id"] for row in rows if row["gap_s"] >= 0.3}
+        lines.append(f"{row['item_id']} {row['speaker_id']} ({row['window_s']} s window, {row['estimated_s']} s {'measured' if row.get('measured') else 'estimated'}, {row['letters_now']} letters): {need}, to land within about {within} letters of that.")
+    lines.append("Where a unit is short, one of the speaker's own filling words comes first (below); only if none fits well is the time left over, and the renderer then puts it in the pauses between the sentences: a pause is the last resort, not the plan.  Where a unit is over, shorten it the way Isolezwe would say the same news (look at human_translations and attested_zulu); how a stretch sounds is for the ear, and no number here decides it.")
+    speakers = {row["speaker_id"] for row in rows if row["gap_s"] >= 0.3 and row["letters_to_change"] > 0}
     for speaker in sorted(speakers):
         own = list(fillers.get(speaker) or [])
         if own:

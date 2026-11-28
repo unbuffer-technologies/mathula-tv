@@ -125,3 +125,13 @@ def test_a_figure_after_its_prefix_is_sent_to_the_voice_with_the_prefix_apart():
     assert ab.separate_stems("ngo nineteen ninety-four")[0] == "ngo nineteen ninety-four"
     words = [{"start": 0.0, "end": 0.3}, {"start": 0.3, "end": 0.5}, {"start": 0.5, "end": 0.8}, {"start": 0.8, "end": 1.2}]
     assert ab.fold_words(words, [1, 3]) == [words[0], {"start": 0.3, "end": 1.2}]
+
+
+def test_a_one_letter_prefix_before_a_year_is_a_figure_like_any_other():
+    from mathula_tv import abbreviations as a
+
+    assert a.figure_split("u-nineteen-ninety-four") == ("u", ["nineteen", "ninety", "four"])          # Zulu news writes "kuze kube u-2015": it was left whole and the voice dragged it (1.9 s against 1.4 s)
+    assert a.figure_split("ngo-nineteen-ninety-four") == ("ngo", ["nineteen", "ninety", "four"])
+    assert a.figure_split("e-mail") is None and a.figure_split("u-turn") is None                      # a word that is not a run of number words is still not a figure
+    text, groups = a.separate_stems("kwaze kwaba u-nineteen-ninety-four.")
+    assert text == "kwaze kwaba u nineteen ninety-four." and groups == [1, 1, 3]

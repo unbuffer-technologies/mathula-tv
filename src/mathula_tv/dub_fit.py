@@ -126,6 +126,13 @@ def measure_text_fit(
     shortfall_ms = max(0, window_ms - measured_ms) if measured["direction"] == "expand" else 0
     free_gap_ms = int(geometry["free_gap_ms"])
     pad_ms = tail_pad_ms(shortfall_ms, free_gap_ms)
+    spread_ms = 0
+    pauses = getattr(tts, "spread_pause_ms", None)          # the voice puts a unit's shortfall into the pauses between its spans (omnivoice_tts spread_slack): not dead air
+    if callable(pauses) and shortfall_ms > pad_ms:
+        try:
+            spread_ms = int(pauses(group, voice_info, pronunciation_root, shortfall_ms - pad_ms))
+        except Exception:  # noqa: BLE001 - no plan, no pauses counted
+            spread_ms = 0
     return {
         "measured_ms": measured_ms,
         "window_ms": window_ms,
@@ -135,8 +142,9 @@ def measure_text_fit(
         "shortfall_pct": round(shortfall_ms / window_ms * 100.0, 2) if window_ms else 0.0,
         # The renderer closes a small shortfall with real trailing silence (see dub_padding).
         "tail_pad_ms": pad_ms,
-        "residual_shortfall_ms": shortfall_ms - pad_ms,
-        "residual_shortfall_pct": round((shortfall_ms - pad_ms) / window_ms * 100.0, 2) if window_ms else 0.0,
+        "spread_pause_ms": spread_ms,
+        "residual_shortfall_ms": shortfall_ms - pad_ms - spread_ms,
+        "residual_shortfall_pct": round((shortfall_ms - pad_ms - spread_ms) / window_ms * 100.0, 2) if window_ms else 0.0,
         "required_speed_percent": float(measured["required_speed_percent"]),
         "speed_fit_mode": measured["speed_fit_mode"],
         "rank": list(measured["rank"]),

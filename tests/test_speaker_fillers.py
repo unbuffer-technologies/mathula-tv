@@ -82,3 +82,26 @@ def test_a_speaker_with_few_filling_words_of_their_own_is_shown_what_conversatio
     assert "no filling words of their own" in note and "'ke' x161" in note and "kodwa ke manje" in note
     plenty = {"SPEAKER_01": [{"phrase": p, "count": 3, "example": "x"} for p in ("you know", "honestly", "obviously")]}
     assert "conversation say" not in sf.budget_note(rows, plenty, conversation)                     # three of their own: their own are used
+
+
+def test_a_measured_length_beats_the_estimate_and_the_note_says_which_it_used():
+    items = [{"item_id": "u-03", "speaker_id": "SPEAKER_02", "start_ms": 0, "end_ms": 47800, "zulu_text": "a" * 500}]
+    estimate = lambda text, speaker, start, end: 47230                                    # the formula says: at its edge
+    measure = lambda text, speaker, start, end: 46010                                     # the take in the dub says: 1.8 s short
+    rows = sf.budget_rows(items, ["u-03"], estimate, measure)
+    assert rows[0]["measured"] and rows[0]["estimated_s"] == 46.0 and rows[0]["gap_s"] == 1.8 and rows[0]["letters_to_change"] > 15
+    note = sf.budget_note(rows, {"SPEAKER_02": [{"phrase": "really", "count": 9, "example": "x"}, {"phrase": "honestly", "count": 3, "example": "x"}, {"phrase": "you know", "count": 3, "example": "x"}]})
+    assert "46.0 s measured" in note and "ADD about" in note and "'really' x9" in note
+    nothing = sf.budget_rows(items, ["u-03"], estimate, lambda *a: None)
+    assert not nothing[0]["measured"] and nothing[0]["estimated_s"] == 47.2                # no take to measure: the formula answers
+    broken = sf.budget_rows(items, ["u-03"], estimate, lambda *a: (_ for _ in ()).throw(RuntimeError("no voice")))
+    assert broken[0]["estimated_s"] == 47.2
+
+
+def test_the_note_orders_the_remedies_filling_word_then_pauses_and_sets_no_speed_limit():
+    items = [{"item_id": "u-03", "speaker_id": "SPEAKER_02", "start_ms": 0, "end_ms": 47800, "zulu_text": "a" * 600}]
+    rows = sf.budget_rows(items, ["u-03"], lambda *a: 46440, None)                                     # 1.4 s short
+    assert rows[0]["letters_to_change"] > 0 and "rate_now" not in rows[0]
+    note = sf.budget_note(rows, {"SPEAKER_02": [{"phrase": "really", "count": 9, "example": "x"}]})
+    assert "ADD about" in note and "'really' x9" in note and "a pause is the last resort" in note and "Isolezwe" in note
+    assert "letters a second" not in note and "robotic" not in note and "at most" not in note and "10.9" not in note          # no rate, no ceiling, no percentile

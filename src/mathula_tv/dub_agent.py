@@ -95,10 +95,14 @@ You work through tools and decide your own method. You are scored on three thing
    isiZulu: word pairs that never meet in the corpora although two common words would (usually a calque from the English: say it the way a speaker would), and units chopped into very short sentences.
    Sentences and commas. What matters most is that your Zulu starts and stops with the English speaker: the unit's window; inside it you are free to write the most fluent, best understood Zulu. Inside it, where the speaker's sentences end is a guide and a best effort, never
    a requirement: follow it when the Zulu runs naturally that way, and put a boundary somewhere else, or merge or split, whenever following it would break the flow of the Zulu. Fluent Zulu comes first, then
-   the speaker's boundaries. A comma marks something in the speech: a clause boundary Zulu writers mark (one clause ends and another with its own verb
+   the speaker's boundaries. The English is there for what it SAYS (every fact, name and number, and who says it), not for how it is said: the voice clones the speaker's cadence, pauses and breathing from the audio itself. Its commas, asides, clause order and sentence breaks record how the English was spoken and written; they are not instructions for the Zulu, so do not carry an English comma or an English aside into the Zulu because it stood there. The English speech boundaries you follow are where each stretch of speech starts and stops (the unit's window) and who speaks when, with every fact; within them the Zulu has maximum flexibility: it is built the way a Zulu speaker would say it, and punctuated the way that Zulu needs. A comma in your Zulu marks something in the Zulu: a clause boundary Zulu writers mark (one clause ends and another with its own verb
    begins, often before a connecting word such as kodwa, futhi, kanti), a name of address, an item in a list, an aside. It is never there to give the voice a breath: the voice takes its breaths from
    the structure of the sentence. When you are unsure whether a clause boundary takes a comma, ask punctuation_examples(word): real news
    sentences in which the word follows a comma and others in which it does not, so you see what real writers do. They are examples to read, not a rule and not a count.
+   What the voice does with a comma (measured on this voice with real news sentences, spoken with and without the comma; check_text shows it as comma_the_voice_may_not_pause_at). A comma is written for the reader's grammar, and the voice does not always agree with it: it takes its breaks from the structure of the sentence. It paused (0.2 to 0.3 s) at a comma after an adverb and after a possessive phrase before a conjunction or a noun, and between two complete sentences (0.16 to 0.62 s in 24 of 24 real pairs). It did not pause (0.06 to 0.10 s, an ordinary gap between two words) at a comma after a noun, a relative or a verb: before a verb (a subject phrase, a comma, its verb), before a conjunction ("dolobha, ngoba") or before another noun; and a full stop cut into a subject phrase and its verb was mostly ignored too. So an aside set between a subject and its verb is heard as part of the clause, run together, whatever the punctuation: the comma is correct to read and will not be heard. If a listener needs that break, give the voice a structural one (the aside as a sentence of its own, or after the verb) and keep every fact. Your choice; the ear decides. Look at every comma the flag names.
+   Arrangement. A listener hears a sentence once, so the order of its words and its commas decide whether they can follow it. When a sentence carries a long phrase, a clause set inside another, a chain
+   of possessives or a figure with its noun, write two to four arrangements (reorder, split into two sentences, move the comma), then read compare_wordings on them together, real_sentences for
+   how real writers put the same thing, and construction_search for how many real sentences build a phrase the way yours does (pattern by tags, so inflection does not hide it); keep the arrangement real Zulu supports and a listener can follow, and the same facts. These are free: ask in the same turn as your other lookups.
    Length by grammar. You know isiZulu's grammar and registers more widely than any one speaker does, so make that your length control: the language says one meaning at many lengths. {grammar_pointer}
    To shorten without losing a fact: let a verb extension carry what a phrase would (-el- "for/to/at", -is- "make do", -w- "by", -an- "each other"), leave out an emphatic pronoun the subject concord already carries unless
    the speaker stresses it, use the conjunctive verb form where a complement follows, turn a relative clause into a participial or an infinitive, take the shorter of two equally common words. To lengthen
@@ -131,11 +135,7 @@ You work through tools and decide your own method. You are scored on three thing
    1", "ngoJanuwari 5, 2027"), with the everyday borrowed month names (Novemba, Mashi, Disemba); never the English "of", the day-first order or an ordinal suffix. A time of day takes a colon, never a point:
    ngo-9:30, not ngo-9.30.
 
-   Pacing and punctuation. Punctuation tells the voice how the sentence is built. A comma marks a clause boundary, a name of address, a list item or an aside, and the voice takes a short breath there; a
-   full stop ends a thought, the voice falls, pauses and starts the next sentence fresh; an ellipsis ("...") is ignored. So punctuate by the structure of what you say (see Sentences and commas): nothing
-   inside a phrase that belongs together, a comma at a clause boundary, a full stop only where the thought turns. A full stop in the middle of a thought makes the line stilted. A hyphen joins the pieces
-   of one word and spacing inside a number or a name adds no silence, so do not split figures and names with commas; but after each percentage or amount followed by more words, a comma sets it off from
-   what follows.
+   Pacing and punctuation. The voice is a clone of the speaker: it takes its cadence, pauses and breathing from the speaker's own audio, not from your punctuation, so punctuation is for the Zulu reader and for the structure the voice reads in the sentence (see Sentences and commas for what was measured). An ellipsis is ignored. A hyphen joins the pieces of one word, and spacing inside a number or a name adds no silence, so do not split figures and names with commas. Where a listener needs time to take something in (a figure that carries the point), give it room by how you build the sentence (it ends its phrase, or the next thought is a sentence of its own), not by trusting a comma to pause.
 
    A conversation, not a text. Most clips are people talking to each other, each turn answering the one before and often handing over by name. open_clip says so (conversation). When a turn says the name
    of the other person in the conversation (`says_the_name_of`), the speaker is addressing that colleague: a name of address, not a second person in the story. Write it as Zulu writers write a name of
@@ -306,13 +306,54 @@ FOCUS_NOTE = ("THE SCOPE OF THIS RUN IS THESE UNITS ONLY: {units}. The listener 
               "even if it is flagged: leave it exactly as it is. ")
 
 
+FOCUS_ARRANGEMENT_NOTE = ("The listener also asked for these units to be re-read for how a person follows them on ONE hearing, not only for their length. For each sentence in scope that carries a long phrase, "
+                          "a clause set inside another, a chain of possessives or a comma you are unsure of, draft two to four arrangements (a different word order, the sentence split in two, the comma moved), "
+                          "then, in ONE turn with your other lookups, ask compare_wordings (all the variants together), construction_search (how many real news sentences build the phrase the way you did, found by tags and "
+                          "classes, so inflection does not hide them; give your own sentence as text to see its tags) and real_sentences (how real writers put the same idea). Keep the arrangement that real Zulu "
+                          "supports and a listener can follow, with every fact of the English and the window as the target. A sentence that is already clear stays as it is. ")
+
+
+FOCUS_ARRANGEMENT_SCOPE = ("THE SCOPE OF THIS RUN IS THESE UNITS ONLY: {units}. They are open for one reason: a comma in their Zulu sits at a boundary where this voice was measured not to pause, so the break "
+                           "that comma stands for will not be heard (listed below, with what was measured). Each unit already fits its window: keep it inside the window, but do not lengthen or shorten a unit for its "
+                           "own sake. A comma that is right for the Zulu can stay: the listener's ear decides, and a unit with nothing to change stays exactly as it is. Keep the meaning, the names and every number. "
+                           "Do NOT change any other unit, even if it is flagged. ")
+
+
+def focus_breaks_note(seed_items: list[dict[str, Any]], focus_units: list[str]) -> str:
+    """The commas of the units in scope that sit where the voice was measured not to pause, with the measurement, so the agent starts from the facts about its own text (see voice_breaks)."""
+    try:
+        from . import voice_breaks
+        from .config import load_settings
+
+        work_dir = Path(load_settings().work_dir)
+        lines = []
+        for item in seed_items:
+            if str(item.get("item_id")) not in focus_units:
+                continue
+            flag = voice_breaks.check(work_dir, str(item.get("zulu_text") or ""))
+            for note in (flag or {}).get("evidence", []):
+                lines.append(f"{item['item_id']}: \"{note['between']}\" ({note['boundary']}): {note['measured']}")
+        if not lines:
+            return ""
+        return "The flagged commas, and what was measured at each:\n" + "\n".join(lines) + "\n"
+    except Exception as error:  # noqa: BLE001 - evidence that cannot be built is not a reason a repair cannot start; never silent
+        print(f"[breaks] the flagged-commas note could not be built: {type(error).__name__}: {str(error)[:200]}", flush=True)
+        return ""
+
+
+def focus_arrangement_note() -> str:
+    """Opt-in (``MATHULA_FOCUS_ARRANGEMENT=1``): the repair re-opens its units for how they are heard, not only for their length.  The note names the tools and what they show; it picks nothing."""
+    return FOCUS_ARRANGEMENT_NOTE if os.environ.get("MATHULA_FOCUS_ARRANGEMENT") == "1" else ""
+
+
 def focus_budget_note(workbench: Any, seed_items: list[dict[str, Any]], focus_units: list[str]) -> str:
     """What each unit in scope needs, in letters, and the speaker's own padding words from the English: the work the agent would otherwise do in turns (estimate, reword, estimate again) done once, free.
     Nothing here picks the agent's words; a failure to build it leaves the task message as it was."""
     try:
         from .speaker_fillers import budget_note, budget_rows, fillers_by_speaker
 
-        rows = budget_rows(seed_items, focus_units, lambda text, speaker, start, end: workbench._text_ms(text, speaker, start, end)[0])
+        rows = budget_rows(seed_items, focus_units, lambda text, speaker, start, end: workbench._text_ms(text, speaker, start, end)[0],
+                           measure_ms=lambda text, speaker, start, end: workbench._measured_ms(text, speaker, start, end))
         from .attestation import resources_dir
         from .config import load_settings
         from .speaker_fillers import conversational_fillers
@@ -354,8 +395,12 @@ TRAINING MODE. This run is studied, not published: the people reading it want to
 turns); the only difference is what you write down. Everything you record is read by someone who does NOT read Zulu, so write it in English (Zulu only for the Zulu words themselves).
 - submit_dub takes choice_points: every place where you weighed two or more ways of saying something, or chose against a flag, a lesson, a tool's suggestion or the corpus. For each:
   {unit, english (the chunk), zulu (the form you chose, exactly as written in the unit), alternatives (the other forms you considered, with a few words on each), why (the reason, in English),
-  evidence (what you relied on or set aside: a tool result, a lesson, a measurement, the glossary, the speaker's pauses, your own sense of the Zulu)}. A word with no real alternative is not a
+  evidence (what you relied on or set aside: a tool result, a lesson, a measurement, the glossary, your own sense of the Zulu)}. A word with no real alternative is not a
   choice point. Send them in the same submit_dub call as the units they belong to; at most 40 a call.
+- The shape of your Zulu speech is a choice point too, and the people reading want it in detail: every comma, every place you split one thing into two sentences or joined two into one, and every word-order or
+  clause-order decision (what you put first, what you moved after the verb, an aside you set inside or outside the sentence). For each, say what the English did there, what you wrote, and what in the Zulu
+  needs it (a clause boundary, a list, a name of address, an aside, how the sentence would be said aloud) or, if the true reason is habit or that the English had it, say that plainly. Say what you believe the
+  voice will do with it when it speaks the sentence, and what a listener hears.
 - submit_dub also takes unit_strategies: for each unit you rewrote or built, {unit, strategy}: one line on how you approached it (close to the English or retold, what you restructured and why).
 - submit_dub also takes missing_evidence: anything you wanted to know while deciding and were not given (a count, an example, a check, a piece of context, a way to hear the result): {unit
   (optional), wanted, why}. This is how the people running this learn what to show you next, so say it plainly whenever you notice the gap; an empty list is a fine answer when you had what you needed.
@@ -444,7 +489,7 @@ TOOL_SPECS = [
     _tool("recall_lessons", "Cross-clip memory. Mistakes native-speaker reviewers marked 'bad' in earlier clips, with corrections where given; and (ear_lessons) what the listener has heard wrong "
           "in earlier dubs, by item class (title, figure, year, name, pacing, spelling), with what was written, what was heard and what fixed it. Call it first and read both.",
           {"limit": {"type": "integer"}}, []),
-    _tool("measure_tts", "Synthesize text with Azure TTS at natural speed and report how it sits in "
+    _tool("measure_tts", "Speak the text with the voice (a clone of the speaker) at its natural pace and report how it sits in "
           "[start_ms, end_ms]: measured_ms, shortfall_pct (speech missing), tail_pad_ms (trailing silence the "
           "renderer adds itself when the gap is tiny), residual_shortfall_pct (what is left as dead air), "
           "overrun_pct (how far past its allowance it runs), direction ('expand' too short, 'compress' too "
@@ -508,6 +553,25 @@ TOOL_SPECS = [
           "not a rule and not a count. Free: no try, no model. Give the word as it is written in Zulu (kanti, bese, ukuthi, kodwa); a form that is rare in the news returns few or no examples.",
           {"phrase": {"type": "string", "description": "A Zulu word or short phrase (up to three words)."},
            "limit": {"type": "integer", "description": "Examples of each kind, 1 to 6 (default 4)."}}, ["phrase"]),
+    _tool("compare_wordings", "Free (no TTS, no measurement): the evidence for choosing between wordings of ONE sentence, from real Zulu (news 2013-2024, human-transcribed speech, translated text). "
+          "Give two to six variants of the same sentence that differ in word order, construction, where the sentence splits or where its commas fall. For each you get how often real text holds every pair "
+          "of neighbouring words (and how many three-word stretches it holds), the pairs no text holds at all, how real news treats each of your commas (the same two words written with and without "
+          "one), and how many words fall between your marks. Facts to read, not a score and not a pick: choose the arrangement a listener will follow on one hearing, keep every fact of the English, "
+          "then measure it. Use it whenever a sentence carries a long phrase, an inserted clause, a chain of possessives or a comma you are unsure of.",
+          {"variants": {"type": "array", "items": {"type": "string"}, "description": "2 to 6 wordings of the same sentence (a variant may be two sentences)."}}, ["variants"]),
+    _tool("real_sentences", "Free: real Zulu news sentences (and speech transcripts) that carry every word part you give, in their writers' own order and punctuation: how real Zulu puts the same idea. "
+          "Give one to four parts of three or more letters, a stem (minyaka) or a whole form (elineminyaka). Use it to see HOW real writers arrange a phrase you find awkward (an age, a title and a "
+          "name, a place and its owner, a quantity) before you rewrite it. Examples to read, not a rule.",
+          {"parts": {"type": "array", "items": {"type": "string"}}, "limit": {"type": "integer", "description": "Examples of each kind, 1 to 6 (default 4)."}}, ["parts"]),
+    _tool("construction_search", "Free: search 530,000 real Zulu news sentences by CONSTRUCTION, not by string. Zulu words inflect, so counting a phrase finds almost nothing; a construction (the tag and class of each "
+          "word) finds every inflection and class of it together. Tags: N (any noun class; N05 a class), POSS (possessive), REL (relative), COP, V, ADV, NLOC, CONJ, DEM, PUNC... "
+          "Pattern: words separated by spaces, TAG or TAG:FORM (a regular expression the whole lowercase word must match), ~2 allows up to two other words; e.g. 'N05 REL:.*minyaka' = a class-5 noun then a relative "
+          "ending in -minyaka (how Zulu says an organisation or person has so many years). You get how many sentences match, the commonest tag shapes of the match with an example each, and real sentences with the "
+          "match marked [[ ]]. Give your own sentence as text and you get its tags back, so you can write the pattern for the construction you used and for the one you are weighing. The tagger is "
+          "91% right: count it as evidence of how real writers build a phrase, read the examples, and keep every fact of the English.",
+          {"pattern": {"type": "string", "description": "e.g. 'N05 REL:.*minyaka' or 'N POSS N' or 'V:.*ile ~2 ADV'"}, "text": {"type": "string", "description": "your own sentence, to see its tags"},
+           "limit": {"type": "integer", "description": "examples, 1 to 8 (default 4)"},
+           "corpus": {"type": "string", "enum": ["news", "speech"], "description": "news (written, default) or speech (human-transcribed spoken Zulu): the voice learns how to say a phrase from speech, so a construction that speech never has is one the voice may mishandle"}}, []),
     _tool("attested_zulu", "What real written isiZulu does with an English word, from 233,691 aligned sentence pairs of translated text (2.9 million Zulu words), the "
           "NCHLT lexicon, and 56.8 million words of Zulu web text (2013-2024) counted apart for Zulu news sites: the Zulu forms that real text pairs with the word "
           "(shared sentences, score), how often the English word itself stays English in the Zulu sentence, how Zulu news sites write the English word (bare, "
@@ -1076,7 +1140,7 @@ def build_dispatch(
         "submit_dub": lambda **kw: slim_submit(workbench.submit_dub(**kw)),
         "get_submission": workbench.get_submission,
     }
-    for name in ("create_loanword", "use_loanword", "attested_zulu", "punctuation_examples", "human_translations", "figure_style", "source_readings", "say_it"):       # vocabulary tools (the loan rules on the dictionary's sounds, a corpus lookup), where the workbench has them; the agent has no recogniser and no pronunciation tool
+    for name in ("create_loanword", "use_loanword", "attested_zulu", "punctuation_examples", "compare_wordings", "real_sentences", "construction_search", "human_translations", "figure_style", "source_readings", "say_it"):       # vocabulary tools (the loan rules on the dictionary's sounds, a corpus lookup), where the workbench has them; the agent has no recogniser and no pronunciation tool
         if hasattr(workbench, name):
             tools[name] = getattr(workbench, name)
     return tools
@@ -1362,8 +1426,10 @@ def _run_agent(
                 + ("misses the bar. " + pushback_message(seeded, seed_unmet, tts_left=tts_now) if seed_unmet else "meets the bar. ")
                 + _source_correction_note(workbench, seed_items)
                 + prefix_corpus_note(workbench, seed_items)
-                + (FOCUS_NOTE.format(units=", ".join(focus_units)) if focus_units else "")
-                + (focus_budget_note(workbench, list(seed_items), focus_units) if focus_units else "")
+                + ((FOCUS_ARRANGEMENT_SCOPE if focus_arrangement_note() else FOCUS_NOTE).format(units=", ".join(focus_units)) if focus_units else "")
+                + (focus_breaks_note(list(seed_items), focus_units) if focus_units and focus_arrangement_note() else "")
+                + (focus_budget_note(workbench, list(seed_items), focus_units) if focus_units and not focus_arrangement_note() else "")
+                + (focus_arrangement_note() if focus_units else "")
                 + "Change only the units that need it, send just those with submit_dub partial=true, leave every other unit "
                   "exactly as it is, and stop once the bar is met.")
     trace.log("task_message", text=str(task_message or "")[:8000])          # what the agent was told, so a run can be read afterwards (a note that did not arrive looks like an agent that ignored it)

@@ -190,7 +190,7 @@ def score_submission_dir(
         item, next_start, source_text = job
         return measure_text_fit(
             tts, text=str(item["zulu_text"]), start_ms=int(item["start_ms"]), end_ms=int(item["end_ms"]),
-            next_start_ms=next_start, speaker_id=str(item["speaker_id"]), source_text=source_text,
+            next_start_ms=next_start, speaker_id=str(item["speaker_id"]), source_text=source_text, item_id=str(item["item_id"]),
             output_root=measure_root,
             voice_info=pick_voice_info(voices or {}, str(item["speaker_id"]), int(item["start_ms"]),
                                        int(item["end_ms"]), segments),
@@ -217,6 +217,7 @@ def score_submission_dir(
             "fits_naturally": fit["fits_naturally"],
             "free_gap_ms": fit["free_gap_after_ms"],
             "tail_pad_ms": fit["tail_pad_ms"],
+            "spread_pause_ms": int(fit.get("spread_pause_ms") or 0),
             "allowed_silence_ms": sum(int((speaker_pauses or {}).get(str(sid), 0)) for sid in item.get("source_segment_ids") or []),
             "variant_id": "agent",
             "candidate_id": str(item["item_id"]),

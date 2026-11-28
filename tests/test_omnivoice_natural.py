@@ -1791,3 +1791,120 @@ def test_a_word_that_only_sounds_like_the_name_is_never_borrowed_for_it(tmp_path
     assert not bank.name_matches("SPEAKER_00", 0.0, 3.0, "izakhamuzi zaseTshwane ukuba")                          # not borrowed from a look-alike
     bank.words[next(i for i, w in enumerate(bank.words) if w["text"] == "Tswani")]["restored"] = "Tshwane"          # the job's own correction says it is the name
     assert bank.name_matches("SPEAKER_00", 0.0, 3.0, "izakhamuzi zaseTshwane ukuba")[0]["borrowed"]
+
+
+
+def test_a_join_where_both_tracks_have_speech_and_do_not_agree_takes_the_next_word_and_is_made_after_it(monkeypatch):
+    rate = RATE
+    words = [(0.1, 0.5), (0.6, 1.0), (1.15, 1.55), (1.7, 2.1)]
+    host, snippet = _spoken(rate, 2.3, words, 150), _spoken(rate, 2.3, words, 300)
+    real = ot.sync_join
+
+    def probe(agree_after):
+        def fake(host_a, c_host, snippet_a, c_snippet, rate_a, width):
+            out = real(host_a, c_host, snippet_a, c_snippet, rate_a, width)
+            return {**out, "env_corr": 0.9 if c_host / rate_a > agree_after else 0.1, "level_host": 0.8, "level_snippet": 0.9}
+        return fake
+
+    notes: list = []
+    monkeypatch.setattr(ot, "sync_join", probe(0.0))                                       # the tracks agree wherever it is joined
+    assert ot.mix_word_run(host, rate, _words_at(words), 1, 1, host * 0 + snippet, _words_at(words), 1, 1, sync=False, notes=notes) is not None
+    assert notes[0]["words"] == [1, 1]
+    notes.clear()
+    monkeypatch.setattr(ot, "sync_join", probe(1.1))                                       # they disagree at the join beside the name, and agree after the next word
+    assert ot.mix_word_run(host, rate, _words_at(words), 1, 1, snippet, _words_at(words), 1, 1, sync=False, notes=notes) is not None
+    assert notes[0]["words"] == [1, 2] and notes[0]["joins"][1]["host_s"] > 1.4          # the next word is the primed sentence's too, and the join is after it
+    notes.clear()
+    monkeypatch.setattr(ot, "sync_join", probe(9.0))                                       # they never agree: it stops after the extensions it is allowed and still joins
+    assert ot.mix_word_run(host, rate, _words_at(words), 1, 1, snippet, _words_at(words), 1, 1, sync=False, notes=notes) is not None
+    assert notes[0]["words"][0] == 1 and notes[0]["words"][1] <= 1 + ot.MIX_EXTEND_WORDS
+
+
+
+def test_the_next_word_can_be_taken_when_the_host_has_more_words_than_the_primed_sentence(monkeypatch):
+    rate = RATE
+    lead = [(0.1, 0.4), (0.5, 0.8), (0.9, 1.2), (1.3, 1.6)]                                            # the host carries a lead sentence the primed sentence does not
+    body = [(1.8, 2.2), (2.3, 2.7), (2.85, 3.25), (3.4, 3.8)]                                         # lead word, name, next word, one more
+    host_words = lead + body
+    snippet_words = [(0.1, 0.5), (0.6, 1.0), (1.15, 1.55), (1.7, 2.1)]                                # the primed sentence is the body alone: 4 words against the host's 8
+    host, snippet = _spoken(rate, 4.0, host_words, 150), _spoken(rate, 2.3, snippet_words, 300)
+    real = ot.sync_join
+
+    def fake(host_a, c_host, snippet_a, c_snippet, rate_a, width):
+        out = real(host_a, c_host, snippet_a, c_snippet, rate_a, width)
+        return {**out, "env_corr": 0.9 if c_host / rate_a > 3.0 else 0.1, "level_host": 0.8, "level_snippet": 0.9}
+
+    monkeypatch.setattr(ot, "sync_join", fake)
+    notes: list = []
+    out = ot.mix_word_run(host, rate, _words_at(host_words), 5, 5, snippet, _words_at(snippet_words), 1, 1, sync=False, notes=notes)
+    assert out is not None and notes[0]["words"] == [5, 6]                                              # the weak join beside the name moved to after the next word, though 7 is past the end of the primed sentence's list
+
+
+
+def test_the_time_a_unit_leaves_short_of_its_window_goes_into_the_joins_between_its_spans(tmp_path):
+    backend = _backend(tmp_path, ScriptedClient(lambda call, ref: [_span_audio()]))
+    group = {"speaker_id": "SPEAKER_00", "start_ms": 0, "source_end_ms": 30000, "source_span_ms": 30000}
+    backend.estimate_seconds = lambda g, info, root: 26.0                                               # the speech and its joins take 26 s of a 30 s window
+    assert backend._spread_slack(group, ["a", "b", "c"], [150, 150], None) == [150, 150]               # off by default
+    backend.spread_slack = True
+    spread = backend._spread_slack(group, ["a", "b", "c"], [150, 150], None)
+    assert spread == [1500, 1500]                                                                      # 0.7 x 4 s over two equal joins is 1.4 s each: held at the 1.5 s cap
+    backend.estimate_seconds = lambda g, info, root: 29.0
+    assert backend._spread_slack(group, ["a", "b", "c"], [150, 150], None) == [150 + 350, 150 + 350]  # 0.7 x 1 s over two equal joins
+    assert backend._spread_slack(group, ["a"], [], None) == []                                         # one span has no join to put it in
+    backend.estimate_seconds = lambda g, info, root: 29.8
+    assert backend._spread_slack(group, ["a", "b"], [150], None) == [150]                              # 0.2 s left: not worth a pause
+    backend.estimate_seconds = lambda g, info, root: 10.0                                               # a long way short: each join is capped
+    assert all(g <= backend.SLACK_GAP_MAX_MS for g in backend._spread_slack(group, ["a", "b", "c"], [150, 150], None))
+    backend.estimate_seconds = lambda g, info, root: 26.0
+    backend.SLACK_SHARE = 0.4                                                                          # a smaller share so that neither join reaches the cap
+    longer = backend._spread_slack(group, ["a", "b", "c"], [150, 900], None)
+    assert longer[1] - 900 > longer[0] - 150                                                           # the join the source speaker made longer takes the larger share
+
+
+
+def test_a_units_shortfall_is_counted_as_pauses_only_for_the_units_that_spread_and_only_up_to_what_its_joins_can_take(tmp_path):
+    backend = _backend(tmp_path, ScriptedClient(lambda call, ref: [_span_audio()]))
+    group = {"group_id": "u-03", "speaker_id": "SPEAKER_00", "start_ms": 0, "source_end_ms": 30000, "source_span_ms": 30000}
+    backend.plan = lambda g, info, root: (["a", "b", "c"], [150, 150])
+    assert backend.spread_pause_ms(group, {}, None, 4000) == 0                                          # not spreading: dead air as before
+    backend.spread_slack = frozenset({"u-04"})
+    assert backend.spread_pause_ms(group, {}, None, 4000) == 0                                          # another unit's setting
+    backend.spread_slack = frozenset({"u-03"})
+    assert backend.spread_pause_ms(group, {}, None, 2000) == 1400                                       # 70% of the shortfall, inside the room of two joins
+    assert backend.spread_pause_ms(group, {}, None, 4000) == 2700                                       # 70% would be 2.8 s: the two joins have 2.7 s of room between them
+    assert backend.spread_pause_ms(group, {}, None, 9000) == 2 * (backend.SLACK_GAP_MAX_MS - 150)       # a long way short: only what the joins can take
+    assert backend.spread_pause_ms(group, {}, None, 200) == 0                                           # not worth a pause
+    backend.plan = lambda g, info, root: (["only one"], [])
+    assert backend.spread_pause_ms(group, {}, None, 4000) == 0                                          # one span has no join
+    backend.spread_slack = True
+    backend.plan = lambda g, info, root: (["a", "b"], [150])
+    assert backend.spread_pause_ms({**group, "group_id": "any"}, {}, None, 1000) == 700                 # every unit, when it is switched on for all
+
+
+
+def test_a_poor_join_before_the_name_is_not_moved_back_into_the_word_before_it(monkeypatch):
+    rate = RATE
+    words = [(0.1, 0.5), (0.6, 1.0), (1.15, 1.55), (1.7, 2.1), (2.2, 2.6)]
+    host, snippet = _spoken(rate, 2.8, words, 150), _spoken(rate, 2.8, words, 300)
+    real = ot.sync_join
+
+    def fake(host_a, c_host, snippet_a, c_snippet, rate_a, width):
+        out = real(host_a, c_host, snippet_a, c_snippet, rate_a, width)
+        return {**out, "env_corr": 0.1 if c_host / rate_a < 1.2 else 0.9, "level_host": 0.8, "level_snippet": 0.9}          # the join before the name is a poor match, the one after it a good one
+
+    monkeypatch.setattr(ot, "sync_join", fake)
+    notes: list = []
+    out = ot.mix_word_run(host, rate, _words_at(words), 3, 3, snippet, _words_at(words), 3, 3, sync=False, notes=notes)
+    assert out is not None and notes[0]["words"] == [3, 3]                                             # the word before the name ("Ey" of "Akshen Es Ey") stays the host's: a name is not built from two generations
+
+
+
+def test_a_name_with_a_spelled_acronym_in_it_is_never_rejected_for_the_aligners_poor_hearing_of_its_letters(tmp_path):
+    bank = _bank(tmp_path)
+    bank.aligner = lambda text, audio, rate: [{"start": 0.0, "end": 0.5, "score": 0.05, "letters": [("a", 0.0, 0.03), ("c", 0.1, 0.02)]}]       # it hears almost nothing of any name
+    assert bank.source_clarity(1, 1, "Phineas") is not None and bank.source_clarity(1, 1, "Phineas") < 0.1                                    # an ordinary name it cannot hear: rejected as before
+    for name in ("ActionSA", "EFF", "SABC", "ANC"):
+        assert bank.source_clarity(1, 1, name) is None                                                                                      # a spelled acronym: it cannot tell, so the saying is kept
+    match = {"first": 1, "last": 1, "tokens": ["ActionSA"], "text": "ActionSA"}
+    assert bank._audible(match) is True

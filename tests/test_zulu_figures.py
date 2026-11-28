@@ -64,6 +64,9 @@ def test_a_figure_is_compared_only_with_figures_of_its_size(tmp_path):
 
 def test_the_agent_prompt_says_what_each_punctuation_mark_does_and_no_longer_carries_the_azure_era_costs():
     # the 0.12-0.18 s comma and 0.9 s full stop were measured on the Azure voices (2026-11-11); the cloned voice joins sentences in about 0.35-0.5 s and the prompt must not frighten the agent off full stops
-    assert "Pacing and punctuation" in SYSTEM_PROMPT and "ellipsis" in SYSTEM_PROMPT and "a comma marks a clause boundary" in " ".join(SYSTEM_PROMPT.split()).replace("A comma", "a comma")
+    flat = " ".join(SYSTEM_PROMPT.split())
+    assert "Pacing and punctuation" in SYSTEM_PROMPT and "ellipsis" in SYSTEM_PROMPT
+    assert "The voice is a clone of the speaker" in flat and "not from your punctuation" in flat          # punctuation does not make the cloned voice pause: its cadence comes from the speaker's audio
+    assert "takes a short breath there" not in flat and "falls, pauses and starts the next sentence fresh" not in flat          # the Azure-era claims about what a comma and a full stop do
     assert "0.12-0.18 s" not in SYSTEM_PROMPT and "about 0.9 s" not in SYSTEM_PROMPT
     assert "half a second after a sentence" not in SYSTEM_PROMPT

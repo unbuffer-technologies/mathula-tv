@@ -436,11 +436,13 @@ class Workbench:
         if omni_guide:                                                # OmniVoice: the length that fills a window at the pace of THAT segment's reference clip, not an Azure voice's 12.4 characters a second
             guide = omni_guide
         clip_ms = max([int(s["end_ms"]) for s in pass1["segments"]] or [1])
+        from . import english_view          # the English is shown without the commas of the English speaker's own phrasing (see english_view)
+
         opened = {
             "clip_id": clip_id,
             "segments": [
                 {"segment_id": s["segment_id"], "speaker_id": s.get("speaker_id"), "start_ms": s["start_ms"],
-                 "end_ms": s["end_ms"], "share_of_clip_pct": round((int(s["end_ms"]) - int(s["start_ms"])) / clip_ms * 100.0, 2), "english": s.get("restored_text") or s.get("source_text"),
+                 "end_ms": s["end_ms"], "share_of_clip_pct": round((int(s["end_ms"]) - int(s["start_ms"])) / clip_ms * 100.0, 2), "english": english_view.plain(s.get("restored_text") or s.get("source_text")),
                  **({"fits_about_chars": guide[str(s["segment_id"])]} if str(s["segment_id"]) in guide else {}),
                  **({"murmur_in_the_english": murmurs(s.get("restored_text") or s.get("source_text"))} if murmurs(s.get("restored_text") or s.get("source_text")) else {}),
                  **({"yours": s["segment_id"] in mine} if mine is not None else {})}
@@ -853,6 +855,24 @@ class Workbench:
         from . import attestation
 
         return attestation.punctuation_examples(Path(self.store.root).parent, phrase, limit)
+
+    def compare_wordings(self, variants: list[str]) -> dict[str, Any]:
+        """For several wordings of one sentence, how real Zulu (news, speech, translated text) holds each pair of neighbouring words and each comma (see arrangement).  Free, no model."""
+        from . import arrangement
+
+        return arrangement.compare_wordings(Path(self.store.root).parent, [str(v) for v in variants or []])
+
+    def construction_search(self, pattern: str = "", text: str = "", limit: int = 4, corpus: str = "news") -> dict[str, Any]:
+        """Real Zulu news sentences found by CONSTRUCTION (tags and classes, so every inflection counts), and the tags of the agent's own text (see constructions).  Free, no model."""
+        from . import constructions
+
+        return constructions.construction_search(Path(self.store.root).parent, str(pattern or ""), str(text or ""), limit, corpus)
+
+    def real_sentences(self, parts: list[str], limit: int = 4) -> dict[str, Any]:
+        """Real Zulu news and speech sentences that carry given word parts, in their writers' order and punctuation (see arrangement).  Free, no model."""
+        from . import arrangement
+
+        return arrangement.real_sentences(Path(self.store.root).parent, [str(p) for p in parts or []], limit)
 
     def _spoken_zulu(self):
         from . import spoken_zulu
@@ -1331,6 +1351,25 @@ class Workbench:
     TIMELINE_MIN_GAP_MS = 300          # the least silence between two units that run into each other (as the renderer keeps)
     TIMELINE_LATE_MS = 400             # a sentence starting this much after its source onset is late enough to matter
 
+    def _measured_ms(self, text: str, speaker_id: str, start_ms: int, end_ms: int) -> int | None:
+        """The length of the take of this text that the voice already has (the finish's own cache: the same text, reference, pace and seeds), in ms, or None.  Not a new measurement: when the take is not
+        in the cache the voice would speak it, so the call is only made where a finish has just made the unit (a repair run's own units)."""
+        speak = getattr(self.tts, "speak", None)
+        plan = getattr(self.tts, "plan", None)
+        if speak is None or plan is None:
+            return None
+        from .dub_fit import _group
+
+        group = _group(item_id="measure", speaker_id=speaker_id, start_ms=start_ms, end_ms=end_ms, source_text="")
+        group["parts"] = [{"type": "text", "segment_id": "measure_seg", "text": text}]
+        info = pick_voice_info(self.voices, speaker_id, start_ms, end_ms, self.segments) or {"selected_voice": getattr(self.tts, "default_voice", "")}
+        try:
+            spans, gaps = plan(group, info, self.pronunciation_root)
+            audio, rate, *_ = speak(group, spans, gaps, self.pronunciation_root)
+            return int(round(len(audio) / rate * 1000))
+        except Exception:  # noqa: BLE001 - no take, no voice, no reference: the formula answers
+            return None
+
     def _text_ms(self, text: str, speaker_id: str, start_ms: int, end_ms: int) -> tuple[int | None, float | None]:
         """The free estimate of a text's length and its error band: OmniVoice's formula when that is the voice, else the Azure duration model; (None, None) when there is none."""
         omni = self._omnivoice_ms(text, speaker_id, start_ms, end_ms)
@@ -1520,6 +1559,14 @@ class Workbench:
         limits = voice_limit_lines(zulu_text)
         if limits:
             problems.append({"flag": "word_the_voice_stumbles_on", "evidence": limits, "note": "a listener heard this word stutter; a different word is better than a respelling"})
+        try:        # what was measured of this voice at the commas of this text (voice_breaks): a fact the agent reads with the other flags, never a gate
+            from . import voice_breaks
+
+            breaks = voice_breaks.check(Path(self.store.root).parent, zulu_text)
+            if breaks:
+                problems.append(breaks)
+        except Exception:        # noqa: BLE001 - evidence that cannot be built is not a reason a check fails
+            pass
         return {"ok": not any("gate" in p for p in problems), "problems": problems, "gates_checked": list(GATE_NAMES)}
 
     CHECK_TEXTS_MAX = 40

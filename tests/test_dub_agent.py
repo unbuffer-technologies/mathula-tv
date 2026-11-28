@@ -60,6 +60,15 @@ class StubWorkbench:
     def punctuation_examples(self, phrase, limit=4):
         return {"phrase": phrase, "after_a_comma": [], "not_after_a_comma": []}
 
+    def compare_wordings(self, variants):
+        return {"variants": [{"variant": i + 1, "text": v} for i, v in enumerate(variants)]}
+
+    def construction_search(self, pattern="", text="", limit=4):
+        return {"pattern": pattern, "sentences_found": 0, "examples": []}
+
+    def real_sentences(self, parts, limit=4):
+        return {"parts": parts, "news": [], "spoken": []}
+
     def human_translations(self, phrase, limit=5):
         return {"phrase": phrase, "pairs_in_all": 0, "pairs": []}
 
@@ -1534,3 +1543,41 @@ def test_a_repair_run_can_be_scoped_to_named_units_and_the_note_says_to_leave_ev
 
     note = FOCUS_NOTE.format(units="u-05, u-13")
     assert "u-05, u-13" in note and "ONLY" in note and "Do NOT change any other unit" in note and "its own pace" in note
+
+
+def test_the_arrangement_note_is_opt_in_and_names_the_tools_without_picking_wording(monkeypatch):
+    from mathula_tv.dub_agent import focus_arrangement_note
+
+    monkeypatch.delenv("MATHULA_FOCUS_ARRANGEMENT", raising=False)
+    assert focus_arrangement_note() == ""
+    monkeypatch.setenv("MATHULA_FOCUS_ARRANGEMENT", "1")
+    note = focus_arrangement_note()
+    assert all(name in note for name in ("compare_wordings", "construction_search", "real_sentences")) and "stays as it is" in note
+
+
+def test_the_flagged_commas_note_lists_only_units_in_scope_with_what_was_measured(monkeypatch):
+    from mathula_tv import dub_agent, voice_breaks
+
+    def fake_check(work_dir, text):
+        return {"evidence": [{"between": "eyisithupha, silethe", "boundary": "REL->V", "measured": "the pause was 0.08 s"}]} if "silethe" in text else None
+
+    monkeypatch.setattr(voice_breaks, "check", fake_check)
+    items = [{"item_id": "u-03", "zulu_text": "x eyisithupha, silethe y"}, {"item_id": "u-04", "zulu_text": "x eyisithupha, silethe y"}, {"item_id": "u-05", "zulu_text": "nothing here"}]
+    note = dub_agent.focus_breaks_note(items, ["u-03", "u-05"])
+    assert "u-03" in note and "u-04" not in note and "u-05" not in note and "REL->V" in note and "0.08 s" in note
+    assert dub_agent.focus_breaks_note(items, ["u-05"]) == ""
+
+
+def test_arrangement_mode_replaces_the_fit_framing_and_drops_the_letters_budget(monkeypatch):
+    from mathula_tv import dub_agent
+
+    monkeypatch.setenv("MATHULA_FOCUS_ARRANGEMENT", "1")
+    assert dub_agent.focus_arrangement_note()
+    assert "ADD" not in dub_agent.FOCUS_ARRANGEMENT_SCOPE and "re-fitted" not in dub_agent.FOCUS_ARRANGEMENT_SCOPE and "{units}" in dub_agent.FOCUS_ARRANGEMENT_SCOPE
+
+
+def test_training_prompt_asks_for_the_shape_of_the_zulu_speech_and_no_longer_names_the_speakers_pauses():
+    from mathula_tv.dub_agent import TRAINING_PROMPT
+
+    assert "every comma" in TRAINING_PROMPT and "word-order" in TRAINING_PROMPT and "what you believe the" in TRAINING_PROMPT
+    assert "the speaker's pauses" not in TRAINING_PROMPT

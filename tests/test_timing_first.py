@@ -192,3 +192,18 @@ def test_silence_the_speaker_took_themselves_is_not_dead_air_but_only_up_to_a_qu
     capped = score_items([{**item(40000), "measured_ms": 30000}], glossary={}, ledger={}, speed_policy="natural")
     assert capped["groups"][0]["allowed_silence_ms"] == 15000                                                              # nor more than a quarter of the window
     assert "dead_air" in none["groups"][0]["flags"] and "dead_air" not in much["groups"][0]["flags"]                     # the unit flag follows the same rule
+
+
+def test_the_time_the_renderer_puts_into_the_pauses_between_a_units_sentences_is_not_dead_air():
+    def card(spread, allowed=0):
+        item = {"group_id": "a", "turn_id": "t", "speaker_id": "S1", "start_ms": 0, "end_ms": 60000, "measured_ms": 54000, "source_text": "x", "spoken_text": "y", "direction": "expand",
+                "required_speed_percent": 0.0, "variant_id": "agent", "free_gap_ms": 0, "tail_pad_ms": 0, "allowed_silence_ms": allowed, "spread_pause_ms": spread}
+        return score_items([item], glossary={}, ledger={}, speed_policy="natural")
+
+    none, some, all_of_it = card(0), card(4000), card(9000)
+    assert none["headline"]["residual_dead_air_pct"] == 10.0 and none["headline"]["spread_pauses_pct"] == 0.0               # 6 s short, nothing absorbs it
+    assert some["headline"]["residual_dead_air_pct"] == 3.33 and some["headline"]["spread_pauses_pct"] == 6.67             # 4 s go into pauses: 2 s are left
+    assert all_of_it["headline"]["residual_dead_air_pct"] == 0.0 and all_of_it["groups"][0]["spread_pause_ms"] == 6000      # never more than the shortfall itself
+    assert "dead_air" in none["groups"][0]["flags"] and "dead_air" not in all_of_it["groups"][0]["flags"]
+    both = card(4000, allowed=1000)
+    assert both["groups"][0]["spread_pause_ms"] == 4000 and both["headline"]["residual_dead_air_pct"] == 1.67              # the speaker's own pause is taken first, then the spread ones

@@ -252,6 +252,8 @@ def run_production(
     fresh: bool = False, opening_cut: bool = False,
 ) -> dict[str, Any]:
     """``opening_cut``: with the OmniVoice voice the finish (dub_finish) keeps the whole video and adds the footer card; this also cuts the opening to the hook's anchor.  ``fresh``: ignore earlier runs of the job and draft from nothing; by default a job that has been dubbed before starts from its best earlier submission (see warm_start)."""
+    if focus_units:          # the units this run writes for natural density: their shortfall goes into pauses, in the agent's own score and in the finish (omnivoice_tts spread_slack)
+        os.environ["OMNIVOICE_SPREAD_SLACK"] = ",".join(focus_units)
     from .cli import create_tts_backend
     from .dub_agent import BUDGET_LIMITS, agent_budget, agent_mode, build_system_prompt, new_chat_client, run_agent
     from .dub_judge import UnitJudge
@@ -322,8 +324,9 @@ def run_production(
     try:        # the clusters the agent measured with (OMNIVOICE_SPAN_SENTENCES) are the run's own voice setting: the studio and the finish read them from here
         per_span = (os.environ.get("OMNIVOICE_SPAN_SENTENCES") or "").strip().lower()
         splice_off = (os.environ.get("OMNIVOICE_SPLICE") or "").strip().lower() in {"0", "false", "no", "off"}          # no name is cut from a primed sentence and put in (omnivoice_tts splice_names)
+        spread_units = list(focus_units or [])          # the units the agent writes for natural density: their shortfall goes into pauses between their spans, in the finish and in what the agent is scored on
         pace_match = (os.environ.get("OMNIVOICE_PACE_FROM_MATCH") or "").strip().lower() in {"1", "true", "yes", "on"}          # each unit's pace pinned from its matching clip (omnivoice_tts pace_from_match)
-        if (per_span or splice_off or pace_match) and ws.current_voice_provider() == "omnivoice":
+        if (per_span or splice_off or pace_match or spread_units) and ws.current_voice_provider() == "omnivoice":
             voice_file = store.repeat_dir(run_id, clip_id, 1).parent / "voice.json"
             voice_file.parent.mkdir(parents=True, exist_ok=True)
             setting: dict[str, Any] = {}
@@ -333,6 +336,8 @@ def run_production(
                 setting["splice"] = False
             if pace_match:
                 setting["pace_from_match"] = True
+            if spread_units:
+                setting["spread_slack"] = spread_units
             voice_file.write_text(json.dumps(setting), encoding="utf-8")
     except Exception as exc:        # noqa: BLE001 - never stops a run
         print(f"[voice] the run's voice settings were not saved: {type(exc).__name__}")

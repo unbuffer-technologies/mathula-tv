@@ -55,10 +55,11 @@ _FIGURE_TOKEN = re.compile(r"(?P<lead>[^\w]*)(?P<core>[A-Za-z]+(?:-[A-Za-z]+)+)(
 
 
 def figure_split(core: str) -> tuple[str, list[str]] | None:
-    """(the Zulu prefix, the English number words) of a word like "ngo-nineteen-ninety-four" or "engu-seeks", else None: a short lower-case prefix that is not itself a number word, then only number words."""
+    """(the Zulu prefix, the English number words) of a word like "ngo-nineteen-ninety-four", "u-nineteen-ninety-four" or "engu-seeks", else None: a short lower-case prefix (one letter is enough: Zulu news writes "u-2015"
+    183 times) that is not itself a number word, then only number words, so "e-mail" is never a figure."""
     parts = core.split("-")
     for at in range(1, len(parts)):
-        if parts[at - 1].isalpha() and 2 <= len(parts[at - 1]) <= 7 and parts[at - 1].lower() not in NUMBER_WORDS and all(p.lower() in NUMBER_WORDS for p in parts[at:]):
+        if parts[at - 1].isalpha() and 1 <= len(parts[at - 1]) <= 7 and parts[at - 1].lower() not in NUMBER_WORDS and all(p.lower() in NUMBER_WORDS for p in parts[at:]):
             return "-".join(parts[:at]), parts[at:]
     return None
 
