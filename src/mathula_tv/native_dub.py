@@ -9062,6 +9062,19 @@ def _native_dub_tts_ready_text(
     return dictionary.apply(text, voice=voice).tts_text
 
 
+_RULES_ONLY_DICTIONARY: PronunciationDictionary | None = None
+
+
+def _native_dub_rules_only_text(text: str) -> str:
+    """The text the OmniVoice voice is given: the rules that write figures, years, times, dates, money and honorifics as they are said, and NOTHING else.  The reviewed pronunciation entries (the Azure-era
+    letter names "Ee Eff Eff", respellings, per-voice overrides) are not applied: the voice reads a name or an acronym as written, and a name the speaker says is taken from the speaker's own audio (priming).
+    The full dictionary and its character-mode spelling are for the retired Azure voices only."""
+    global _RULES_ONLY_DICTIONARY
+    if _RULES_ONLY_DICTIONARY is None:
+        _RULES_ONLY_DICTIONARY = PronunciationDictionary(dictionary_version="v1", language="zu-ZA")
+    return _RULES_ONLY_DICTIONARY.apply(text).tts_text
+
+
 def _native_dub_tts_ready_parts(
     text: str, *, job_root: Path | str | None = None, voice: str | None = None,
 ) -> str | tuple[SSMLPart, ...]:
