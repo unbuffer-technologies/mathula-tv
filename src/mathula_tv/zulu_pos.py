@@ -53,18 +53,26 @@ class Tagger:
     def __init__(self, tagger: Any) -> None:
         self._tagger = tagger
 
+    _loaded: dict[str, "Tagger | None"] = {}
+
     @classmethod
     def load(cls, work_dir: Path) -> "Tagger | None":
         path = model_path(work_dir)
-        if not path.is_file():
-            return None
-        try:
-            import pycrfsuite
-        except ImportError:
-            return None
-        tagger = pycrfsuite.Tagger()
-        tagger.open(str(path))
-        return cls(tagger)
+        key = str(path)
+        if key in cls._loaded:
+            return cls._loaded[key]
+        found: "Tagger | None" = None
+        if path.is_file():
+            try:
+                import pycrfsuite
+
+                tagger = pycrfsuite.Tagger()
+                tagger.open(str(path))
+                found = cls(tagger)
+            except ImportError:
+                found = None
+        cls._loaded[key] = found
+        return found
 
     def tag(self, tokens: list[str]) -> list[str]:
         return list(self._tagger.tag(features(tokens))) if tokens else []

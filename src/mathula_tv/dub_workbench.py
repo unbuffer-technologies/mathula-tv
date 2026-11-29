@@ -437,12 +437,15 @@ class Workbench:
             guide = omni_guide
         clip_ms = max([int(s["end_ms"]) for s in pass1["segments"]] or [1])
         from . import english_view          # the English is shown without the commas of the English speaker's own phrasing (see english_view)
+        from . import english_remaster          # when the stage has run (MATHULA_REMASTER_ENGLISH=1) the English is the speaker's finished thought, checked against his words (see english_remaster)
+
+        remastered = english_remaster.load(native) if english_remaster.enabled() else {}
 
         opened = {
             "clip_id": clip_id,
             "segments": [
                 {"segment_id": s["segment_id"], "speaker_id": s.get("speaker_id"), "start_ms": s["start_ms"],
-                 "end_ms": s["end_ms"], "share_of_clip_pct": round((int(s["end_ms"]) - int(s["start_ms"])) / clip_ms * 100.0, 2), "english": english_view.plain(s.get("restored_text") or s.get("source_text")),
+                 "end_ms": s["end_ms"], "share_of_clip_pct": round((int(s["end_ms"]) - int(s["start_ms"])) / clip_ms * 100.0, 2), "english": english_view.plain(english_remaster.view(str(s.get("restored_text") or s.get("source_text") or ""), remastered.get(str(s["segment_id"])))),
                  **({"fits_about_chars": guide[str(s["segment_id"])]} if str(s["segment_id"]) in guide else {}),
                  **({"murmur_in_the_english": murmurs(s.get("restored_text") or s.get("source_text"))} if murmurs(s.get("restored_text") or s.get("source_text")) else {}),
                  **({"yours": s["segment_id"] in mine} if mine is not None else {})}

@@ -754,16 +754,16 @@ _ZU_MONTH_AFTER_FIGURE = (
     r"(?:[a-z]{0,3})?(?-i:Januwari|Februwari|Febhuwari|Mashi|Apreli|Meyi|Juni|Julayi|Agasti|Septhemba|Septemba|Okthoba|Oktoba|Novemba|Disemba|Ndasa|Mbasa|Ncwaba|Mpandula|Mfumfu|Lwezi|Zibandlela|Ntulikazi|"
     r"January|February|March|April|May|June|July|August|September|October|November|December)"
 )
-# A figure of one or two digits after an isiZulu prefix.  The prefix is any vowel-final piece of grammar written before the digits (u-60, ngo-7, no-9%, wama-40, eziyi-8, kwengama-73,
+# A figure of one to three digits after an isiZulu prefix (three since 2026-11-29: "abangu-119", "abangu-115" reached the voice as digits and came out as a 0.3 s mumble that a listener heard as "95").  The prefix is any vowel-final piece of grammar written before the digits (u-60, ngo-7, no-9%, wama-40, eziyi-8, kwengama-73,
 # ezingama-21, eyi-14): the corpus audit (69,875 sentences, 2026-11-10) showed a list of prefixes always lags real usage.  Left to other rules: ordinals ("owesi-10", "lesi-6": ending
 # in -si), a day before a month name ("ka-22 Novemba"), a grouped amount (4,500; 10 000) and names that end in a consonant (COVID-19).
 _ZU_PREFIXED_TWO_DIGIT_CARDINAL = re.compile(
     r"(?<![\w-])"
     r"(?P<prefix>(?:(?-i:[a-z]{1,10})|(?-i:[A-Z][a-z]{1,3}))(?<=[aeiou])(?<!si)(?<!SI))\s*-\s*"
-    r"(?P<number>[1-9][0-9]?)"
+    r"(?P<number>[1-9][0-9]{0,2})"
     r"(?:\.(?P<decimals>[0-9]{1,3}))?"
     r"(?P<percent>\s?%)?"
-    r"(?![0-9A-Za-z])(?!,[0-9])(?![:/][0-9])(?![  ][0-9]{3})(?!\s*" + _ZU_MONTH_AFTER_FIGURE + r")",          # nothing stuck to the figure; not a time or a fraction: not an ordinal suffix (4th, 22nd)
+    r"(?![0-9A-Za-z])(?!,[0-9])(?![:/][0-9])(?![  ][0-9]{3})(?!\s*" + _ZU_MONTH_AFTER_FIGURE + r")",          # nothing stuck to the figure (so 2024 is not 202 + 4); not a time or a fraction: not an ordinal suffix (4th, 22nd)
     re.IGNORECASE | re.UNICODE,
 )
 # A bare figure of one or two digits with no Zulu prefix glued before it: "eSection 79", "Act 12", "5 abantu".  Reported 2026-11-11 ("section seventhy nine"): it went to the
@@ -1510,8 +1510,23 @@ def tens_word(tens: int) -> str:
     return _TENS_OVERRIDE.get().get(plain) or ("thethi" if tens == 3 else plain)
 
 
+def _three_digit_figure_words(value: int) -> str:
+    """The English words for a figure of 100-999 as people say a count aloud, plain words hyphenated into one: 119 -> "one-nineteen", 115 -> "one-fifteen", 108 -> "one-oh-eight",
+    270 -> "two-seventy", 300 -> "three-hundred".  Chosen by ear (2026-11-29, the reporter's "119 ... 115"): as digits the voice said each in 0.3 s; "one hundred nineteen" took 1.2-1.6 s,
+    "one nineteen" 1.0-1.2 s, close to the speaker's own 0.56 s."""
+    hundreds, rest = divmod(value, 100)
+    head = _EN_UNITS[hundreds]
+    if rest == 0:
+        return f"{head}-hundred"
+    if rest < 10:
+        return f"{head}-oh-{_EN_UNITS[rest]}"
+    return f"{head}-{_english_cardinal_word(rest)}"
+
+
 def _code_switch_figure_words(value: int) -> str:
-    """The English number words for a figure 1-99 in the respellings the ear chose, hyphenated so they are one word: 31 -> "thethi-waan", 75 -> "seventy-fayiv", 44 -> "forty-four"."""
+    """The English number words for a figure 1-999 in the respellings the ear chose, hyphenated so they are one word: 31 -> "thethi-waan", 75 -> "seventy-fayiv", 44 -> "forty-four", 119 -> "one-nineteen"."""
+    if value >= 100:
+        return _three_digit_figure_words(value)
     if value <= 31:
         return _code_switch_number_word(value)
     tens, unit = divmod(value, 10)

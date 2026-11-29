@@ -273,6 +273,12 @@ def run_production(
     clip_id = clip_id or job_id[:8]
     run_id = run_id or f"prod-{datetime.now(timezone.utc):%Y%m%d-%H%M%S}"
     frozen = ensure_frozen(store, job_root, clip_id)
+    from . import english_remaster
+
+    if english_remaster.enabled():          # after the names are settled and the corrections are in the frozen transcript: the finished thought the agent translates from (see english_remaster)
+        from .dub_agent import native_client_config, new_agent_client
+
+        english_remaster.ensure(store.clip_dir(clip_id) / "native_dub", lambda: new_agent_client(native_client_config()), print)
     playbook = load_playbook(store, playbook_version) if playbook_version else current_playbook(store)
 
     from . import warm_start as ws
