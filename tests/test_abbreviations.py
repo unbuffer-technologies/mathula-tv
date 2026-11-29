@@ -135,3 +135,17 @@ def test_a_one_letter_prefix_before_a_year_is_a_figure_like_any_other():
     assert a.figure_split("e-mail") is None and a.figure_split("u-turn") is None                      # a word that is not a run of number words is still not a figure
     text, groups = a.separate_stems("kwaze kwaba u-nineteen-ninety-four.")
     assert text == "kwaze kwaba u nineteen ninety-four." and groups == [1, 1, 3]
+
+
+@pytest.mark.parametrize("written,spoken", [
+    ("u-Omphile Maotwe weEFF useyiphini lemeya.", "u-Omphile Maotwe we-EFF useyiphini lemeya."),
+    ("neANC kanye neDA", "ne-ANC kanye ne-DA"),
+    ("kaMK Party", "ka-MK Party"),
+])
+def test_a_prefix_written_straight_onto_an_acronym_gets_its_hyphen(written, spoken):
+    assert ab.expand(written)[0] == spoken
+
+
+@pytest.mark.parametrize("text", ["we-EFF", "eKZN", "ActionSA", "iPhone", "uMkhonto weSizwe", "ne-ActionSA", "EFF"])
+def test_hyphenated_fused_kzn_single_capital_and_plain_acronyms_are_left_alone(text):
+    assert ab.expand(text)[0] == text

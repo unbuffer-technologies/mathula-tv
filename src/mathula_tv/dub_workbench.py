@@ -511,6 +511,89 @@ class Workbench:
             self._source_words = load_words(Path(self.store.root).parent / "jobs" / str(entry["job_id"]))
         return self._source_words
 
+    def _english_shown(self) -> list[tuple[str, str]]:
+        """(segment id, the English the agent is shown) for every segment in order: the remastered English when the stage ran and its checks passed, else the speaker's own words."""
+        from . import english_remaster
+
+        remastered = english_remaster.load(Path(self._episode()["native"])) if english_remaster.enabled() else {}
+        return [(str(s["segment_id"]), english_remaster.view(str(s.get("restored_text") or s.get("source_text") or ""), remastered.get(str(s["segment_id"])))) for s in self.segments]
+
+    def _english_left_out(self, segment_ids: list[Any], start_ms: int | None = None, end_ms: int | None = None) -> dict[str, Any] | None:
+        """The speaker's words (and their seconds) that the English shown for these segments leaves out (see dropped_words); None when nothing is missing or the segments are unknown."""
+        from . import dropped_words
+
+        by_id = {str(s["segment_id"]): s for s in self.segments}
+        ids = [str(i) for i in segment_ids if str(i) in by_id]
+        if not ids:
+            return None
+        shown = dict(self._english_shown())
+        start = int(start_ms) if start_ms is not None else int(by_id[ids[0]]["start_ms"])
+        end = int(end_ms) if end_ms is not None else int(by_id[ids[-1]]["end_ms"])
+        return dropped_words.left_out(self._source_word_timings(self._episode()["clip_id"]), " ".join(shown[i] for i in ids), start, end)
+
+    def _english_left_out_for_text(self, unit: dict[str, Any]) -> dict[str, Any] | None:
+        """For check_texts: the unit is named by the English the agent copied (its words match a run of segments exactly) or, failing that, by its item_id in the last submission."""
+        from . import dropped_words
+
+        ids = dropped_words.segments_for(str(unit.get("source_text") or ""), self._english_shown())
+        if ids:
+            return self._english_left_out(ids)
+        last = next((i for i in self.last_items if str(i.get("item_id")) == str(unit.get("item_id"))), None) if unit.get("item_id") else None
+        return self._english_left_out(last.get("source_segment_ids") or [], last.get("start_ms"), last.get("end_ms")) if last else None
+
+    UNIT_HOLE_MS = 1000          # a unit whose speech ends this much before its window leaves the speaker talking over silence the viewer sees (3:14 of prod-w6: 2.0 s, "not acceptable"); the finish gate counts it
+
+    def _units_ending_early(self, card: dict[str, Any]) -> list[dict[str, Any]]:
+        """The units whose Zulu ends more than UNIT_HOLE_MS before the speaker's window does, longest first.  It is what the finish gate (dub_agent.unmet_targets) holds the agent to: the bar's
+        percentage of dead air over the whole clip cannot see a 2 s hole in a 7-minute video (prod-w6, w7, w8 all finished with holes of 2 s or more and 1.3-1.9% residual)."""
+        holes = [{"item_id": str(g["group_id"]), "ends_early_ms": int(g.get("shortfall_ms") or 0)} for g in card.get("groups") or [] if int(g.get("shortfall_ms") or 0) > self.UNIT_HOLE_MS]
+        return sorted(holes, key=lambda h: -h["ends_early_ms"])
+
+    def _built_detail(self, items: list[dict[str, Any]], choice_points: Any = None, approach_notes: Any = "") -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """On every submit, apart from the text checks: (the built words left in any unit with how often writers write them and how real text leads into and goes on after the noun, the rare ones the agent has
+        not said why it keeps).  A built word is a noun under a stack of verb prefixes ("useyiphini", see built_forms); the agent kept one through six sightings in prod-w9 and again in w10 while the flag sat
+        among the other checks.  A word counts as explained once a choice point or the approach notes name it with a reason, in this submission or an earlier one of the run."""
+        try:
+            from . import built_forms
+
+            if not hasattr(self, "_ngram_index"):
+                from .naturalness import NgramIndex, directory
+
+                self._ngram_index = NgramIndex.load(directory(Path(self.store.root).parent))
+            if not hasattr(self, "_built_explained"):
+                self._built_explained = set()
+            shown, unexplained = [], []
+            for item in items:
+                details = built_forms.find_detailed(str(item.get("zulu_text") or ""), self._resources(), index=self._ngram_index)
+                if details:
+                    shown.append({"item_id": str(item.get("item_id")), "words": [d["line"] for d in details]})
+                for d in details:
+                    if built_forms.accounted(d["word"], choice_points, approach_notes):
+                        self._built_explained.add(d["word"])
+                    if d["written"] < built_forms.RARE_BUILT and d["word"] not in self._built_explained:
+                        unexplained.append({"item_id": str(item.get("item_id")), "word": d["word"], "written": d["written"], "noun": d["noun"], "noun_written": d["noun_written"]})
+            return shown, unexplained
+        except Exception:                                             # noqa: BLE001 - an advisory view must never fail a submission
+            return [], []
+
+    def _english_left_out_units(self, items: list[dict[str, Any]], card: dict[str, Any]) -> list[dict[str, Any]]:
+        """On every submit: for each unit that ends early, the speaker's words its English leaves out and how long he spent on them (see dropped_words).  Free, soft evidence, never a gate."""
+        try:
+            early = {str(g["group_id"]): int(g.get("shortfall_ms") or 0) for g in card["groups"]}
+            found = []
+            for item in items:
+                short = early.get(str(item.get("item_id")), 0)
+                if short <= 0:
+                    continue
+                left = self._english_left_out(item.get("source_segment_ids") or [], item.get("start_ms"), item.get("end_ms"))
+                if left:
+                    found.append({"item_id": str(item.get("item_id")), "ends_early_s": round(short / 1000.0, 2), "english_leaves_out_s": left["seconds"],
+                                  "stretches": left["stretches"], **({"more_stretches": left["more_stretches"]} if left.get("more_stretches") else {})})
+            found.sort(key=lambda f: -f["ends_early_s"])
+            return found
+        except Exception:                                             # noqa: BLE001 - an advisory view must never fail a submission
+            return []
+
     VIDEO_NOTE = ("What the uploader wrote about this video: its title, channel and description (and chapter titles when it has them). A human wrote it, so it spells the names of the story "
                   "(people, parties, places, events) and says what the report is about; the transcript and the captions are machine readings. Use it to settle a garbled name or a doubtful "
                   "word, and to know the setting, never as a source of facts the speaker did not say, and never to put a name where the speaker said something else.")
@@ -1562,6 +1645,18 @@ class Workbench:
         limits = voice_limit_lines(zulu_text)
         if limits:
             problems.append({"flag": "word_the_voice_stumbles_on", "evidence": limits, "note": "a listener heard this word stutter; a different word is better than a respelling"})
+        try:        # a noun with a verb-like stack in front (useyiphini), with how often it and the noun alone are written (built_forms): evidence, never a gate
+            from . import built_forms
+
+            if not hasattr(self, "_ngram_index"):
+                from .naturalness import NgramIndex, directory
+
+                self._ngram_index = NgramIndex.load(directory(Path(self.store.root).parent))
+            built = built_forms.find(zulu_text, self._resources(), index=self._ngram_index)
+            if built:
+                problems.append({"flag": "built_word_to_compare_with_the_noun", "evidence": built, "note": built_forms.NOTE})
+        except Exception:        # noqa: BLE001 - evidence that cannot be built is not a reason a check fails
+            pass
         try:        # what was measured of this voice at the commas of this text (voice_breaks): a fact the agent reads with the other flags, never a gate
             from . import voice_breaks
 
@@ -1582,7 +1677,16 @@ class Workbench:
         results = []
         for unit in units:
             found = self.check_text(str(unit.get("zulu_text") or ""), str(unit.get("source_text") or ""))
-            results.append({"item_id": unit.get("item_id"), "ok": found["ok"], "problems": found["problems"]})
+            problems = found["problems"]
+            try:        # the speaker's words the English leaves out (dropped_words): evidence about the unit's window, whatever the Zulu says
+                from . import dropped_words
+
+                left = self._english_left_out_for_text(unit)
+                if left:
+                    problems = [*problems, {"flag": "english_left_out", "evidence": left, "note": dropped_words.NOTE}]
+            except Exception:        # noqa: BLE001 - evidence that cannot be built is not a reason a check fails
+                pass
+            results.append({"item_id": unit.get("item_id"), "ok": found["ok"], "problems": problems})
         return {"results": results, "gates_checked": list(GATE_NAMES)}
 
     TEXT_CHECK_ALREADY_SHOWN = ("figures_run_together", "long_run_without_breath")          # reported apart on every submit (listening_load)
@@ -1787,6 +1891,7 @@ class Workbench:
         self.last_items = [dict(i) for i in items]
         self._keep_decisions(decisions, directory)
         self._log_thinking(choice_points, unit_strategies, items, directory, int(episode["submissions"]), missing_evidence)
+        built_words, built_unexplained = self._built_detail(items, choice_points, approach_notes)
         self.last_submit = {
             "accepted": True, "warnings": warnings, "headline": card["headline"], "gates": card["gates"],
             **({"merged": {"sent": sent, "replaced": replaced, "units_now": len(items)}} if partial else {}),
@@ -1806,10 +1911,14 @@ class Workbench:
             "text_checks": self._text_checks(items, segments),
             "spoken_form_gaps": self._spoken_form_gaps(items),
             "sentence_timing": self._sentence_timing(items, card),
+            "english_left_out": self._english_left_out_units(items, card),
+            "units_ending_early": self._units_ending_early(card),
+            "built_words": built_words,
+            "built_words_unexplained": built_unexplained,
             "voice_limit_words": self._voice_limit_words(items),
             "figures_as_spoken": self._figures_as_spoken(items),
             "decisions_so_far": self._decisions_view(items),
-            "settled_units": settled_units(card),
+            "settled_units": [u for u in settled_units(card) if u not in {b["item_id"] for b in built_unexplained}],          # a unit with a built word kept without a reason is open, whatever its timing
             "units_overview": units_overview(card),
             "naturalness": self._naturalness(items),
             "speaker_rates_chars_per_s": speaker_rates(card),

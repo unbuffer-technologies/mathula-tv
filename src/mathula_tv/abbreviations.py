@@ -29,6 +29,9 @@ _BY_CAPITAL = re.compile(r"(?<![\w.])" + _PREFIX + r"(?P<abbr>" + "|".join(sorte
 _WITH_STOP = re.compile(r"(?<![\w.])" + _PREFIX + r"(?P<abbr>" + "|".join(sorted(TITLES_WITH_STOP, key=len, reverse=True)) + r")\.(?=\s|$)", re.IGNORECASE | re.UNICODE)
 _LATIN = ((re.compile(r"(?<![\w.])e\.g\.", re.IGNORECASE), "for example"), (re.compile(r"(?<![\w.])i\.e\.", re.IGNORECASE), "that is"), (re.compile(r"(?<![\w.])etc\.", re.IGNORECASE), "et cetera."))
 _NUMBER = re.compile(r"(?<![\w.])No\.(?=\s*\d)\s*")
+# A Zulu prefix written straight onto an acronym ("weEFF", "neANC") reaches the voice as one word and is read as one: "weEe Eff Eff" came out "wey-FF" (prod-w9, heard).  Written with the hyphen ("we-EFF") the
+# prefix and the letters are said apart, which a listener heard as clean (prod-w4).  KZN is left as it is: its fused prefixes ("eKZN") are known to the pronunciation dictionary.
+_FUSED_ACRONYM = re.compile(r"(?<![\w-])(?P<prefix>[a-z]{1,4})(?P<acronym>(?!KZN(?![A-Za-z]))[A-Z]{2,}(?![A-Za-z0-9_]))")
 _UNIT = re.compile(r"(?<=\d)\s?(?P<unit>km/h|km|kg|cm|mm|ml)(?![\w/])")
 
 
@@ -111,6 +114,7 @@ def expand(text: str) -> tuple[str, list[dict[str, str]]]:
     out = _WITH_STOP.sub(english(TITLES_WITH_STOP), out)
     for pattern, spoken in _LATIN:
         out = pattern.sub(lambda m, spoken=spoken: record(m.group(0), spoken), out)
+    out = _FUSED_ACRONYM.sub(lambda m: record(m.group(0), m.group("prefix") + "-" + m.group("acronym")), out)
     out = _NUMBER.sub(lambda m: record(m.group(0), "Number "), out)
     out = _UNIT.sub(lambda m: record(m.group(0), " " + UNITS[m.group("unit").lower()]), out)
     return out, changes

@@ -2379,7 +2379,7 @@ class OmniVoiceTTSBackend:
                     continue
                 piece = abbreviations.expand(piece)[0]          # "Mnu Mashaba" -> "Mnumzana Mashaba", "Dr. Smith" -> "Doctor Smith", "20 km" -> "20 kilometres": every abbreviation with a spoken form, before the names are put out of the dictionary's reach
                 protected, mapping = protect_names(piece, covered)                          # the dictionary reads the rest, not these
-                ready = _native_dub_tts_ready_parts(protected, job_root=job_root, voice=str(voice_info.get("selected_voice") or ""))
+                ready = protected if os.environ.get("OMNIVOICE_NO_DICTIONARY", "").strip().lower() in {"1", "true", "yes", "on"} else _native_dub_tts_ready_parts(protected, job_root=job_root, voice=str(voice_info.get("selected_voice") or ""))          # the Azure-era dictionary can be left out: the voice then reads the text as written
                 for out in ([ready] if isinstance(ready, str) else flatten_parts(ready)):
                     pieces.append(restore_names(out, mapping) if isinstance(out, str) else out)
         pieces = [decouple_names(separate_name_prefixes(piece, names), names) if isinstance(piece, str) else piece for piece in pieces]

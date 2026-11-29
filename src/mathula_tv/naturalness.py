@@ -122,6 +122,37 @@ class NgramIndex:
             return 0
         return int(self.unigrams[source][i]) if source else int(sum(self.unigrams[s][i] for s in self.unigrams))
 
+    def followers(self, word: str, limit: int = 6, source: str | None = None) -> list[tuple[str, int]]:
+        """The words that most often come right after the word (spoken, news and government text together unless a source is named), with their counts: how real text continues it."""
+        a = self.ids.get(word)
+        if a is None:
+            return []
+        low, high = np.uint64(a) * np.uint64(self.size), np.uint64(a + 1) * np.uint64(self.size)
+        found: dict[int, int] = {}
+        for name in ([source] if source else list(self.pair_codes)):
+            codes = self.pair_codes[name]
+            start, stop = int(np.searchsorted(codes, low)), int(np.searchsorted(codes, high))
+            for code, count in zip(codes[start:stop], self.pair_counts[name][start:stop]):
+                second = int(code - low)
+                found[second] = found.get(second, 0) + int(count)
+        best = sorted(found.items(), key=lambda kv: -kv[1])[:limit]
+        return [(self.vocab[i], n) for i, n in best]
+
+    def preceders(self, word: str, limit: int = 6, source: str | None = None) -> list[tuple[str, int]]:
+        """The words that most often come right before the word, with their counts: how real text leads into it.  (The pairs are sorted by their first word, so this reads every code once.)"""
+        b = self.ids.get(word)
+        if b is None:
+            return []
+        size, found = np.uint64(self.size), {}
+        for name in ([source] if source else list(self.pair_codes)):
+            codes = self.pair_codes[name]
+            hits = np.nonzero(codes % size == np.uint64(b))[0]
+            for k in hits:
+                first = int(codes[k] // size)
+                found[first] = found.get(first, 0) + int(self.pair_counts[name][k])
+        best = sorted(found.items(), key=lambda kv: -kv[1])[:limit]
+        return [(self.vocab[i], n) for i, n in best]
+
     def pair(self, first: str, second: str, source: str | None = None) -> int:
         a, b = self.ids.get(first), self.ids.get(second)
         if a is None or b is None:

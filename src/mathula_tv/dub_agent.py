@@ -31,6 +31,8 @@ from typing import Any, Callable
 import requests
 
 from .dub_workbench import BudgetExhausted, Workbench
+
+UNIT_HOLE_MS = Workbench.UNIT_HOLE_MS
 from .budget_governor import DRAFT_FRACTION, DRAFT_GRACE_TURNS, FINAL_TOOLS
 from .cache_watch import CacheWatch, request_fingerprint
 from .warm_start import current_voice_provider
@@ -57,9 +59,10 @@ You work through tools and decide your own method. You are scored on three thing
    submission, a later submission that breaks it is rejected unless it is clearly better overall. An overrun is WORSE than dead air (it collides with the next speaker, while a little silence is only
    a pause): first make sure no unit overruns (overrun_pct must be 0), then shorten the dead air that is left.
    Zulu takes about twice the syllables of English for the same words and the voice says them at its own pace, so a dub that fills every millisecond of a slow, deliberate speaker's window is a dub that
-   rushes: say less before you pack more. What must hold is that your Zulu starts with the speaker and stops with the speaker; a few seconds of rest inside the window is fine
-   (speaker_pauses_pct is the part of a shortfall that is silence the speaker took too, and it is not counted as dead air).
-   Never add a word, a phrase or an English-derived piece of Zulu just to fill a window: a short line that leaves a fraction of a second is correct and the silence is harmless. A filler a Zulu
+   rushes: say less before you pack more. What must hold is that your Zulu starts with the speaker and stops with the speaker; a rest inside the window is fine where the speaker rested too
+   (speaker_pauses_pct is the part of a shortfall that is silence the speaker took too, and it is not counted as dead air), but not while he is still talking: a viewer watches his lips
+   move over the silence, and a second or more of it at the end of a unit (turns_ending_early; english_left_out says which of his words your English left out) is a defect, not rest.
+   Never add a word, a phrase or an English-derived piece of Zulu just to fill a window: a short line that leaves a fraction of a second is correct and the silence is harmless; a second or more is not, and is closed with what the speaker said (a lead-in english_left_out lists, a sentence said more fully), never with filler. A filler a Zulu
    speaker would not say is a worse defect than a short unit.
    Length guide. open_clip gives each segment fits_about_chars, the Zulu length that fills its window at that speaker's pace. Write your first draft to that length, with what the speaker said (a
    compact draft has landed 30% short and cost most of the run to close). Every measurement gives the unit's chars and, when it is more than 6% off its window, add_about_chars or cut_about_chars,
@@ -1035,7 +1038,7 @@ SUBMIT_KEY_ROUTES: dict[str, tuple[str, ...]] = {
     "accepted": ("accepted",), "warnings": ("warnings",), "headline": ("headline",), "gates": ("gates",), "merged": ("merged",),
     "regressions_accepted": ("regressions_accepted",), "note": ("note",), "meaning": ("meaning_loss", "claims_to_check"), "timing_lock": ("timing_lock",),
     "turn_padding": ("turns_ending_early",), "flagged_units": ("flagged_units",), "listening_load": ("listening_load",), "text_checks": ("text_checks",), "spoken_form_gaps": ("spoken_form_gaps",),
-    "sentence_timing": ("sentence_timing",), "voice_limit_words": ("voice_limit_words",), "figures_as_spoken": ("figures_as_spoken",), "decisions_so_far": ("decisions_so_far",),
+    "sentence_timing": ("sentence_timing",), "english_left_out": ("english_left_out",), "units_ending_early": ("units_ending_early",), "built_words": ("built_words",), "built_words_unexplained": ("built_words_unexplained",), "voice_limit_words": ("voice_limit_words",), "figures_as_spoken": ("figures_as_spoken",), "decisions_so_far": ("decisions_so_far",),
     "settled_units": ("settled_units",), "units_overview": ("units_overview",), "naturalness": ("naturalness",), "speaker_rates_chars_per_s": ("speaker_rates_chars_per_s",),
 }
 
@@ -1078,6 +1081,27 @@ def slim_submit(result: dict[str, Any]) -> dict[str, Any]:
     if result.get("sentence_timing"):
         slim["sentence_timing"] = result["sentence_timing"]
         slim["sentence_timing_note"] = SENTENCE_TIMING_NOTE
+    if result.get("built_words"):
+        from .built_forms import NOTE as BUILT_WORDS_NOTE
+
+        slim["built_words"] = result["built_words"]
+        slim["built_words_note"] = BUILT_WORDS_NOTE
+    if result.get("built_words_unexplained"):
+        from .built_forms import RARE_BUILT
+
+        slim["built_words_unexplained"] = result["built_words_unexplained"]
+        slim["built_words_unexplained_note"] = (f"These built words are ones the corpora write fewer than {RARE_BUILT} times, and you have not said why you keep them. You cannot finish with one open: write the idea as the plain noun in a phrase "
+                                                "(built_words shows how real text leads into and goes on after the noun), or keep the word and say why in a choice point (evidence: set aside, and the reason) or by naming it in approach_notes. "
+                                                "What you say is for the person who reads the run; it is not judged.")
+    if result.get("units_ending_early"):
+        slim["units_ending_early"] = result["units_ending_early"]
+        slim["units_ending_early_note"] = (f"These units' Zulu ends more than {UNIT_HOLE_MS // 1000} s before the speaker stops: he is still talking over silence. This counts against the bar, and you cannot finish while one is open: "
+                                           "lengthen them with what he said (english_left_out lists words your English left out), or say in approach_notes why a unit cannot be lengthened.")
+    if result.get("english_left_out"):
+        from .dropped_words import NOTE as ENGLISH_LEFT_OUT_NOTE
+
+        slim["english_left_out"] = result["english_left_out"]
+        slim["english_left_out_note"] = ENGLISH_LEFT_OUT_NOTE
     if result.get("decisions_so_far"):
         slim["decisions_so_far"] = result["decisions_so_far"]
     if result.get("settled_units"):
@@ -1177,6 +1201,14 @@ def unmet_targets(result: dict[str, Any] | None, *, max_dead_air_pct: float) -> 
         unmet.append(f"{headline['gate_failures']} hard-gate failure(s)")
     if headline.get("meaning_loss_units", 0) > 0:
         unmet.append(f"{headline['meaning_loss_units']} unit(s) lose material meaning (see meaning_loss)")
+    kept = (result or {}).get("built_words_unexplained") or []
+    if kept:                                                        # a word writers almost never build, kept without a reason: rewrite it or say why (see built_forms.accounted); never a judgement of the reason
+        unmet.append(f"{len(kept)} built word(s) real text almost never writes are kept with no reason given: "
+                     + ", ".join(f"{k['word']} ({k['item_id']}, written {k['written']} times against {k['noun_written']} for the noun {k['noun']})" for k in kept[:6]))
+    holes = (result or {}).get("units_ending_early") or []
+    if holes:                                                       # the percentage below cannot see one 2 s hole in a 7-minute clip, and a viewer can (see Workbench._units_ending_early)
+        unmet.append(f"{len(holes)} unit(s) end more than {UNIT_HOLE_MS // 1000} s before the speaker stops, so he talks over silence: "
+                     + ", ".join(f"{h['item_id']} ({h['ends_early_ms'] / 1000:.1f} s)" for h in holes[:6]))
     residual = headline.get("residual_dead_air_pct")
     if residual is not None and residual > max_dead_air_pct:
         unmet.append(f"residual dead air is {residual}% (bar: {max_dead_air_pct}% or less)")
@@ -1197,6 +1229,9 @@ def open_listener_points(result: dict[str, Any] | None, *, limit: int = LISTENER
     for item in (result or {}).get("naturalness") or []:          # a unit chopped into very short sentences: said aloud it is mostly full stops
         if isinstance(item, dict) and item.get("cadence"):
             points.append(f"{item.get('item_id')}: {item['cadence']}")
+    for item in (result or {}).get("built_words_unexplained") or []:          # the agent obeys this list: a built word kept with no reason is an open point in it, not only a flag among the checks
+        if isinstance(item, dict):
+            points.append(f"{item.get('item_id')}: \"{item.get('word')}\" is a built word real text almost never writes ({item.get('written')} times, against {item.get('noun_written')} for the noun {item.get('noun')}); say it without the stack or say why you keep it")
     for item in (result or {}).get("flagged_units") or []:          # a unit that ends well before its window leaves the speaker talking over silence, however short the whole run's dead air is
         early = int(item.get("ends_early_ms") or 0) if isinstance(item, dict) else 0
         if early >= DEAD_AIR_UNIT_MS:
@@ -1224,6 +1259,19 @@ def pushback_message(result: dict[str, Any], unmet: list[str], *, tts_left: int)
     if flagged:
         lines.append("Flagged units: " + "; ".join(
             f"{f['item_id']} [{', '.join(f['gates'] + f['flags'])}]" for f in flagged) + ".")
+    kept = result.get("built_words_unexplained") or []
+    if kept:
+        lines.append("Built words kept with no reason given: " + "; ".join(f"{k['word']} in {k['item_id']} (written {k['written']} times, its noun {k['noun']} {k['noun_written']} times)" for k in kept[:6])
+                     + ". Each is a noun under a stack of verb prefixes, which a listener heard the voice break (prod-w3, w4, w9). Write the idea as the plain noun in a phrase, using the words built_words shows real text putting "
+                       "before and after it, or keep the word and say why in a choice point (evidence: set aside, and the reason) or by naming it in approach_notes.")
+    holes = {h["item_id"]: h for h in result.get("units_ending_early") or []}
+    if holes:
+        left = {str(e.get("item_id")): e for e in result.get("english_left_out") or [] if isinstance(e, dict)}
+        parts = []
+        for item_id, hole in list(holes.items())[:6]:
+            words = "; ".join(f"\"{s['said']}\" {s['seconds']} s" for s in (left.get(item_id) or {}).get("stretches", [])[:3])
+            parts.append(f"{item_id} ends {hole['ends_early_ms'] / 1000:.1f} s early" + (f" (words of his your English left out: {words})" if words else " (the English leaves out none of his words that would explain it: say more of what he said)"))
+        lines.append("Holes where the speaker is still talking over silence: " + "; ".join(parts) + ". A hole of this size is a defect, not rest: close it with what he said, never filler.")
     lost = (result.get("meaning") or {}).get("loss", [])[:6]
     if lost:
         lines.append("Meaning lost (an independent reader of your Zulu disagrees with the English): " + "; ".join(

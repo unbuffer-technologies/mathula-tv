@@ -1169,7 +1169,9 @@ def test_every_key_the_workbench_puts_in_a_submit_result_has_a_route_to_the_agen
             "note": "n", "meaning": {"loss": [{"u": 1}], "claims": [{"u": 2}]}, "timing_lock": {"fitting_segments": 1}, "turn_padding": [{"turn_id": "t", "residual_ms": 500, "units": ["u1"]}],
             "flagged_units": [{"item_id": "u1", "gates": [], "flags": ["x"]}], "listening_load": [{"item_id": "u1"}], "text_checks": [{"item_id": "u1", "ok": True, "problems": [{"flag": "english_leakage"}]}], "spoken_form_gaps": [{"item_id": "u1"}],
             "voice_limit_words": [{"item_id": "u1"}], "figures_as_spoken": [{"item_id": "u1"}], "decisions_so_far": [{"english": "a"}], "settled_units": ["u2"], "units_overview": ["u1 1ch 0"],
-            "naturalness": [{"item_id": "u1"}], "speaker_rates_chars_per_s": {"A": 12.0}, "sentence_timing": [{"unit": "u1", "behind_the_mouth": [{"sentence": 2}]}]}
+            "naturalness": [{"item_id": "u1"}], "speaker_rates_chars_per_s": {"A": 12.0}, "sentence_timing": [{"unit": "u1", "behind_the_mouth": [{"sentence": 2}]}],
+            "english_left_out": [{"item_id": "u1", "ends_early_s": 2.0, "english_leaves_out_s": 1.8, "stretches": [{"said": "Now what they need,", "seconds": 1.24, "at": "the end of the unit"}]}],
+            "units_ending_early": [{"item_id": "u1", "ends_early_ms": 2000}], "built_words": [{"item_id": "u1", "words": ["“useyiphini” is the noun “iphini”"]}], "built_words_unexplained": [{"item_id": "u1", "word": "useyiphini", "written": 7, "noun": "iphini", "noun_written": 2033}]}
     assert set(full) == set(SUBMIT_KEY_ROUTES)
     slim = slim_submit(full)
     for key, targets in SUBMIT_KEY_ROUTES.items():
@@ -1581,3 +1583,44 @@ def test_training_prompt_asks_for_the_shape_of_the_zulu_speech_and_no_longer_nam
 
     assert "every comma" in TRAINING_PROMPT and "word-order" in TRAINING_PROMPT and "what you believe the" in TRAINING_PROMPT
     assert "the speaker's pauses" not in TRAINING_PROMPT
+
+
+def test_a_unit_that_ends_more_than_a_second_early_is_an_unmet_target_and_the_pushback_names_what_to_add():
+    from mathula_tv.dub_agent import pushback_message, slim_submit, unmet_targets
+
+    result = {"headline": {"collisions": 0, "cross_speaker_collisions": 0, "groups_rushed": 0, "gate_failures": 0, "residual_dead_air_pct": 1.3},        # the bar's percentage is met
+              "units_ending_early": [{"item_id": "u-10", "ends_early_ms": 2306}, {"item_id": "u-13", "ends_early_ms": 2008}],
+              "english_left_out": [{"item_id": "u-10", "ends_early_s": 2.3, "english_leaves_out_s": 1.2, "stretches": [{"said": "Now what they need,", "seconds": 1.24, "at": "the end of the unit"}]}]}
+    unmet = unmet_targets(result, max_dead_air_pct=2.0)
+    assert len(unmet) == 1 and "2 unit(s) end more than 1 s before the speaker stops" in unmet[0] and "u-10 (2.3 s)" in unmet[0]
+    text = pushback_message(result, unmet, tts_left=10)
+    assert "u-10 ends 2.3 s early" in text and "\"Now what they need,\" 1.24 s" in text and "u-13 ends 2.0 s early" in text and "none of his words" in text
+    assert slim_submit({"accepted": True, "headline": {}, **{k: result[k] for k in ("units_ending_early", "english_left_out")}})["units_ending_early_note"]
+    assert not unmet_targets({**result, "units_ending_early": []}, max_dead_air_pct=2.0)
+
+
+def test_the_workbench_lists_only_units_ending_more_than_a_second_early_longest_first():
+    from mathula_tv.dub_workbench import Workbench
+
+    card = {"groups": [{"group_id": "a", "shortfall_ms": 1000}, {"group_id": "b", "shortfall_ms": 2306}, {"group_id": "c", "shortfall_ms": 1001}, {"group_id": "d", "shortfall_ms": 0}]}
+    assert Workbench.__new__(Workbench)._units_ending_early(card) == [{"item_id": "b", "ends_early_ms": 2306}, {"item_id": "c", "ends_early_ms": 1001}]
+
+
+def test_a_rare_built_word_kept_without_a_reason_is_an_unmet_target_and_the_pushback_says_how_to_close_it():
+    from mathula_tv.dub_agent import pushback_message, slim_submit, unmet_targets
+
+    result = {"headline": {"collisions": 0, "cross_speaker_collisions": 0, "groups_rushed": 0, "gate_failures": 0, "residual_dead_air_pct": 0.7},
+              "built_words_unexplained": [{"item_id": "u-01", "word": "useyiphini", "written": 7, "noun": "iphini", "noun_written": 2033}]}
+    unmet = unmet_targets(result, max_dead_air_pct=2.0)
+    assert len(unmet) == 1 and "useyiphini (u-01, written 7 times against 2033 for the noun iphini)" in unmet[0]
+    text = pushback_message(result, unmet, tts_left=10)
+    assert "useyiphini in u-01" in text and "choice point" in text and "approach_notes" in text
+    assert "You cannot finish" in slim_submit({"accepted": True, "headline": {}, "built_words_unexplained": result["built_words_unexplained"]})["built_words_unexplained_note"]
+    assert not unmet_targets({**result, "built_words_unexplained": []}, max_dead_air_pct=2.0)
+
+
+def test_a_built_word_kept_without_a_reason_is_an_open_listener_point():
+    from mathula_tv.dub_agent import open_listener_points
+
+    points = open_listener_points({"built_words_unexplained": [{"item_id": "u-01", "word": "useyiphini", "written": 7, "noun": "iphini", "noun_written": 2033}]})
+    assert len(points) == 1 and "u-01" in points[0] and "useyiphini" in points[0] and "say it without the stack or say why you keep it" in points[0]
