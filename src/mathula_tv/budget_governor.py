@@ -25,6 +25,7 @@ RESERVE_FRACTION = 0.10
 DRAFT_FRACTION = 0.30                                     # the share of the ceiling by which a complete first submission is due
 DRAFT_MIN_TURNS = 8                                       # ... but never less than this many turns at the current prompt size (a long clip has a large prompt)
 DRAFT_GRACE_TURNS = 3                                     # turns after the note before the harness submits the agent's drafts itself
+MAX_FINAL_REFUNDS = 2                                     # rejected submissions in the final phase whose turn is given back
 FINAL_TURNS = 3                                           # at most this many turns in the final phase, and the reserve is sized to hold them
 FINAL_TOOLS = frozenset({"submit_dub", "get_submission"})
 DEFAULT_MAX_OUTPUT = 16_000
@@ -36,6 +37,7 @@ class BudgetGovernor:
         self.max_output = int(max_output)
         self.told: set[str] = set()
         self.final_turns = 0
+        self.final_refunds = 0
         self.reached: str = "normal"
         self.auto_submit_result: dict[str, Any] | None = None
         self.draft_told = False                           # the draft deadline note was sent (kept apart from ``told``: phase() clears that one while the work phase lasts)
@@ -112,6 +114,15 @@ class BudgetGovernor:
     def final_turn_allowed(self) -> bool:
         self.final_turns += 1
         return self.final_turns <= FINAL_TURNS
+
+    def refund_rejected_submit(self) -> bool:
+        """A submission refused in the final phase did not change the dub, so its turn is given back (at most MAX_FINAL_REFUNDS times): the agent can mend it and send it again.
+        prod live-2 (f6249477) spent its last turns on a rejected 30-unit repair, a get_submission and a refused check, and ended on the unmeasured first draft."""
+        if self.final_refunds >= MAX_FINAL_REFUNDS or self.final_turns <= 0:
+            return False
+        self.final_refunds += 1
+        self.final_turns -= 1
+        return True
 
     # -- what the agent is told -----------------------------------------------------------------------------------------------------------------------------
     def note(self, phase: str, used: int, *, submitted: bool, drafts: str = "") -> str:

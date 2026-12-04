@@ -1168,7 +1168,7 @@ def test_every_key_the_workbench_puts_in_a_submit_result_has_a_route_to_the_agen
     full = {"accepted": True, "warnings": ["w"], "headline": {"group_count": 3, "gate_failures": 0}, "gates": {"a": {"failed": False, "n": 1}}, "merged": {"sent": 1}, "regressions_accepted": [1],
             "note": "n", "meaning": {"loss": [{"u": 1}], "claims": [{"u": 2}]}, "timing_lock": {"fitting_segments": 1}, "turn_padding": [{"turn_id": "t", "residual_ms": 500, "units": ["u1"]}],
             "flagged_units": [{"item_id": "u1", "gates": [], "flags": ["x"]}], "listening_load": [{"item_id": "u1"}], "text_checks": [{"item_id": "u1", "ok": True, "problems": [{"flag": "english_leakage"}]}], "spoken_form_gaps": [{"item_id": "u1"}],
-            "voice_limit_words": [{"item_id": "u1"}], "figures_as_spoken": [{"item_id": "u1"}], "decisions_so_far": [{"english": "a"}], "settled_units": ["u2"], "units_overview": ["u1 1ch 0"],
+            "voice_limit_words": [{"item_id": "u1"}], "held_pauses": [{"item_id": "u1", "points": ["x"]}], "figures_as_spoken": [{"item_id": "u1"}], "decisions_so_far": [{"english": "a"}], "settled_units": ["u2"], "units_overview": ["u1 1ch 0"],
             "naturalness": [{"item_id": "u1"}], "speaker_rates_chars_per_s": {"A": 12.0}, "sentence_timing": [{"unit": "u1", "behind_the_mouth": [{"sentence": 2}]}],
             "english_left_out": [{"item_id": "u1", "ends_early_s": 2.0, "english_leaves_out_s": 1.8, "stretches": [{"said": "Now what they need,", "seconds": 1.24, "at": "the end of the unit"}]}],
             "units_ending_early": [{"item_id": "u1", "ends_early_ms": 2000}], "built_words": [{"item_id": "u1", "words": ["“useyiphini” is the noun “iphini”"]}], "built_words_unexplained": [{"item_id": "u1", "word": "useyiphini", "written": 7, "noun": "iphini", "noun_written": 2033}]}
@@ -1624,3 +1624,14 @@ def test_a_built_word_kept_without_a_reason_is_an_open_listener_point():
 
     points = open_listener_points({"built_words_unexplained": [{"item_id": "u-01", "word": "useyiphini", "written": 7, "noun": "iphini", "noun_written": 2033}]})
     assert len(points) == 1 and "u-01" in points[0] and "useyiphini" in points[0] and "say it without the stack or say why you keep it" in points[0]
+
+
+def test_a_hold_the_render_does_not_make_is_an_open_listener_point_and_the_note_says_what_the_render_already_does():
+    from mathula_tv.dub_agent import HELD_PAUSES_NOTE, open_listener_points, slim_submit
+
+    held = [{"item_id": "u-06", "points": ["the speaker held 1.4 s after \"and\" and the Zulu goes straight on"]}]
+    points = open_listener_points({"held_pauses": held})
+    assert len(points) == 1 and "u-06" in points[0] and "1.4 s" in points[0]
+    slim = slim_submit({"accepted": True, "headline": {}, "held_pauses": held})
+    assert slim["held_pauses"] == held and slim["held_pauses_note"] == HELD_PAUSES_NOTE
+    assert "0.9 s" in HELD_PAUSES_NOTE and "not a gate" in HELD_PAUSES_NOTE

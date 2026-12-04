@@ -590,8 +590,6 @@ class Console:
         floor = data.get("source_clarity_min")
         if isinstance(floor, (int, float)) and not isinstance(floor, bool) and 0.0 <= float(floor) <= 1.0:
             voice["source_clarity_min"] = float(floor)          # the clarity a name must have in the speaker's own saying to be primed from it (0 primes them all)
-        if data.get("pace_from_match") is True:
-            voice["pace_from_match"] = True          # one reference per speaker; each unit's pace is pinned to what its matching clip says
         if data.get("reference_per_unit") is True:
             voice["reference_per_unit"] = True          # each unit is cloned from the clip that matches its own delivery
         if data.get("name_alone") is False:
@@ -624,8 +622,7 @@ class Console:
             else:
                 from .omnivoice_tts import OmniVoiceTTSBackend
 
-                copy = OmniVoiceTTSBackend.from_environment()
-                copy.sentence_gaps = lambda group, job_root: None
+                copy = OmniVoiceTTSBackend.from_environment()          # its sentence_gaps stay on: the Studio plans a unit's spans and joins as the production render does (the speaker's pauses and holds)
             copy.generation = dict(voice["generation"]) if voice.get("generation") else None          # on top of the client's own defaults (64 steps)
             copy.span_sentences = int(voice.get("span_sentences") or 1)
             copy.follow_word = voice.get("follow_word") is not False
@@ -639,7 +636,6 @@ class Console:
             copy.splice_sync = voice.get("splice_sync") is not False
             copy.name_alone = voice.get("name_alone") is not False
             copy.reference_per_unit = voice.get("reference_per_unit") is True
-            copy.pace_from_match = voice.get("pace_from_match") is True
             spread = voice.get("spread_slack")                  # the time a unit's speech leaves short of its window goes into the pauses between its sentences: for every unit (true) or the units named (a list)
             copy.spread_slack = True if spread is True else (frozenset(str(x) for x in spread) if isinstance(spread, list) else False)
             if isinstance(voice.get("source_clarity_min"), (int, float)):
@@ -665,8 +661,7 @@ class Console:
                     omnivoice_scale.release_if_stale(self.work_dir, progress=lambda _m: None)
                 except Exception:        # noqa: BLE001 - never stops the studio
                     pass
-                backend = OmniVoiceTTSBackend.from_environment()
-                backend.sentence_gaps = lambda group, job_root: None          # the sentence is what is judged here, not the silence between sentences; the aligner that sets those is heavy
+                backend = OmniVoiceTTSBackend.from_environment()          # its sentence_gaps stay on (they were switched off here for speed, which made the Studio plan different spans and joins than a render)
                 self._omni_backend = backend
         return self._omni_backend
 
@@ -785,7 +780,7 @@ class Console:
             pins = [draws.take_for(store, text, ref.start_s, ref.end_s) for text in spans]
             generation = self._run_voice(job, run)
             steps = json.dumps(getattr(getattr(self._omni(), "client", None), "default_generation", None), sort_keys=True)
-            name = hashlib.sha256((f"studio2|tone{room_tone.VERSION}|steps{steps}|{job}|{index}|{spans}|{retakes}|{pins}|{ref.start_s:.2f}-{ref.end_s:.2f}" + (f"|voice={json.dumps(generation, sort_keys=True)}" if generation else "") + ("|names-from-primed-sentence-longest-name-picked-stretch-guard-by-word-prefixed-words-whole-word-glued-in-sentence-spaced-in-primed-trailing-follow-connector-names-restored-everywhere-mixed-in-at-quiet-points-synced-clear-of-the-name-clarity-draws-commits-found-by-clip-edges-letters-must-agree-primer-cut-by-aligner-each-name-primed-alone-figures-primed-unheard-sayings-respelled-leaked-onset-trimmed-tail-cut-from-the-signal-room-tone-between-units-stray-sounds-removed-reference-by-fidelity-per-unit-option-pace-from-match-reference-old-score-slowest-above-12-slack-in-pauses" if generation and generation.get("span_sentences") else "")).encode("utf-8")).hexdigest()[:32]          # a cluster's names are taken from the primed sentence and put in (omnivoice_tts speak)
+            name = hashlib.sha256((f"studio2|tone{room_tone.VERSION}|steps{steps}|{job}|{index}|{spans}|{retakes}|{pins}|{ref.start_s:.2f}-{ref.end_s:.2f}" + (f"|voice={json.dumps(generation, sort_keys=True)}" if generation else "") + ("|names-from-primed-sentence-longest-name-picked-stretch-guard-by-word-prefixed-words-whole-word-glued-in-sentence-spaced-in-primed-trailing-follow-connector-names-restored-everywhere-mixed-in-at-quiet-points-synced-clear-of-the-name-clarity-draws-commits-found-by-clip-edges-letters-must-agree-primer-cut-by-aligner-each-name-primed-alone-figures-primed-unheard-sayings-respelled-leaked-onset-trimmed-tail-cut-from-the-signal-room-tone-between-units-stray-sounds-removed-reference-by-fidelity-per-unit-option-pace-from-match-reference-old-score-slowest-above-12-slack-in-pauses-vowel-initial-next-word-is-not-the-follow-word" if generation and generation.get("span_sentences") else "")).encode("utf-8")).hexdigest()[:32]          # a cluster's names are taken from the primed sentence and put in (omnivoice_tts speak)
             prepared.append((name, corpus, group, spans, gaps, pins, store, ref, generation))
         missing = [p for p in prepared if not ((self.audio_dir / f"{p[0]}.wav").is_file() and (self.audio_dir / f"{p[0]}.json").is_file())]
         if missing and not make:                      # only reading: nothing is queued and no GPU is spent

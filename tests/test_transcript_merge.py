@@ -79,3 +79,39 @@ def test_a_transcript_already_built_is_repaired_segment_by_segment(tmp_path):
 
 def NAMES_WITH_IDS(words):
     return words[:len(NAMES)]
+
+
+def _phrase_words(phrase_id, speaker_turn_start, texts, start, step=0.4):
+    return [{"text": t, "start": start + i * step, "end": start + (i + 1) * step, "source_phrase_id": phrase_id} for i, t in enumerate(texts)]
+
+
+def _flicker_case(middle_text="your viewers", before_text="good evening, and let me also greet", after_text="at home."):
+    first = _phrase_words("p7", 0, before_text.split(), 33.6)
+    second = _phrase_words("p8", 0, middle_text.split(), first[-1]["end"])
+    third = _phrase_words("p9", 0, after_text.split(), second[-1]["end"])
+    words = first + second + third
+    turns = [
+        {"speaker": "AZURE_2", "start": first[0]["start"], "end": first[-1]["end"]},
+        {"speaker": "AZURE_1", "start": second[0]["start"], "end": second[-1]["end"]},
+        {"speaker": "AZURE_2", "start": third[0]["start"], "end": third[-1]["end"] + 1.0},
+    ]
+    return words, turns
+
+
+def _speakers(result, texts):
+    return {w["text"]: w["speaker"] for w in result["words"] if w["text"] in texts}
+
+
+def test_a_short_phrase_inside_one_unbroken_sentence_goes_back_to_the_speaker_around_it():
+    words, turns = _flicker_case()
+    result = reconcile(words, turns)
+    speakers = _speakers(result, {"greet", "your", "viewers", "at", "home."})
+    assert len(set(speakers.values())) == 1
+    assert len(result["segments"]) == 1
+
+
+def test_a_real_interjection_after_a_finished_sentence_keeps_its_speaker():
+    words, turns = _flicker_case(before_text="good evening and welcome.", middle_text="Thank you.", after_text="Now to the news.")
+    result = reconcile(words, turns)
+    speakers = _speakers(result, {"welcome.", "Thank", "you.", "Now"})
+    assert speakers["Thank"] != speakers["welcome."]

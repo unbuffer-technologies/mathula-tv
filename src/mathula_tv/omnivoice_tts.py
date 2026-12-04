@@ -78,6 +78,12 @@ def _primer_words(snippets: Sequence[tuple[Any, ...]]) -> set[str]:
     return {re.sub(r"^\W+|\W+$", "", w).lower() for text, *_ in snippets for w in str(text).split()} - NAME_CONNECTORS
 
 
+def is_acronym(token: str) -> bool:
+    """A word of capital letters only (EFF, MMC, ANC, SABC), said letter by letter.  Not ActionSA or KZN-style mixes: those have a spoken word in them."""
+    bare = re.sub(r"[^A-Za-z]", "", str(token))
+    return len(bare) >= 2 and bare.isupper() and bare == str(token).strip(".,;:!?\"'()")
+
+
 def primer_names(primer: Mapping[str, Any]) -> list[str]:
     """Every name the speaker says in a sentence, however many a single primer could carry: the names that are cut out of a primed sentence and put in."""
     return list(primer.get("pool_names") or primer["names"])
@@ -96,9 +102,6 @@ def narrow_primer(primer: Mapping[str, Any], words: set[str]) -> dict[str, Any] 
     return {"names": sorted(_primer_words(chosen)), "snippets": chosen, "reps": reps, "seconds": total * reps}
 
 
-PACE_MIN = 0.85              # the pace pinned to a unit, relative to the speaker's one reference, stays within these (a unit is never asked to be much faster or slower than the voice takes naturally)
-PACE_MAX = 1.20
-PACE_DEADBAND = 0.04         # and is left alone inside this much of the reference's own pace
 PRIMER_REPS = 3              # a name the source says is put in front of the reference this many times (heard on "Phineas": once 0 of 3 right, three times 2 of 3, and 3 of 3 with the names first)
 PRIMER_MAX_S = 9.0           # the names, all repetitions together, never take more of the reference than this (the model asks for 3-10 s in all; the clip it is put in front of is about 8.5 s)
 PRIMER_MAX_SNIPPET_S = 4.0   # a run of names longer than this was cut wrongly
@@ -365,7 +368,16 @@ class ReferenceBank:
         enough to say something about the voice."""
         usual = self._pace.get(str(candidate["speaker"])) or self._pace.get("") or float(candidate["wps"])
         return (float(candidate["confidence"]) - 1.0 * abs(float(candidate["wps"]) / usual - 1.0) - 0.3 * int(candidate["gaps"])
-                - 0.02 * abs((candidate["end"] - candidate["start"]) - CLIP_TARGET_S))
+                - 0.02 * abs((candidate["end"] - candidate["start"]) - CLIP_TARGET_S) - self.HESITATION_WEIGHT * (1.0 - self._fluency(candidate)))
+
+    HESITATION_WEIGHT = 1.0               # what a clip full of hesitation costs against one with none: the recogniser reports almost no word gaps (its times run on), so "gaps" never saw "to, you know, to, you know,"
+
+    def _fluency(self, candidate: Mapping[str, Any]) -> float:
+        """How fluent the clip sounds (reference_quality.fluency: the silence inside it and the unsteadiness of its pace, read from the AUDIO), 1.0 when it cannot be measured.  The voice copies its reference's
+        hesitations and pauses with its pace, so a speaker's stammering clip made the whole dub sluggish (job 0352ced5: the clip chosen was the speaker's least fluent, 0.41, with 'to, you know, to, you know' in it)."""
+        quality = self._quality(candidate)
+        value = quality.get("fluency") if quality is not None else None
+        return min(1.0, max(0.0, float(value))) if value is not None else 1.0
 
     @staticmethod
     def _sound_key(text: str) -> str:
@@ -450,6 +462,8 @@ class ReferenceBank:
             if part:
                 runs.append(part)
         for run in runs:
+            if len(run) == 1 and is_acronym(run[0]):         # an acronym on its own (EFF, MMC, ANC) is read as written, never taken from the speaker: his "MMCs" (the English plural) mixed into "sinama-MMC" was heard broken, "sinama-MMC" read as written was heard good in both takes (2026-11-30); EFF primed was never primed at all, it was read as written and heard excellent
+                continue
             if len(run) == 1:                              # "Canny," on its own: the job knows her whole name, and the speaker said it whole
                 whole = next((full for full in self.known_names if run[0].lower() in [t.lower() for t in full]), None)
                 run = list(whole) if whole else run
@@ -459,6 +473,8 @@ class ReferenceBank:
                     if any(used[at: at + length]):
                         continue
                     tokens = run[at: at + length]
+                    if length == 1 and is_acronym(tokens[0]):          # an acronym beside a name in the same run is no name of its own either: it is read as written
+                        continue
                     key = self._sound_key(" ".join(tokens))
                     if len(key) < 3:
                         continue
@@ -775,20 +791,6 @@ class ReferenceBank:
                 pass
         return value
 
-    def pace_ratio(self, speaker_id: str, start_ms: int, end_ms: int) -> tuple[float, dict[str, Any], dict[str, Any]]:
-        """(the pace to pin to this unit, the clip that matches the unit's own delivery, the speaker's one reference clip).  The voice is cloned from the one reference, so it is the same voice in every
-        unit; the unit's pace is what its matching clip says it is: the pace of the matching clip over the pace of the reference, both in OmniVoice's own measure (_weight_a_second: text weight over seconds, the formula its length estimator uses;
-        scripts/validate_omnivoice_formula.py checks our copy of it against the live service: within 0.4% on 48 clips).  1.0 when the matching clip is the reference or inside
-        PACE_DEADBAND; within PACE_MIN..PACE_MAX; rounded to 0.01."""
-        base = self.ranked(speaker_id, start_ms, end_ms, per_unit=False)[0]
-        match = self.ranked(speaker_id, start_ms, end_ms, per_unit=True)[0]
-        if abs(float(match["start"]) - float(base["start"])) < 0.01:
-            return 1.0, match, base                                                                      # the unit's own clip is the reference: nothing to ask
-        ratio = self._weight_a_second(match) / max(self._weight_a_second(base), 0.01)
-        if abs(ratio - 1.0) < PACE_DEADBAND:
-            return 1.0, match, base
-        return round(min(PACE_MAX, max(PACE_MIN, ratio)), 2), match, base
-
     def _unit_pace(self, speaker_id: str, start_s: float, end_s: float) -> float | None:
         """How fast the speaker talks in this window of the source, in letters a second of fluent speech (words closer than 0.25 s make a run; runs under 0.6 s are left out), None under 3 s of it."""
         words = [w for w in self.words if not w.get("overlap") and float(w.get("start") or 0.0) >= start_s - 0.05 and float(w.get("end") or 0.0) <= end_s + 0.05
@@ -821,12 +823,6 @@ class ReferenceBank:
             return (0, step, -fidelity, middle)
         return (1, step, middle, -fidelity)
 
-    @staticmethod
-    def _weight_a_second(c: Mapping[str, Any]) -> float:
-        """OmniVoice's own measure of a clip's pace: the weight of its text (omnivoice_duration.weight: its rule estimator's count, letters 1.0, spaces 0.2, punctuation 0.5, digits 3.5) over its seconds.  The
-        model sets a unit's length as the unit text's weight times the reference's seconds per weight, so a ratio of these between two clips is the ratio of lengths it would give the same text."""
-        return od.weight(str(c["text"])) / max(float(c["end"]) - float(c["start"]), 0.1)
-
     def _letters_a_second(self, c: Mapping[str, Any]) -> float:
         """The pace of a clip in letters a second, the measure the voice's length formula takes from its reference."""
         return sum(ch.isalpha() for ch in str(c["text"])) / max(float(c["end"]) - float(c["start"]), 0.1)
@@ -852,8 +848,7 @@ class ReferenceBank:
 
     def _rank_key(self, speaker_id: str, c: Mapping[str, Any]) -> tuple[Any, ...]:
         """How a speaker's clips are put in order (smallest first), every clip in the one list: the clip the listener chose; then the old score's order (_score, best first), except for a speaker whose best-liked
-        clip is quicker than REFERENCE_PACE_CEILING: for them the SLOWEST clip first, by letters a second.  A slow reference costs nothing: each unit's own pace is pinned from its matching clip (pace_ratio), which
-        only goes up from there, up to PACE_MAX.  A clip's pace is its transcript's letters over its seconds, so it is only believed where the transcript is what is said: a clip the aligner hears under
+        clip is quicker than REFERENCE_PACE_CEILING: for them the SLOWEST clip first, by letters a second.  The voice copies its reference's pace, and nothing is pinned per unit any more, so the reference sets the speaking pace of the whole dub.  A clip's pace is its transcript's letters over its seconds, so it is only believed where the transcript is what is said: a clip the aligner hears under
         REFERENCE_TRUST of the speaker's best comes after the believed ones (the second speaker's slowest 'clip', 5.1 letters a second, was a mis-heard line at fidelity 0.55).  Nothing is dropped."""
         chosen = self.reference_overrides.get(speaker_id)
         if chosen is not None and abs(float(c["start"]) - chosen) < 0.06:
@@ -1103,6 +1098,14 @@ def _first_word(span: str) -> str | None:
     """The first word of a span when it has letters in it (a number or a symbol cannot be placed by the aligner), else None."""
     words = str(span or "").split()
     return words[0] if words and any(ch.isalpha() for ch in words[0]) else None
+
+
+def _follow_word(next_span: str) -> str | None:
+    """The word spoken after a span (and cut away): the next span's first word, so the span's last word is not the last thing the model makes.  Not when that word starts with a vowel: a Zulu word nearly always
+    ends in one, so the two run together (ne-ActionSA | Enye: the aligner put Enye's start 0.1 s BEFORE ActionSA's end, no quiet to cut in, the cut kept the E and the dub said "Action S A A"; job 0352ced5, and
+    neziqinile | Asiyona in the same unit).  A plain consonant-led word does the same job and leaves a quiet to cut in."""
+    word = _first_word(next_span)
+    return TRAILING_FOLLOW if word and re.sub(r"^[^A-Za-z]+", "", word)[:1].lower() in "aeiou" else word
 
 
 def _lead_words_ok(word_times: Any, lead: str) -> bool:
@@ -1468,12 +1471,15 @@ def merge_spans(spans: Sequence[str], gaps: Sequence[int], per_span: int, max_ch
     intonation across those sentences, as it does for one long sentence; the price measured on 2026-11-22 was 15-19% faster, shorter speech with weak syllables dropped, so this is for listening
     experiments (a run's voice.json says ``span_sentences``), not the default.
     ``per_span`` is a cap on the sentences (FILL_SENTENCES: none); the size is ``fits``, a test of the text the cluster would then be (the estimated speech time, see OmniVoiceTTSBackend.plan), or ``max_chars`` without one."""
+    from .span_cuts import HELD_JOIN_MS
+
     merged: list[str] = []
     after: list[int] = []
     count = 0
     for index, text in enumerate(spans):
         gap = int(gaps[index]) if index < len(gaps) else 0
-        if merged and count < per_span and (fits(f"{merged[-1]} {text}") if fits is not None else len(merged[-1]) + 1 + len(text) <= max_chars):
+        held = index > 0 and index - 1 < len(gaps) and int(gaps[index - 1]) >= HELD_JOIN_MS          # the speaker held the thought between these two sentences: the join is a pause the model cannot make inside one generation
+        if merged and not held and count < per_span and (fits(f"{merged[-1]} {text}") if fits is not None else len(merged[-1]) + 1 + len(text) <= max_chars):
             merged[-1] = f"{merged[-1]} {text}"
             after[-1] = gap
             count += 1
@@ -2244,7 +2250,6 @@ class OmniVoiceTTSBackend:
         self.source_clarity_min = SOURCE_CLARITY_MIN          # a name the aligner cannot hear in the speaker's saying is left to the dictionary's respelling (ReferenceBank._audible); 0 primes every name the speaker says
         self.primer_align = True            # the names the speaker says are cut from their audio at the edges the aligner finds from the name's spelling, not at the recogniser's word times
         self.spread_slack = False           # the time a unit's speech leaves short of its window goes into the joins between its spans, as pauses (the finish sets it; the agent's own measurements do not)
-        self.pace_from_match = False        # each unit is cloned from the speaker's one reference, and its pace is pinned to what its matching clip says (ReferenceBank.pace_ratio)
         self.reference_per_unit = False     # each unit is cloned from the clip that matches its own delivery, not one clip for the speaker (ReferenceBank._unit_key); the listener's per-speaker choice is not used
         self.name_alone = True              # every name of a sentence is primed alone (a primed sentence for each name: narrow_primer); False: one primer carries all the names of the span
         self.splice_mix = True              # a name is mixed in from its primed sentence (cross-faded at the quietest points around it, mix_word_run) instead of cut in; it implies host_spaced and the speaker's own saying of a name in the primer
@@ -2294,7 +2299,6 @@ class OmniVoiceTTSBackend:
         backend.primer_align = (env.get("OMNIVOICE_PRIMER_ALIGN") or "1").strip().lower() not in {"0", "false", "no", "off"}
         backend.splice_mix = (env.get("OMNIVOICE_SPLICE_MIX") or "1").strip().lower() not in {"0", "false", "no", "off"}
         backend.reference_per_unit = (env.get("OMNIVOICE_REFERENCE_PER_UNIT") or "0").strip().lower() in {"1", "true", "yes", "on"}
-        backend.pace_from_match = (env.get("OMNIVOICE_PACE_FROM_MATCH") or "0").strip().lower() in {"1", "true", "yes", "on"}
         spread = (env.get("OMNIVOICE_SPREAD_SLACK") or "").strip()          # "all", or the ids of the units whose shortfall goes into pauses ("u-03,u-04")
         backend.spread_slack = True if spread.lower() == "all" else frozenset(x.strip() for x in spread.split(",") if x.strip())
         backend.splice_sync = (env.get("OMNIVOICE_SPLICE_SYNC") or "1").strip().lower() not in {"0", "false", "no", "off"}
@@ -2387,7 +2391,8 @@ class OmniVoiceTTSBackend:
         if self.span_sentences > 1:
             try:                                                           # as many sentences as fit: the cluster's estimated speech time (the free estimate, from the reference's pace) stays within CLUSTER_MAX_S
                 reference = self.reference_for(group, job_root)
-                fits = lambda text: od.estimate_seconds([text], [], reference.text, reference.seconds, self.speed) <= CLUSTER_MAX_S      # noqa: E731
+                speed = self.unit_speed(group, job_root)
+                fits = lambda text: od.estimate_seconds([text], [], reference.text, reference.seconds, speed) <= CLUSTER_MAX_S      # noqa: E731
             except Exception:                                              # noqa: BLE001 - no reference to read the pace from: the character cap stands
                 fits = None
             return merge_spans(spans, gaps, self.span_sentences, fits=fits)
@@ -2461,13 +2466,9 @@ class OmniVoiceTTSBackend:
             out[i] = int(round(out[i] + min(room[i], 1000.0 * self.SLACK_SHARE * slack * weights[i] / total)))
         return out
 
-    def pinned_ratio(self, bank: "ReferenceBank", group: Mapping[str, Any]) -> tuple[float, dict[str, Any]]:
-        """The pace to pin to a unit (ReferenceBank.pace_ratio) and what it was made of.  Exactly what the unit's matching clip says: a unit that this pace makes overrun its window is for the agent to fit by
-        writing for the pace (its length estimate uses the same ratio), not for the pace to be bent to hide it."""
-        start = int(group.get("start_ms") or 0)
-        end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
-        ratio, match, base = bank.pace_ratio(str(group.get("speaker_id") or ""), start, end)
-        return ratio, {"applied": ratio != 1.0, "ratio": ratio, "matching_clip": [round(match["start"], 1), round(match["end"], 1)], "reference_clip": [round(base["start"], 1), round(base["end"], 1)]}
+    def unit_speed(self, group: Mapping[str, Any], job_root: Path | str | None) -> float:
+        """The speed every unit is asked for: the plain speed (1.0).  Nothing is pinned from a matching clip: the voice's pace and cadence are those of its reference clip, and the choice of that clip is what sets them."""
+        return self.speed
 
     def speak(self, group: Mapping[str, Any], spans: Sequence[str], gaps: Sequence[int], job_root: Path | str | None, retakes: Mapping[int, int] | None = None, takes_out: list[Any] | None = None,
               all_takes: bool = False, raw_out: list[dict[str, Any]] | None = None) -> tuple[np.ndarray, int, dict[str, Any], dict[str, Any], Reference]:
@@ -2482,13 +2483,7 @@ class OmniVoiceTTSBackend:
         bank = self.bank_for(job_root)
         ranked = bank.ranked(str(group.get("speaker_id") or ""), int(group.get("start_ms") or 0),
                              int(group.get("source_end_ms") or (int(group.get("start_ms") or 0) + int(group.get("source_span_ms") or 0))))
-        unit_speed, rate_info = self.speed, {"applied": False}
-        if self.pace_from_match:                                         # the pace of the unit's matching clip against the pace of the one reference, pinned to this unit
-            try:
-                ratio, rate_info = self.pinned_ratio(bank, group)
-                unit_speed = round(self.speed * ratio, 3)
-            except Exception:                                            # noqa: BLE001 - a pace to follow is an improvement, never a reason a unit cannot be spoken
-                unit_speed, rate_info = self.speed, {"applied": False}
+        unit_speed = self.unit_speed(group, job_root)
         clip_edges = (float(ranked[0]["start"]), float(ranked[0]["end"]))          # a draw the listener committed belongs to the clip as the Studio names it (the clip's own edges), not to where this render snaps them to the quiet: the lookup by the snapped edges missed by 0.06 s and no commit ever applied
         tone, delta = bank.room_tone()
         pause_ok = bank.natural_pause_s(str(group.get("speaker_id") or ""))          # the longest pause the speaker themself makes inside a sentence: shorter ones are not held against a take
@@ -2499,7 +2494,7 @@ class OmniVoiceTTSBackend:
         marked = dr.load(job_root)                                      # the draws the listener approved (draws.py); ``retakes`` tries others without keeping them
 
         leads = [None] + [vt.lead_sentence(spans[i - 1]) for i in range(1, len(spans))]
-        follows = [(_first_word(spans[i + 1]) if i + 1 < len(spans) else TRAILING_FOLLOW) if self.follow_word else None for i in range(len(spans))]          # the first word of the span after: spoken after this one so its last word is not the last thing the model makes (the last span of a unit has none: a plain word, cut away like the others)
+        follows = [(_follow_word(spans[i + 1]) if i + 1 < len(spans) else TRAILING_FOLLOW) if self.follow_word else None for i in range(len(spans))]          # the first word of the span after: spoken after this one so its last word is not the last thing the model makes (the last span of a unit has none: a plain word, cut away like the others)
         notes: list[list[dict[str, Any]]] = []
         take_count = [0]                                                 # which take this is: every take is a draw of its own, and the same one every time
         join_notes: list[dict[str, Any]] = []
@@ -2584,7 +2579,7 @@ class OmniVoiceTTSBackend:
                 def sentence_plan(index: int, j: int, sentences_in: list[str]) -> tuple[str | None, str | None, str, int]:
                     """For the j-th sentence of a cluster: what is spoken before it, the word after it, the text of the generation and how many words of it come first (the way the pipeline speaks any sentence)."""
                     before = vt.lead_sentence(sentences_in[j - 1] if j > 0 else (leads[index] or ""))
-                    after = _first_word(sentences_in[j + 1]) if j + 1 < len(sentences_in) else follows[index]
+                    after = _follow_word(sentences_in[j + 1]) if j + 1 < len(sentences_in) else follows[index]
                     return before, after, " ".join(x for x in (before, sentences_in[j], after) if x), len(before.split()) if before else 0
 
                 for index, primer in enumerate(primers):                          # nothing a primed generation says depends on the first pass: they are asked for now, and used when the first pass has come back
@@ -2745,8 +2740,9 @@ class OmniVoiceTTSBackend:
                     word_times = answer["words"][index]
                     shift = lead_pad / rate
                     n_lead = len(leads[index].split()) if leads[index] else 0
-                    after = word_times[-1] if len(word_times) == len(sent_words[index]) else None
-                    before = next((w for w in reversed(word_times[n_lead:-1]) if w), None)
+                    n_follow = max(1, len(str(follows[index]).split()))          # a word, or a whole sentence spoken after the span: the cut is made between the span's last word and the follow's FIRST word
+                    after = word_times[-n_follow] if len(word_times) == len(sent_words[index]) else None
+                    before = next((w for w in reversed(word_times[n_lead:-n_follow]) if w), None)
                     if after and before:                                           # the span's last word is cut off at the quiet after it; the word the model said after it goes
                         end_word, start_next = float(before["end"]) - shift, float(after["start"]) - shift          # the aligner's edges: where to look, not where the sound is
                         by, real = "words", vt.locate_tail(core, rate, float(before["start"]) - shift, start_next)
@@ -2757,9 +2753,9 @@ class OmniVoiceTTSBackend:
                         last_span = index == len(spans) - 1
                         keep_tail = FINAL_TAIL_KEEP_S if last_span else vt.edge_keep_s(target[index], share=0.6, most_s=vt.TAIL_KEEP_S, least_s=vt.TAIL_MIN_KEEP_S)          # a short join keeps little of the quiet; the end of the unit keeps the word's whole decay
                         if real:
-                            tail_s, tail_found = min(end_word + keep_tail, start_next - 0.03), True          # inside the pause, clear of the next word
+                            tail_s, tail_found = min((end_word + start_next) / 2.0, end_word + keep_tail), True          # the middle of the quiet between the two words, as a name's clip is cut at the quietest point between it and its neighbours (snap): not at the edge of the next word, where the voice's breath is
                         tail_s = min(max(tail_s, end_word + vt.TAIL_MIN_KEEP_S), end_word + keep_tail)
-                        core = vt.fade_out(core[:int(tail_s * rate)], rate, FINAL_FADE_S if last_span else 0.012)
+                        core = vt.fade_out(core[:int(tail_s * rate)], rate, max(0.01, min(FINAL_FADE_S if last_span else 0.012, tail_s - end_word)))          # the fade lies in the quiet after the word: it never starts inside it
                         last_start = float(before["start"]) - shift
                         trimmed, leaked = vt.strip_leaked_onset(core, rate, not_before_s=last_start + 0.15)          # the cut let the first sound of the word that follows through (the aligner's edges are not exact)
                         if leaked:
@@ -2872,7 +2868,7 @@ class OmniVoiceTTSBackend:
             raw_out[:] = raw_notes
         if takes_out is not None:
             takes_out[:] = [[takes[t][0][i][0] for t in (range(len(takes)) if primers[i] is not None or pinned[i] is not None or self.nameless_draws > 1 else range(1))] for i in range(len(spans))]          # every take of every span, as kept (the studio plays them as the draws)
-        report: dict[str, Any] = {"rate": rate_info, "takes": len(takes), "picked": picks, "spans": kept, "reference_s": [round(reference.start_s, 1), round(reference.end_s, 1)],
+        report: dict[str, Any] = {"takes": len(takes), "picked": picks, "spans": kept, "reference_s": [round(reference.start_s, 1), round(reference.end_s, 1)],
                                   "room_tone": {"below_speech_db": round(delta, 1)},
                                   "overlap": [next((n for n in notes[picks[i]] if n["span"] == i), None) for i in range(1, len(spans))] if notes else []}
         report["tails"] = [next((n for n in notes[picks[i]] if n["span"] == i and "tail_by" in n), None) for i in range(len(spans) - 1)] if notes else []          # where each span's last word was cut off from the next span's first word
@@ -2909,13 +2905,8 @@ class OmniVoiceTTSBackend:
         """The free estimate of this group's natural length (see omnivoice_duration), from its reference clip's pace: no synthesis, no GPU."""
         spans, gaps = self.plan(group, voice_info, job_root)
         reference = self.reference_for(group, job_root)
-        speed = self.speed
-        if self.pace_from_match:                                         # the pace the voice will be asked for in this unit
-            try:
-                speed = round(self.speed * self.pinned_ratio(self.bank_for(job_root), group)[0], 3)
-            except Exception:                                            # noqa: BLE001
-                speed = self.speed
-        return od.estimate_seconds(spans, gaps, reference.text, reference.seconds, speed)          # a span with names runs about 6% longer than this (the names slow the voice); the measurement has the real length
+        speed = self.unit_speed(group, job_root)                         # the pace the voice will be asked for in this unit
+        return od.estimate_seconds(spans, gaps, reference.text, reference.seconds, speed, acronym_factor=od.ACRONYM_FACTOR)          # a spelled acronym counts as the time its letters take (od.ACRONYM_FACTOR); a span with names runs about 6% longer than this (the names slow the voice); the measurement has the real length
 
     def synthesize_group(self, *, group: Mapping[str, Any], voice_info: Mapping[str, Any], output_path: Path, preferred_ms: int, maximum_ms: int,
                          force: bool, job_root: Path | str | None = None) -> Any:
@@ -2926,10 +2917,11 @@ class OmniVoiceTTSBackend:
         if not spans:
             raise ValueError("nothing to say: the group has no text")
         reference = self.reference_for(group, job_root)
+        unit_speed = self.unit_speed(group, job_root)
         from . import draws as dr
 
         marked = dr.load(job_root)
-        request_hash = hashlib.sha256(json.dumps({"spans": spans, "gaps": gaps, "ref": [reference.start_s, reference.end_s], "speed": self.speed, "lora": self.lora,
+        request_hash = hashlib.sha256(json.dumps({"spans": spans, "gaps": gaps, "ref": [reference.start_s, reference.end_s], "speed": unit_speed, "lora": self.lora,
                                                   "natural": 10, "generation": {**getattr(self.client, "default_generation", {}), **(self.generation or {})}, "retakes": [dr.retake_for(marked, sp, reference.start_s, reference.end_s) for sp in spans], "primers": [None if p is None else [p["names"], p["reps"]] for p in self.span_primers(group, spans, job_root)]},
                                                  ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         manifest = output_path.with_suffix(".omnivoice.json")

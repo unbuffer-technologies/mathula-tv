@@ -55,6 +55,29 @@ def _gap_after(inside: list[dict[str, Any]], index: int) -> float | None:
     return max(0.0, float(inside[index + 1]["start"]) - float(inside[index]["end"])) if index + 1 < len(inside) else None
 
 
+SECONDS_A_SYLLABLE = 0.30    # a generous (slow) speaking time for a syllable, about 3.3 a second: a word that takes longer than this is not being said, it is being held
+WORD_EDGES_S = 0.15          # onset and release of a word, on top of its syllables
+MIN_STRETCH_HOLD_S = 0.4     # a word runs longer than that by at least this much before the excess counts as a hold (below it, a slow word)
+
+
+def stretch_hold(word: Mapping[str, Any]) -> float:
+    """How long the speaker HELD on a word beyond saying it: the word's timed length minus a generous time for its syllables, 0.0 when under MIN_STRETCH_HOLD_S.  The recogniser
+    times a drawn-out "and" or a word that is followed by a silence as one long word, with no gap after it (job 105f8a7b: "and" 9.02-10.42 s, then "so" at 10.42; 26 words of 0.8 s or more
+    against 4 gaps of 0.8 s), so a check that only looks for silence between words never sees the speaker stall.  The excess over the time the syllables need is the hold."""
+    from .omnivoice_tts import syllables
+
+    length = float(word["end"]) - float(word["start"])
+    need = SECONDS_A_SYLLABLE * max(1, syllables(str(word.get("text") or ""))) + WORD_EDGES_S
+    excess = length - need
+    return excess if excess >= MIN_STRETCH_HOLD_S else 0.0
+
+
+def hold_after(inside: list[dict[str, Any]], index: int) -> float | None:
+    """The silence after word ``index`` plus the hold on the word itself; None after the last word of the window (the window's own edge says nothing)."""
+    gap = _gap_after(inside, index)
+    return None if gap is None else gap + stretch_hold(inside[index])
+
+
 def phrased(english: str, words: list[dict[str, Any]], start_ms: int, end_ms: int) -> str | None:
     """The segment's English with the pauses its speaker really took marked in the text, ``|0.7s|`` for a pause of a quarter second or more (its length in seconds).  The words
     of the written English are lined up with the timed words the recogniser heard (they differ where pass 1 corrected a name), so every mark sits after the right word.  The agent
@@ -74,7 +97,7 @@ def phrased(english: str, words: list[dict[str, Any]], start_ms: int, end_ms: in
     for k in range(len(inside) - 1):
         if k in mapped:
             last = mapped[k]
-        gap = float(inside[k + 1]["start"]) - float(inside[k]["end"])
+        gap = float(inside[k + 1]["start"]) - float(inside[k]["end"]) + stretch_hold(inside[k])          # a held word counts as the pause it is (hold_after)
         if gap >= REAL_PAUSE_S and last >= 0 and last not in marks:
             marks[last] = f"|{gap:.1f}s|"          # the pause and how long it was: a ~pause marker in the Zulu is sized from it
     if not marks:
@@ -151,14 +174,15 @@ def _stands_alone(tokens: list[str], at: int, side: str) -> bool:
 LONG_PAUSE_S = 0.8           # a pause of this much is the speaker holding the thought: the dub should hold it too, and a comma (0.15 s) does not
 NEAR_CHARS = 35
 NEAR_FRACTION = 0.2          # how far from its proportional place a silence may sit and still be the speaker's pause: this share of the sentence (a retold sentence moves words), at least NEAR_CHARS              # "the same place" in the Zulu: this many letters either side of where the pause falls in the sentence (about 2.5 s of speech)
-HELD_AT_STOP_MS = 920        # the silence a full stop leaves by itself
-RETIMING_REACH_MS = 900      # sentence_retiming moves a sentence end's silence by up to this much toward the speaker's
+HELD_AT_STOP_MS = 440        # the silence OmniVoice leaves after a full stop inside a generation: median 0.44 s over 14 stops (0.32-0.82 s) in job 105f8a7b; Azure left 0.92 s, and delivery.py still uses that for the Azure path
+RETIMING_REACH_MS = 460      # what the render's join adds to a stop at a sentence boundary: the speaker's own hold there (span_cuts.boundary_gaps, held words included) sets the gap between the two sentences, up to 0.9 s in all
+                             # (span_cuts.MAX_JOIN_PAUSE_S), so a stop covers a hold of up to 440 + 460 ms.  sentence_retiming did this in the Azure path and is not run for OmniVoice
 _END_MARK = re.compile(r"[.?!…][\"'”’)\]]*$")
 _CLAUSE_MARK = re.compile(r"[,;:—–][\"'”’)\]]*$")
 
 
 def _zulu_sentences(text: str) -> list[list[dict[str, Any]]]:
-    """The Zulu as sentences of words, each with where it ends (letters from the sentence start) and the silence the voice leaves after it: 0.92 s after a full stop, 0.15 s after
+    """The Zulu as sentences of words, each with where it ends (letters from the sentence start) and the silence the voice leaves after it: 0.44 s after a full stop, 0.15 s after
     a comma, or the ``~pauseN`` written after it (the TOTAL silence there)."""
     sentences: list[list[dict[str, Any]]] = []
     current: list[dict[str, Any]] = []
@@ -172,8 +196,9 @@ def _zulu_sentences(text: str) -> list[list[dict[str, Any]]]:
             continue
         cursor += len(token) + 1
         silence = HELD_AT_STOP_MS if _END_MARK.search(token) else 150 if _CLAUSE_MARK.search(token) else 0
-        current.append({"word": token, "end": cursor, "silence": silence, "stop": silence == HELD_AT_STOP_MS})
-        if silence == HELD_AT_STOP_MS:
+        stop = bool(_END_MARK.search(token))
+        current.append({"word": token, "end": cursor, "silence": silence, "stop": stop})
+        if stop:
             sentences.append(current)
             current, cursor = [], 0
     if current:
@@ -235,14 +260,14 @@ def _held_pauses_aligned(zulu: list[list[dict[str, Any]]], inside: list[dict[str
     used: set[int] = set()
     found: list[str] = []
     for k, word in enumerate(inside):
-        gap = _gap_after(inside, k)
+        gap = hold_after(inside, k)
         if gap is None or gap < LONG_PAUSE_S:
             continue
         sentence_end = str(word["text"]).rstrip("\"'”’)").endswith((".", "?", "!"))
         need_ms = int(round(gap * 1000))
         target, window = _place_in_zulu(k, pairs, inside, flat, cumulative_e, total_z)
         candidates = [w for w in flat if id(w) not in used and abs(w["end"] - target) <= window
-                      and (w["silence"] >= 0.75 * need_ms or (sentence_end and w["stop"] and w["silence"] + RETIMING_REACH_MS >= need_ms))]          # a stop's silence is moved toward the speaker's at a sentence end
+                      and (w["silence"] >= 0.75 * need_ms or (w["stop"] and w is not flat[-1] and w["silence"] + RETIMING_REACH_MS >= 0.75 * need_ms))]          # the render's join at a sentence boundary takes the speaker's hold there (a hold on a word as well as a silence, wherever in the English sentence it fell), up to 0.9 s; the unit's last stop has no join after it
         if candidates:
             used.add(id(min(candidates, key=lambda w: abs(w["end"] - target))))
             continue
@@ -259,7 +284,7 @@ def _held_pauses_aligned(zulu: list[list[dict[str, Any]]], inside: list[dict[str
 
 def held_pauses(text: str, inside: list[dict[str, Any]], aligner: Any = None) -> list[str]:
     """The pauses of 0.8 s or more that the source speaker held inside this unit and the Zulu does not hold: at that place in the sentence the Zulu has no stop and no ``~pauseN``
-    that long (a comma leaves 0.15 s, a full stop 0.92 s).  With an ``aligner`` (word_alignment: names, numbers and words the parallel corpus translates tie the Zulu's words to the
+    that long (a comma leaves 0.15 s, a full stop 0.44 s).  With an ``aligner`` (word_alignment: names, numbers and words the parallel corpus translates tie the Zulu's words to the
     speaker's) the place is found between the two aligned words that enclose the pause, over the whole unit; on prod-97 and prod-99 this removed the pauses the agent had rightly declined
     (its ~pause stood right after the translated phrase while the sentence's proportional place fell a sentence away, because ``Yes, yes, yes.`` is two Zulu sentences) and reported misses the
     position check never saw.  Without one, or when nothing aligns, the place is found by how far into its sentence the pause falls (sentence by sentence when the English and the Zulu
@@ -294,7 +319,7 @@ def held_pauses(text: str, inside: list[dict[str, Any]], aligner: Any = None) ->
         cumulative = 0
         for k, word in enumerate(e_sentence):
             cumulative += lengths[k]
-            gap = _gap_after(inside, position[id(word)])
+            gap = hold_after(inside, position[id(word)])
             if gap is None or gap < LONG_PAUSE_S:
                 continue
             at_end = k == len(e_sentence) - 1
@@ -332,7 +357,7 @@ def comma_check(text: str, words: list[dict[str, Any]], start_ms: int, end_ms: i
     commas = [i for i, token in enumerate(tokens) if token == ","]
     if not commas:
         return {"pauses_the_speaker_held_that_the_dub_does_not": held} if held else None
-    gaps = [float(inside[i + 1]["start"]) - float(inside[i]["end"]) for i in range(len(inside) - 1)]
+    gaps = [hold_after(inside, i) or 0.0 for i in range(len(inside) - 1)]
     pauses = sum(1 for g in gaps if g >= REAL_PAUSE_S)
     spoken = [_letters(w["text"]) for w in inside]
     found: list[str] = []

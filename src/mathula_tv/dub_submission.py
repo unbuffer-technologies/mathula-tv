@@ -24,6 +24,30 @@ SUBMISSION_SCHEMA = "mathula-dub-submission-v1"
 CLIP_END_SLACK_MS = 1500
 
 
+OVERLAP_SNAP_MS = 500
+
+
+def snap_small_overlaps(items: Sequence[Mapping[str, Any]], max_ms: int = OVERLAP_SNAP_MS) -> tuple[list[dict[str, Any]], list[str]]:
+    """Two windows that overlap by a few hundred ms are one rounding apart, not a different dub: the later unit starts where the earlier one ends, and the move is reported.
+    A 300 ms overlap rejected a 30-unit repair in the last turns of prod live-2 (f6249477) and the run ended on its unmeasured first draft; every other overlap is still refused by validate_submission,
+    and a unit that would be left with no window is left alone for it to refuse."""
+    ordered = sorted((dict(i) for i in items), key=lambda i: (int(i.get("start_ms") or 0), int(i.get("end_ms") or 0)))
+    notes: list[str] = []
+    previous_end = 0
+    for item in ordered:
+        try:
+            start, end = int(item["start_ms"]), int(item["end_ms"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        overlap = previous_end - start
+        if 0 < overlap <= max_ms and end > previous_end:
+            item["start_ms"] = previous_end
+            notes.append(f"{item.get('item_id')}: starts {overlap} ms later (at {previous_end}) so that it does not overlap the unit before it")
+            start = previous_end
+        previous_end = max(previous_end, end)
+    return ordered, notes
+
+
 def validate_submission(
     submission: Mapping[str, Any], segments: Sequence[Mapping[str, Any]],
 ) -> tuple[list[str], list[str]]:

@@ -293,6 +293,19 @@ class Workbench:
         rows = [{"n": x["n"], "chars": x["chars"], "dub_s": x["dub_s"], "at_s": x["start_s"], "source_s": x.get("source_s"), "source_at_s": x.get("source_start_s"), "starts": x["text"][:28]} for x in sentences]
         return {"sentences": rows, "note": Workbench.SENTENCE_TIMING_NOTE}
 
+    @staticmethod
+    def _acronym_check(audio_path: Any) -> dict[str, Any] | None:
+        """What the voice did with each spelled acronym of a measured unit (acronym_listen): its seconds against what it typically takes, and, where the letters are readable, what a phone recogniser heard.  Shown, never decided on;
+        off with MATHULA_ACRONYM_CHECK=0, and a failure of any kind shows nothing."""
+        if os.environ.get("MATHULA_ACRONYM_CHECK", "1") == "0" or not audio_path:
+            return None
+        try:
+            from . import acronym_listen
+
+            return acronym_listen.check_unit(audio_path)
+        except Exception:  # noqa: BLE001 - a display: never a failed measurement
+            return None
+
     FIT_NOISE_PCT = 1.0          # a unit this close to its window cannot be told from a fit by ear: the same unit's length moves by about 2% between wordings of nearly the same size
     FIT_NOTE = ("to_window_ms is the window minus the measured length (negative: it runs past the window); chars_to_change is that gap at this unit's own measured pace (ms_per_char): positive, add about that many "
                 "characters; negative, take about that many out, anywhere in the unit's speech. The voice's length is not linear in characters at this size: this clip's unit measured 0.3% short at 864 characters and 2.5% short at "
@@ -335,7 +348,15 @@ class Workbench:
 
         Under "natural" there is no speed-up to lean on, so the agent is shown an overrun,
         not a "required speed", and none of the speed-rescue bookkeeping."""
-        timing = self._measured_sentences(result.pop("audio_path", None))
+        audio_path = result.pop("audio_path", None)
+        timing = self._measured_sentences(audio_path)
+        acronyms = self._acronym_check(audio_path)
+        if acronyms:
+            if self.__dict__.get("_acronym_note_given"):
+                acronyms.pop("note", None)
+            else:
+                self.__dict__["_acronym_note_given"] = True
+            result["acronym_check"] = acronyms
         if timing:
             if self.__dict__.get("_sentence_note_given"):
                 timing.pop("note", None)                                  # said once: the agent has it, and every measurement result is re-read on every later turn
@@ -1324,9 +1345,11 @@ class Workbench:
         guide: dict[str, int] = {}
         for s in segments:
             try:
-                reference = backend.reference_for({"speaker_id": s.get("speaker_id"), "start_ms": s["start_ms"], "source_end_ms": s["end_ms"]}, self.pronunciation_root)
+                seg_group = {"speaker_id": s.get("speaker_id"), "start_ms": s["start_ms"], "source_end_ms": s["end_ms"]}
+                reference = backend.reference_for(seg_group, self.pronunciation_root)
+                speed = backend.unit_speed(seg_group, self.pronunciation_root) if hasattr(backend, "unit_speed") else backend.speed
                 seconds = (int(s["end_ms"]) - int(s["start_ms"])) / 1000
-                guide[str(s["segment_id"])] = max(5, int(round(od.chars_to_fill(seconds, reference.text, reference.seconds, backend.speed) / 5)) * 5)
+                guide[str(s["segment_id"])] = max(5, int(round(od.chars_to_fill(seconds, reference.text, reference.seconds, speed) / 5)) * 5)
             except Exception:  # noqa: BLE001 - a segment with no usable reference just gets no guide
                 continue
         return guide
@@ -1829,6 +1852,9 @@ class Workbench:
             if unknown:
                 return {"accepted": False, "errors": [f"remove: no current unit(s) {unknown}; see get_submission"]}
             items, replaced = merge_partial(self.last_items, items, remove or ())
+        from .dub_submission import snap_small_overlaps
+
+        items, snapped = snap_small_overlaps(items)
         episode = self._episode()
         native = Path(episode["native"])
         segments = read_json(native / "pass1_restored_transcript.json")["segments"]
@@ -1838,7 +1864,7 @@ class Workbench:
         submission = {"clip_id": episode["clip_id"], "run_id": episode["run_id"], "repeat": episode["repeat"],
                       "approach_notes": approach_notes, "items": items}
         errors, warnings = validate_submission(submission, segments)
-        warnings = [*warnings, *restored_words]
+        warnings = [*warnings, *restored_words, *snapped]
         if errors:
             if partial:
                 errors = [*errors, f"(partial update: it replaced your current unit(s) {replaced or 'none'} by item_id; "
@@ -1916,6 +1942,7 @@ class Workbench:
             "built_words": built_words,
             "built_words_unexplained": built_unexplained,
             "voice_limit_words": self._voice_limit_words(items),
+            "held_pauses": self._held_pauses(items),
             "figures_as_spoken": self._figures_as_spoken(items),
             "decisions_so_far": self._decisions_view(items),
             "settled_units": [u for u in settled_units(card) if u not in {b["item_id"] for b in built_unexplained}],          # a unit with a built word kept without a reason is open, whatever its timing
@@ -2046,6 +2073,25 @@ class Workbench:
         if "dead_air" in g["flags"]:
             entry["ends_early_ms"] = int(g.get("shortfall_ms") or 0) - int(g.get("tail_pad_ms") or 0)
         return entry
+
+    def _held_pauses(self, items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Where the source speaker held the thought (0.8 s or more: a silence, or a stall on one word such as a drawn-out "and") and the unit's Zulu has nothing there (see comma_check.held_pauses):
+        a hold at a sentence boundary is made by the render's join and is not listed; one inside a sentence, or longer than the join can be (0.9 s), needs a ~pauseN.  On every submit, free, never a gate."""
+        from .comma_check import _window, held_pauses
+
+        found: list[dict[str, Any]] = []
+        try:
+            words = self._source_word_timings(self._episode()["clip_id"])
+            aligner = self._word_aligner()
+            for item in items:
+                if item.get("start_ms") is None or item.get("end_ms") is None:
+                    continue
+                points = held_pauses(str(item.get("zulu_text") or ""), _window(words, int(item["start_ms"]), int(item["end_ms"])), aligner)
+                if points:
+                    found.append({"item_id": str(item["item_id"]), "points": points[:3]})
+        except Exception:                                             # noqa: BLE001 - an advisory view must never fail a submission
+            return []
+        return found[:UNIT_TEXTS_SHOWN]
 
     @staticmethod
     def _voice_limit_words(items: list[dict[str, Any]]) -> list[dict[str, Any]]:

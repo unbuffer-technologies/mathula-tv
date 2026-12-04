@@ -12,6 +12,7 @@ report's predicted-vs-spoken column has been read on all units.
 """
 from __future__ import annotations
 
+import re
 import unicodedata
 
 FPS = 25.0                 # the audio codec's frame rate (assumed)
@@ -22,6 +23,9 @@ EDGE_PAD_S = 0.2           # post-processing keeps 100 ms of silence at each end
 
 SPEECH_FACTOR = 0.93       # the dub's speech is this much of what the formula says: fitted on 11 real runs of the 7 units of one job (0.931), each span cut out of a longer generation (its lead sentence and the next span's first word removed)
 NATURAL_GAP_S = 0.28       # the silence the voice itself leaves between the last word of a span and the first word of the next (0.2-0.4 s measured, 0.28 on average): a join is never shorter than this
+ACRONYM_FACTOR = 1.85      # a spelled acronym (EFF, ANC, we-EFF) takes this many times the time the weight formula gives it: the letters are said by name, about 0.17 s each, where the formula counts a letter as one
+                           # ordinary one.  Measured 2026-12-03 on 126 acronym words of 14 acronyms spoken in real sentences (median 1.85, middle half 1.6-2.1; ordinary words 0.67-1.5; EFF the lowest, 1.45).
+                           # Only OUR estimate of the speech uses it (the agent's fit and the slack): the length OmniVoice itself fixes is its own formula, which this does not change.
 TYPICAL_WEIGHT_PER_CHAR = 0.9          # measured on 21 real Zulu units (12,868 characters): 0.898 on average, 0.874-0.925 per unit; spaces and punctuation weigh less than a letter
 
 
@@ -54,6 +58,22 @@ def weight(text: str) -> float:
     return total
 
 
+_ACRONYM_WORD = re.compile(r"^\W*(?:[a-z]{1,4}-)?[A-Z]{2,6}\W*$")
+
+
+def is_spelled_acronym_word(word: str) -> bool:
+    """A word that is a run of capitals (EFF, SABC) with at most a Zulu prefix before it (we-EFF) and punctuation around it: the voice says its letters by name."""
+    return bool(_ACRONYM_WORD.match(str(word)))
+
+
+def estimated_weight(text: str, acronym_factor: float = 1.0) -> float:
+    """``weight`` with each spelled acronym word of the text counted ``acronym_factor`` times (1.0 leaves it as OmniVoice's own rule)."""
+    total = weight(text)
+    if acronym_factor == 1.0:
+        return total
+    return total + (acronym_factor - 1.0) * sum(weight(word) for word in str(text).split() if is_spelled_acronym_word(word))
+
+
 def seconds_per_weight(ref_text: str, ref_seconds: float) -> float:
     """The reference clip's pace: seconds of speech per unit of text weight."""
     reference = weight(ref_text)
@@ -62,20 +82,20 @@ def seconds_per_weight(ref_text: str, ref_seconds: float) -> float:
     return ref_seconds / reference
 
 
-def span_seconds(text: str, pace: float, speed: float = 1.0) -> float:
+def span_seconds(text: str, pace: float, speed: float = 1.0, acronym_factor: float = 1.0) -> float:
     """One generation's length: the estimator's tokens (with the short-output lift) as seconds, plus the 200 ms of edge padding."""
-    tokens = weight(text) * pace / (speed if speed > 0 else 1.0) * FPS
+    tokens = estimated_weight(text, acronym_factor) * pace / (speed if speed > 0 else 1.0) * FPS
     if 0 < tokens < LOW_TOKENS:
         tokens = LOW_TOKENS * (tokens / LOW_TOKENS) ** ALPHA
     return tokens / FPS + EDGE_PAD_S
 
 
-def estimate_seconds(spans: list[str], gaps_ms: list[int], ref_text: str, ref_seconds: float, speed: float = 1.0) -> float:
+def estimate_seconds(spans: list[str], gaps_ms: list[int], ref_text: str, ref_seconds: float, speed: float = 1.0, acronym_factor: float = 1.0) -> float:
     """A unit as the dub makes it: the spans' speech at the reference's natural pace (scaled by SPEECH_FACTOR, since each span is cut out of a longer generation), the joins between them, and the 200 ms
     of padding at the two ends of the unit.  A join is the model's own 200 ms of padding plus the planned gap (the speaker's own pause, or none where they ran on), or the voice's own gap
     (NATURAL_GAP_S) when that is longer: what the dub sets between two spans from their word times.  Fitted on 11 real runs: mean error 2.2%, worst 3.5% (the formula alone ran 6% high)."""
     pace = seconds_per_weight(ref_text, ref_seconds)
-    speech = sum(span_seconds(span, pace, speed) - EDGE_PAD_S for span in spans)
+    speech = sum(span_seconds(span, pace, speed, acronym_factor) - EDGE_PAD_S for span in spans)
     joins = sum(max(EDGE_PAD_S + gap / 1000.0, NATURAL_GAP_S) for gap in gaps_ms[:max(0, len(spans) - 1)])
     return SPEECH_FACTOR * speech + joins + EDGE_PAD_S
 

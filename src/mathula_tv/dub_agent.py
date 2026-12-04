@@ -66,7 +66,7 @@ You work through tools and decide your own method. You are scored on three thing
    speaker would not say is a worse defect than a short unit.
    Length guide. open_clip gives each segment fits_about_chars, the Zulu length that fills its window at that speaker's pace. Write your first draft to that length, with what the speaker said (a
    compact draft has landed 30% short and cost most of the run to close). Every measurement gives the unit's chars and, when it is more than 6% off its window, add_about_chars or cut_about_chars,
-   the size of the edit at the rate that very text measured: edit by that amount (fuller phrasing of what the speaker said, never a restatement), units furthest off first. When the measurement says
+   the size of the edit at the rate that very text measured: edit by that amount (fuller phrasing of what the speaker said, never a restatement). Repair ALL the flagged units in one round, not one after another: edit every unit that is off, send every edited text (two or three renderings of a unit if you like) in ONE measure_tts_batch call, pick the best fitting rendering of each from that one answer, and send them all together in ONE submit_dub partial=true. Submit after every measured round, never hold repairs for later: a repair that is not in an accepted submission is lost if the budget ends, and a submission rejected in the last turns cannot be mended; an overlap between two windows of a few hundred ms is mended by the harness, any other rejection names the unit to fix. The units are independent: each has its own window, so a change to one cannot move another's. When the measurement says
    leave_short the gap is under half a second: add nothing. The measurement is repeatable, so a text that fits measured once fits in the render.
    Where the time goes. A measurement carries sentence_timing: each sentence's characters, the seconds the voice took, where it starts and the source speaker's matching sentence. A unit can fit its
    window and still run behind the speaker in the middle: the renderer moves only silence between sentences, never speech, so a sentence longer than the English one pushes every later one late.
@@ -92,7 +92,7 @@ You work through tools and decide your own method. You are scored on three thing
    the point at the end of its phrase and leave it room after it; never run two figures, or a figure and a name, into each other.
    check_text and every submit_dub result measure this (figures_run_together, long_run_without_breath, listening_load); the flags are evidence, you decide. A clause too dense to hear is split or
    reordered with the facts unchanged, not cut.
-   Natural speech. The voice already carries the speaker's own cadence, pauses and breathing, so short sentences are not needed to imitate them (that was only a way to copy pauses with the old Azure voice).
+   Natural speech. The voice carries the speaker's own cadence and breathing, so short sentences are not needed to imitate them (that was only a way to copy pauses with the old Azure voice). It does NOT carry this unit's long holds (a stall of a second or more): the voice follows a reference clip, not the unit. submit_dub's held_pauses lists the holds the render does not make for you.
    Write flowing speech: thoughts that follow each other are connected (a comma, futhi, kanti, bese, a relative clause, a participle) and not stacked as separate short sentences. A run of three- and
    four-word sentences sounds like a list being read aloud, and listeners hear it at once. End a sentence where the thought really turns. Every submit also shows naturalness evidence measured against real
    isiZulu: word pairs that never meet in the corpora although two common words would (usually a calque from the English: say it the way a speaker would), and units chopped into very short sentences.
@@ -123,7 +123,7 @@ You work through tools and decide your own method. You are scored on three thing
    invent a form real text does not write; only when real text itself adapts such a word, create_loanword builds Zulu forms of it by the loan rules from the dictionary's sounds (nothing is
    listened to or spoken), and use_loanword remembers the one you choose.
    English words you keep (names, acronyms, titles) are spoken from a spelling the harness writes for them by rules, from a dictionary's English sounds. You do not choose or check how they sound: keep the
-   word itself in the text, as the speaker says it. Never glue a Zulu prefix onto an English word the speaker says as it is (a hyphenated particle such as ne- or ye- before it is ordinary Zulu).
+   word itself in the text, as the speaker says it. Never glue a Zulu prefix onto an English word the speaker says as it is (a hyphenated particle such as ne- or ye- before it is ordinary Zulu). One thing heard: after ku-, kwa-, yi-, kwi-, kwe- or ne- the voice swallows or drags the E of an acronym that begins with E (EFF, EU), so the harness spells it out letter by letter there (ku-E-F-F, robotic); after i-, we- or ye- it can say it whole (not in every take), so where the sentence allows, write it so (we- after a class 1 or 3 noun such as umyalelo, ye- after a class 4 or 9 noun such as imiyalelo, i- as the plain prefix) or rephrase rather than leave the robotic form.
    check_text and submit_dub name any word the voice is known to stumble on, with the form to write instead: use it.
 
    Figures. Write numbers and amounts as digits with the isiZulu prefix the sentence needs ("kuka-31%", "abantu abangu-11", "eminyakeni engu-20", "ngo-2006"). A COUNT of 1 to 9 (people, things, days, years of age) is the exception: write it as the isiZulu counting word that agrees with the counted
@@ -496,7 +496,7 @@ TOOL_SPECS = [
           "[start_ms, end_ms]: measured_ms, shortfall_pct (speech missing), tail_pad_ms (trailing silence the "
           "renderer adds itself when the gap is tiny), residual_shortfall_pct (what is left as dead air), "
           "overrun_pct (how far past its allowance it runs), direction ('expand' too short, 'compress' too "
-          "long, null fits), fits_naturally. Costs 1 measurement.",
+          "long, null fits), fits_naturally. Costs 1 measurement. For a single unit only: when two or more units need measuring, send them all in one measure_tts_batch call, because every call re-sends your whole history.",
           _MEASURE_PROPS, ["text", "start_ms", "end_ms"]),
     _tool("measure_tts_batch", "Measure up to 40 texts at once; same fields as measure_tts. Costs 1 per text.",
           {"requests": {"type": "array", "items": {"type": "object", "properties": _MEASURE_PROPS,
@@ -802,6 +802,11 @@ DRAFT_REFUSAL = ("measure_tts is not available until a complete submission exist
                  "synthesizes and scores all of them at once. Nothing was spent.")
 DRAFT_DEADLINE_REFUSAL = ("The draft deadline has passed and there is no submission yet, so only submit_dub and get_submission are available until there is one. Call submit_dub now with complete text for every unit; "
                           "the other tools come back as soon as it is in. Nothing was spent.")
+CHECKPOINT_TURNS = 20
+CHECKPOINT_NOTE = ("{turns} turns have passed since your last accepted submission and it still has units that are off. Only an accepted submission counts: send the units you have repaired and measured so far with "
+                   "submit_dub partial=true now, then carry on with the rest.")
+REJECTED_IN_FINAL_NOTE = ("That submission was REJECTED, so nothing changed and the turn is given back. Read the errors in the answer, change exactly what they name (nothing else) and call submit_dub again now; "
+                         "every other tool is refused in this phase.")
 FINAL_REFUSAL = "The budget is nearly spent, so only submit_dub and get_submission are available now. Nothing was spent."
 TRUNCATED_FINISHES = ("length", "incomplete")          # a reply that ran into the output limit: the Gemini client reports MAX_TOKENS as 'length', the Azure Responses API as 'incomplete'
 MAX_CONSECUTIVE_TRUNCATIONS = 2
@@ -1032,13 +1037,19 @@ SENTENCE_TIMING_NOTE = (
     "shorter idiom, a loanword left in English), keep the money and the facts, and put it back after it if the unit would then end short. ahead_of_the_mouth is the other way, usually harmless. "
     "mostly_unchecked means most of the unit's sentences could not be matched to the speaker's: read its sentence lengths against the English yourself.")
 
+HELD_PAUSES_NOTE = (
+    "Soft evidence, not a gate: the speaker held the thought here (a silence, or a drawn-out word such as 'and') and your Zulu goes straight on. The voice does NOT carry this hold: it clones the speaker's voice from a "
+    "reference clip, not this unit's pauses. A hold at the end of a sentence is made by the render itself (it joins the sentences with the speaker's own pause, up to 0.9 s), so those are not listed. These are holds "
+    "inside a sentence, or longer than 0.9 s: write ~pauseN (the TOTAL silence in ms) after the word that ends the thought if the unit has room for the time, or leave it. Never pad the words to fill it."
+)
+
 SUBMIT_KEY_ROUTES: dict[str, tuple[str, ...]] = {
     # every key Workbench.submit_dub puts in its result -> the key(s) of slim_submit's result that carry it to the agent.  A key with no route would be computed and never shown: the guard
     # in tests/test_dub_agent.py reads the workbench source and fails when a new key is added without a route here (slim_submit is an allow-list).
     "accepted": ("accepted",), "warnings": ("warnings",), "headline": ("headline",), "gates": ("gates",), "merged": ("merged",),
     "regressions_accepted": ("regressions_accepted",), "note": ("note",), "meaning": ("meaning_loss", "claims_to_check"), "timing_lock": ("timing_lock",),
     "turn_padding": ("turns_ending_early",), "flagged_units": ("flagged_units",), "listening_load": ("listening_load",), "text_checks": ("text_checks",), "spoken_form_gaps": ("spoken_form_gaps",),
-    "sentence_timing": ("sentence_timing",), "english_left_out": ("english_left_out",), "units_ending_early": ("units_ending_early",), "built_words": ("built_words",), "built_words_unexplained": ("built_words_unexplained",), "voice_limit_words": ("voice_limit_words",), "figures_as_spoken": ("figures_as_spoken",), "decisions_so_far": ("decisions_so_far",),
+    "sentence_timing": ("sentence_timing",), "english_left_out": ("english_left_out",), "units_ending_early": ("units_ending_early",), "built_words": ("built_words",), "built_words_unexplained": ("built_words_unexplained",), "voice_limit_words": ("voice_limit_words",), "held_pauses": ("held_pauses",), "figures_as_spoken": ("figures_as_spoken",), "decisions_so_far": ("decisions_so_far",),
     "settled_units": ("settled_units",), "units_overview": ("units_overview",), "naturalness": ("naturalness",), "speaker_rates_chars_per_s": ("speaker_rates_chars_per_s",),
 }
 
@@ -1121,6 +1132,9 @@ def slim_submit(result: dict[str, Any]) -> dict[str, Any]:
         slim["figures_as_spoken"] = result["figures_as_spoken"]
         slim["figures_as_spoken_note"] = ("Soft evidence, not a gate: each number you wrote and the words the voice is given for it. Read them as a listener will hear them: a time must say "
                                           "a time (nine thirty), a year a year, a figure its figure; a reading that is wrong means writing it another way (a time with a colon, 9:30), or say in approach_notes what you could not fix.")
+    if result.get("held_pauses"):
+        slim["held_pauses"] = result["held_pauses"]
+        slim["held_pauses_note"] = HELD_PAUSES_NOTE
     if result.get("voice_limit_words"):
         slim["voice_limit_words"] = result["voice_limit_words"]
         slim["voice_limit_words_note"] = ("Soft evidence, not a gate: a word the voice stutters on (a listener heard it). Swap it for the word named, and rephrase the clause around the new word; "
@@ -1226,6 +1240,9 @@ def open_listener_points(result: dict[str, Any] | None, *, limit: int = LISTENER
     for item in (result or {}).get("voice_limit_words") or []:
         if isinstance(item, dict):
             points.extend(f"{item.get('item_id')}: {line}" for line in item.get("words") or [])
+    for item in (result or {}).get("held_pauses") or []:          # the speaker held the thought and the Zulu goes straight on (inside a sentence, or longer than the render's join can be)
+        if isinstance(item, dict):
+            points.extend(f"{item.get('item_id')}: {line}" for line in item.get("points") or [])
     for item in (result or {}).get("naturalness") or []:          # a unit chopped into very short sentences: said aloud it is mostly full stops
         if isinstance(item, dict) and item.get("cadence"):
             points.append(f"{item.get('item_id')}: {item['cadence']}")
@@ -1511,6 +1528,7 @@ def _run_agent(
 
     best = BestSubmission()                   # every accepted submission, ranked by the scorer's own order (gates, collisions, overruns, dead air): the run's best one is never lost
     recorded_submit: Any = None
+    last_submit_turn, last_checkpoint_note = 0, 0          # the turn of the last accepted submission, and of the last reminder to submit
     loanwords_noted = False
     pushbacks = 0
     unmet: list[str] = []
@@ -1729,6 +1747,7 @@ def _run_agent(
             stop_reason = "finished_below_target" if unmet else "agent_finished"
             break
 
+        refunded_note = False
         for call in calls:
             name = call["function"]["name"]
             started = time.monotonic()
@@ -1741,18 +1760,29 @@ def _run_agent(
             else:
                 observation, ok = execute_tool(dispatch, name, call["function"]["arguments"])
             tool_counts[name] = tool_counts.get(name, 0) + 1
+            if phase == "final" and name == "submit_dub" and '"accepted": false' in observation and governor.refund_rejected_submit():          # nothing was changed: the turn is given back and the agent is told to mend it
+                refunded_note = True                                                                  # said after the turn's tool answers, never between them
             ledger.set_segments(getattr(workbench, "segments", None))
             ledger.observe(name, call["function"]["arguments"], observation)          # also a failed call: the draft it carried is still the agent's latest
             trace.log("tool", turn=turn, name=name, ok=ok, seconds=round(time.monotonic() - started, 2),
                       result=observation[:3000])
             messages.append({"role": "tool", "tool_call_id": call["id"], "content": observation})
 
+        if refunded_note:
+            messages.append({"role": "user", "content": REJECTED_IN_FINAL_NOTE})
+            trace.log("final_refund", turn=turn, text=REJECTED_IN_FINAL_NOTE)
         latest = getattr(workbench, "last_submit", None)
         if latest is not None and latest is not recorded_submit:
             recorded_submit = latest
+            last_submit_turn = turn
             last_items = list(getattr(workbench, "last_items", None) or [])
             if best.observe(turn, latest, last_items, _unit_english(workbench, last_items)):
                 trace.log("best_submission", turn=turn, key=best.best["key"])
+        if (latest is not None and phase in ("normal", "soft") and turn - max(last_submit_turn, last_checkpoint_note) >= CHECKPOINT_TURNS
+                and unmet_targets(latest, max_dead_air_pct=good_enough_pct)):                 # work that is not in an accepted submission is lost when the budget ends (prod live-2: 98 turns of repairs, none submitted)
+            last_checkpoint_note = turn
+            messages.append({"role": "user", "content": CHECKPOINT_NOTE.format(turns=turn - last_submit_turn)})
+            trace.log("checkpoint_note", turn=turn, since_submit=turn - last_submit_turn)
         if free_finish and latest is not None and latest is not seen_submit:       # quality first: tell the agent the bar is met and what is open; never stop it for it
             seen_submit = latest
             if not unmet_targets(latest, max_dead_air_pct=good_enough_pct):
@@ -1800,6 +1830,10 @@ def _run_agent(
         explicit_cache = getattr(client, "cache_report", lambda: None)()
         getattr(client, "close", lambda: None)()
     except Exception:                                              # noqa: BLE001 - the cache expires by itself
+        pass
+    try:                                                           # what is wrong with the submission that is rendered, judged now: the list kept from the last time the agent tried to finish said [] for a run that ended on its unmeasured first draft
+        unmet = unmet_targets(getattr(workbench, "last_submit", None), max_dead_air_pct=good_enough_pct)
+    except Exception:                                              # noqa: BLE001 - the report keeps what it had
         pass
     summary = {
         **({"explicit_cache": explicit_cache} if explicit_cache else {}),

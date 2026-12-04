@@ -65,6 +65,55 @@ def seam_audit(store: Any, track: Path, run_id: str, clip_id: str, folder: Path,
         return []
 
 
+def acronym_audit(console: Any, job_id: str, run_id: str, track: Path, folder: Path, *, progress: Callable[[str], None] = print) -> list[dict[str, Any]]:
+    """Every spelled acronym of the dub (EFF, ANC, we-EFF) with its seconds and, where its letters can be read, what a phone recogniser heard (acronym_listen): printed where it heard a letter missing or
+    repeated, and kept as ``acronym_listen.json`` beside the master.  A reading to listen to, never a gate, and never a reason a finish fails."""
+    try:
+        from . import acronym_listen
+
+        answer = console.studio_run(job_id, run_id)
+        rows = acronym_listen.track_rows(track, answer.get("sentences") or [])
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        (Path(folder) / "acronym_listen.json").write_text(json.dumps({"note": acronym_listen.CAVEAT, "acronyms": rows}, ensure_ascii=False, indent=2), encoding="utf-8")
+        lines = acronym_listen.report(rows)
+        progress(f"[finish] acronyms: {len(rows)} in the dub, {len(lines)} to listen to" + (":" if lines else ""))
+        for line in lines:
+            progress("[finish]   " + line)
+        return rows
+    except Exception as exc:          # noqa: BLE001 - a listen list is a help, not a gate
+        progress(f"[finish] acronym listen list skipped ({type(exc).__name__}: {exc})")
+        return []
+
+
+def defect_audit(console: Any, job_id: str, run_id: str, track: Path, folder: Path, *, progress: Callable[[str], None] = print) -> list[dict[str, Any]]:
+    """Where the dub has a word stretched far past its unit's pace or a hole of silence inside a word (draw_defects), per unit, printed and kept as ``draw_defects.json`` beside the master.  A reading to
+    listen to, never a gate and never a reason a finish fails."""
+    try:
+        import soundfile as sf
+
+        from . import draw_defects
+
+        answer = console.studio_run(job_id, run_id)
+        audio, rate = sf.read(str(track), dtype="float32")
+        audio = audio.mean(axis=1) if audio.ndim > 1 else audio
+        found: list[dict[str, Any]] = []
+        for unit in answer.get("units") or []:
+            first, last = float(unit["start_s"]), float(unit["end_s"])
+            words = [{"text": w["text"], "start_s": w["start"] - first, "end_s": w["end"] - first, "span": sentence["index"]}
+                     for sentence in answer.get("sentences") or [] if sentence.get("unit") == unit["index"] for w in sentence.get("words") or []]
+            for defect in draw_defects.check_words(audio[int(first * rate):int(last * rate)], rate, words, offset_s=first):
+                found.append({**defect, "unit": unit["index"] + 1})
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        (Path(folder) / "draw_defects.json").write_text(json.dumps({"defects": found}, ensure_ascii=False, indent=2), encoding="utf-8")
+        progress(f"[finish] draw defects: {len(found)} to listen to" + (":" if found else ""))
+        for defect, line in zip(found, draw_defects.lines(found)):
+            progress(f"[finish]   unit {defect['unit']}  {line}")
+        return found
+    except Exception as exc:          # noqa: BLE001 - a listen list is a help, not a gate
+        progress(f"[finish] draw defect list skipped ({type(exc).__name__}: {exc})")
+        return []
+
+
 def finish(settings: Any, *, job_id: str, run_id: str, clip_id: str | None = None, opening_cut: bool = False, new_hook: bool = False,
            progress: Callable[[str], None] = print, console: Any = None, provider: Any = None) -> dict[str, Any]:
     from . import native_dub as nd
@@ -86,6 +135,8 @@ def finish(settings: Any, *, job_id: str, run_id: str, clip_id: str | None = Non
         console = Console(work_dir)
     track = studio_track(console, job_id, run_id, progress=progress)
     seams = seam_audit(store, track, run_id, clip_id, Path(paths.video).parent, progress=progress)
+    acronyms = acronym_audit(console, job_id, run_id, track, Path(paths.video).parent, progress=progress)
+    defects = defect_audit(console, job_id, run_id, track, Path(paths.video).parent, progress=progress)
     source = nd.resolve_job_source_video(job, work_dir / "jobs" / job_id)
     master = mux_master(source, track, Path(paths.video))
     progress(f"[finish] dubbed master: {master.name} ({master.stat().st_size / 1e6:.1f} MB)")
@@ -106,7 +157,7 @@ def finish(settings: Any, *, job_id: str, run_id: str, clip_id: str | None = Non
                                                     apply_opening_cut=opening_cut, progress=progress)
     handoff = publish_handoff(work_dir, job_id=job_id, run_id=run_id, clip_id=clip_id)
     selection = json.loads(paths.publication_selection.read_text(encoding="utf-8")).get("selection") or {}
-    result = {"run": run_id, "job": job_id, "seam_flags": seams, "opening_cut": bool(opening_cut), "hook": selection.get("hook_text"), "hook_spelling_fixes": selection.get("hook_spelling_fixes") or [],
+    result = {"run": run_id, "job": job_id, "seam_flags": seams, "acronym_flags": [r for r in acronyms if r.get("notes")], "draw_defects": defects, "opening_cut": bool(opening_cut), "hook": selection.get("hook_text"), "hook_spelling_fixes": selection.get("hook_spelling_fixes") or [],
               "master": str(master), "publication_video": str(publication["output"]["path"]), "handoff": handoff}
     progress(f"[finish] done: {handoff.get('final_video')}")
     return result

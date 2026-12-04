@@ -66,3 +66,24 @@ def test_audio_is_joined_without_any_filler_where_the_gap_cancels_the_models_pad
     assert len(audio) == 4800 and starts == [0.0, 0.1]
     audio, starts = vt.assemble([(a[0], 2400, 2400), (b[0], 2400, 2400)], [-200], 24000, np.zeros(10, dtype=np.float32), 40.0)
     assert len(audio) == 2400 + 2400 + 2400 + 2400 and starts == [0.0, 0.1]          # the two 100 ms pads and the -200 ms gap cancel: the second span follows the first at once
+
+
+def test_a_word_the_speaker_dragged_out_places_a_held_join_at_the_sentence_boundary_it_belongs_to():
+    zulu = "Angikwenzanga lutho nakancane. Ngakho kuze kube yilapho siba naleyo ngxoxo angazi. Ngizimisele ukusebenza naye."
+    spec = "I never did and so you know until we can have that conversation I do not know. I am prepared to work with him.".split()
+    words, at = [], 0.0
+    for w in spec:
+        length = 1.4 if w == "and" else 0.3                       # "and" held for 1.4 s with no silence after it: the next word starts the moment it ends
+        words.append({"text": w, "start": at, "end": at + length})
+        at += length
+    gaps = sc.boundary_gaps(zulu, words)
+    assert gaps is not None and len(gaps) == 2 and gaps[0] >= 0.9           # the hold (about 0.95 s) is the pause after the first sentence of the Zulu, where "Ngakho" begins
+
+
+def test_merge_spans_never_merges_two_sentences_across_a_held_join_and_still_merges_across_a_short_one():
+    spans = ["Angikwenzanga lutho nakancane.", "Ngakho kuze kube yilapho siba naleyo.", "Ngizimisele ukusebenza naye."]
+    gaps = [sc.join_gap_ms(0.95), -sc.PAD_MS]                                 # a held 0.95 s after the first, the speaker ran straight on after the second
+    merged, joins = ot.merge_spans(spans, gaps, ot.FILL_SENTENCES, fits=lambda text: True)
+    assert merged == [spans[0], f"{spans[1]} {spans[2]}"] and joins == [gaps[0]]
+    short = [sc.join_gap_ms(0.5), -sc.PAD_MS]                                 # a 0.5 s pause is under the held threshold: the cluster may still be one generation
+    assert ot.merge_spans(spans, short, ot.FILL_SENTENCES, fits=lambda text: True)[0] == [" ".join(spans)]

@@ -331,8 +331,7 @@ def run_production(
         per_span = (os.environ.get("OMNIVOICE_SPAN_SENTENCES") or "").strip().lower()
         splice_off = (os.environ.get("OMNIVOICE_SPLICE") or "").strip().lower() in {"0", "false", "no", "off"}          # no name is cut from a primed sentence and put in (omnivoice_tts splice_names)
         spread_units = list(focus_units or [])          # the units the agent writes for natural density: their shortfall goes into pauses between their spans, in the finish and in what the agent is scored on
-        pace_match = (os.environ.get("OMNIVOICE_PACE_FROM_MATCH") or "").strip().lower() in {"1", "true", "yes", "on"}          # each unit's pace pinned from its matching clip (omnivoice_tts pace_from_match)
-        if (per_span or splice_off or pace_match or spread_units) and ws.current_voice_provider() == "omnivoice":
+        if (per_span or splice_off or spread_units) and ws.current_voice_provider() == "omnivoice":
             voice_file = store.repeat_dir(run_id, clip_id, 1).parent / "voice.json"
             voice_file.parent.mkdir(parents=True, exist_ok=True)
             setting: dict[str, Any] = {}
@@ -340,8 +339,6 @@ def run_production(
                 setting["span_sentences"] = "fill" if per_span == "fill" else int(per_span)
             if splice_off:
                 setting["splice"] = False
-            if pace_match:
-                setting["pace_from_match"] = True
             if spread_units:
                 setting["spread_slack"] = spread_units
             voice_file.write_text(json.dumps(setting), encoding="utf-8")
@@ -361,7 +358,7 @@ def run_production(
         print(f"[voice] release skipped: {type(exc).__name__}")
     run_dir = store.repeat_dir(run_id, clip_id, 1)
     print(f"[mem] agent finished: {rss_mb()} MB resident")
-    met_bar = summary.get("stop_reason") in ("agent_finished", "bar_met")
+    met_bar = summary.get("stop_reason") in ("agent_finished", "bar_met") and not summary.get("unmet_at_end")          # a run that stopped by itself with the submission still off the bar has not met it
     report: dict[str, Any] = {
         "run_id": run_id, "clip_id": clip_id, "job_id": job_id, "playbook": playbook["version"],
         "stop_reason": summary.get("stop_reason"), "met_bar": met_bar, "unmet_at_end": summary.get("unmet_at_end"),

@@ -32,6 +32,11 @@ _NUMBER = re.compile(r"(?<![\w.])No\.(?=\s*\d)\s*")
 # A Zulu prefix written straight onto an acronym ("weEFF", "neANC") reaches the voice as one word and is read as one: "weEe Eff Eff" came out "wey-FF" (prod-w9, heard).  Written with the hyphen ("we-EFF") the
 # prefix and the letters are said apart, which a listener heard as clean (prod-w4).  KZN is left as it is: its fused prefixes ("eKZN") are known to the pronunciation dictionary.
 _FUSED_ACRONYM = re.compile(r"(?<![\w-])(?P<prefix>[a-z]{1,4})(?P<acronym>(?!KZN(?![A-Za-z]))[A-Z]{2,}(?![A-Za-z0-9_]))")
+# Heard on job 105f8a7b (ear tests of "eqondile ku-EFF", two to three takes each): after ku-, kwa-, yi-, kwi-, kwe- and ne- the voice swallowed, dragged or echoed the E of an acronym that begins with the letter E
+# (none of those takes was good), while after i-, we- and ye- it said the whole acronym in a good take (not in every take).  "ku EFF" and "ku-E-FF" rush the end, and "ku-E-F-F", the letters said one by one, keeps
+# every letter (robotic, accepted as the last resort).  So the six failing prefixes before such an acronym get the letters spelled out.  Corpus counts (web news, EFF) show it is not simply written frequency: ne-
+# (135) and kwe- (38) are common written forms and still failed.  The other prefixes (le-, be-, se-, e-) have not been heard.
+_SWALLOWED_E = re.compile(r"(?<![\w-])(?P<prefix>(?i:ku|kwa|yi|kwi|kwe|ne))-(?P<acronym>E[A-Z]+)(?![A-Za-z0-9_])")
 _UNIT = re.compile(r"(?<=\d)\s?(?P<unit>km/h|km|kg|cm|mm|ml)(?![\w/])")
 
 
@@ -115,6 +120,7 @@ def expand(text: str) -> tuple[str, list[dict[str, str]]]:
     for pattern, spoken in _LATIN:
         out = pattern.sub(lambda m, spoken=spoken: record(m.group(0), spoken), out)
     out = _FUSED_ACRONYM.sub(lambda m: record(m.group(0), m.group("prefix") + "-" + m.group("acronym")), out)
+    out = _SWALLOWED_E.sub(lambda m: record(m.group(0), m.group("prefix") + "-" + "-".join(m.group("acronym"))), out)
     out = _NUMBER.sub(lambda m: record(m.group(0), "Number "), out)
     out = _UNIT.sub(lambda m: record(m.group(0), " " + UNITS[m.group("unit").lower()]), out)
     return out, changes

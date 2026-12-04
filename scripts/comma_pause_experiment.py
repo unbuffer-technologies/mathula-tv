@@ -67,8 +67,7 @@ class Voice:
         corpus, group, _spans, _gaps, _ref = console._draw_unit(job, run, unit)
         self.be = console._omni_with(console._run_voice(job, run))
         self.reference = self.be.reference_for(group, corpus)
-        ratio, _info = self.be.pinned_ratio(self.be.bank_for(corpus), group)
-        self.speed = round(self.be.speed * ratio, 3)
+        self.speed = self.be.unit_speed(group, corpus)
         self.draws = 0
 
     def speak(self, text: str, seed: int) -> list[dict | None]:

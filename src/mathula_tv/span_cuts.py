@@ -36,6 +36,10 @@ def join_gap_ms(pause_s: float) -> int:
     return -PAD_MS
 
 
+HELD_PAUSE_S = 0.8            # a pause (silence, or a held word: comma_check.hold_after) this long is the speaker holding the thought: the two sentences it falls between are never spoken as one generation
+HELD_JOIN_MS = join_gap_ms(HELD_PAUSE_S)          # the gap that pause becomes; merge_spans keeps a join at least this long
+
+
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-ZÀ-ɏ\"'(])")
 PAUSE_MARK = re.compile(r"\s*~pause\d+\s*")
 
@@ -57,9 +61,9 @@ def sentences_of(text: str) -> list[str]:
 
 
 def boundary_gaps(text: str, inside: Sequence[Mapping[str, Any]], aligner: Callable[..., Any] | None = None) -> list[float] | None:
-    """For each boundary between two sentences of the Zulu ``text``, the longest pause the speaker took at the matching place of the English words ``inside`` (0.0 for none); None when the
+    """For each boundary between two sentences of the Zulu ``text``, the longest pause (or hold on a word) the speaker took at the matching place of the English words ``inside`` (0.0 for none); None when the
     text has fewer than two sentences or there are too few timed words to say anything."""
-    from .comma_check import NEAR_CHARS, NEAR_FRACTION, _gap_after, _place_in_zulu
+    from .comma_check import NEAR_CHARS, NEAR_FRACTION, _place_in_zulu, hold_after
 
     sentences = sentences_of(text)
     if len(sentences) < 2 or len(inside) < 4:
@@ -85,7 +89,7 @@ def boundary_gaps(text: str, inside: Sequence[Mapping[str, Any]], aligner: Calla
             pairs = []
     gaps = [0.0] * len(boundaries)
     for k in range(len(english) - 1):
-        gap = _gap_after(english, k)
+        gap = hold_after(english, k)          # the silence after the word and the time the speaker held ON it (a drawn-out "and" is one long word with no silence after it)
         if gap is None or gap < REAL_PAUSE_S:
             continue
         if pairs:

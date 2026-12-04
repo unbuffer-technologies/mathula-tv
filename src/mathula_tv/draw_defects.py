@@ -1,0 +1,115 @@
+"""What can be seen of a draw's defects from its audio and its word times: a word stretched far past the pace of its neighbours, and a hole of silence inside a word.
+
+A display for the listener (the Studio shows it beside the sentence), never a gate and never a pick: the ear decides.  Each check is a ratio against the unit's OWN words, not a corpus figure.
+Seen in a real draw (job 105f8a7b, first speaker u1, reference V): 'ocabangelwayo' took 1.26 s for six syllables (0.21 s a syllable, the unit's median 0.12) with a 0.29 s hole inside it, and
+the listener heard the speech break there.  The stutter heard in another draw of the same unit has no signature here yet: this module does not claim to see it.
+"""
+from __future__ import annotations
+
+import re
+import statistics
+from typing import Any, Mapping, Sequence
+
+import numpy as np
+
+from .internal_silence import FRAME_S, silent_runs
+
+STRETCH_RATIO = 1.6          # a word taking this many times the unit's median seconds a syllable is stretched (a last word of a sentence is lengthened by the speech itself: 2.0 for those)
+FINAL_STRETCH_RATIO = 2.0
+MIN_SYLLABLES = 3            # shorter words are too brief for a rate to mean anything
+HOLE_MIN_S = 0.15            # quiet this long strictly inside a word is a hole (a consonant closure is 0.05-0.1)
+EDGE_S = 0.05                # the quiet within this much of a word's edges belongs to the pause beside it, not to the word
+
+
+def zulu_syllables(word: str) -> int:
+    """Zulu syllables are open, one vowel each: the vowels of the word (an all-capital acronym is spelled out, one syllable a letter, 'W' three)."""
+    letters = re.sub(r"[^A-Za-z]", "", word)
+    if not letters:
+        return 0
+    if letters.isupper() and len(letters) <= 5:
+        return len(letters) + letters.count("W") * 2
+    return len(re.findall(r"[aeiouAEIOU]", letters))
+
+
+def check_words(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]], *, offset_s: float = 0.0) -> list[dict[str, Any]]:
+    """The defects of one stretch of audio.  ``words``: [{"text", "start_s", "end_s", "span"?}] in seconds from the start of ``audio``; ``offset_s`` is added to every time reported (the unit's start on the
+    dub's own timeline).  [{"kind": "stretched_word" | "hole_in_word", "word", "span", "at_s", ...}], in time order."""
+    rows = [(str(w.get("text") or ""), float(w["start_s"]), float(w["end_s"]), w.get("span")) for w in words if w.get("start_s") is not None and w.get("end_s") is not None]
+    rates = [(e - s) / zulu_syllables(t) for t, s, e, _ in rows if zulu_syllables(t) >= 2 and e > s]
+    median = statistics.median(rates) if rates else 0.0
+    mono = audio.mean(axis=1) if getattr(audio, "ndim", 1) > 1 else audio
+    runs = [(a * FRAME_S, b * FRAME_S) for a, b in silent_runs(mono, rate, min_run_s=HOLE_MIN_S, margin_db=14.0)]
+    out: list[dict[str, Any]] = []
+    for i, (text, start, end, span) in enumerate(rows):
+        if re.search(r"[–—]", text):          # two words joined by a dash: the quiet at the dash is the pause between them, not a hole in a word
+            continue
+        syll = zulu_syllables(text)
+        final = bool(re.search(r"[.?!]$", text.strip())) or i + 1 == len(rows) or (rows[i + 1][3] != span)
+        if syll >= MIN_SYLLABLES and median > 0:
+            per = (end - start) / syll
+            if per >= (FINAL_STRETCH_RATIO if final else STRETCH_RATIO) * median:
+                out.append({"kind": "stretched_word", "word": text, "span": span, "at_s": round(start + offset_s, 2), "seconds": round(end - start, 2), "syllables": syll,
+                            "seconds_a_syllable": round(per, 3), "unit_median": round(median, 3)})
+        for a, b in runs:
+            if a >= start + EDGE_S and b <= end - EDGE_S:
+                out.append({"kind": "hole_in_word", "word": text, "span": span, "at_s": round(a + offset_s, 2), "seconds": round(b - a, 2)})
+    return sorted(out, key=lambda d: d["at_s"])
+
+
+RUSH_RATIO = 1.3            # a stretch of the dub whose syllables a second are this many times the speaker's own English over the same stretch is rushed
+RUSH_STEP_S = 5.0
+RUSH_MIN_ENGLISH_SYLLABLES = 8
+SLOW_DRAW_RATIO = 1.10      # a draw whose speech takes this many times the fastest draw of the same text is slow
+
+
+def slow_draws(seconds_by_draw: Mapping[Any, float], ratio: float = SLOW_DRAW_RATIO) -> list[dict[str, Any]]:
+    """Draws of ONE text (same words, same reference) whose finished length is ``ratio`` times the shortest draw's or more.  The finished length is the speech: sound before the first word and the follow word
+    are cut from every draw, so a draw that runs longer than another spoke the same words more slowly, and what it adds sits inside the speech as holds and pauses (draw 3 of the first speaker's u1: 11.15 s against
+    9.89 s, the one the listener heard stuttering).  [{"kind": "slow_draw", "draw", "seconds", "fastest", "times_fastest"}], longest first; empty with fewer than two draws."""
+    clean = {k: float(v) for k, v in seconds_by_draw.items() if v and float(v) > 0}
+    if len(clean) < 2:
+        return []
+    fastest = min(clean.values())
+    return sorted(({"kind": "slow_draw", "draw": k, "seconds": round(v, 2), "fastest": round(fastest, 2), "times_fastest": round(v / fastest, 2)} for k, v in clean.items() if v >= ratio * fastest),
+                  key=lambda d: -d["times_fastest"])
+
+
+def english_syllables(text: str) -> int:
+    from .omnivoice_tts import syllables
+
+    return syllables(text)
+
+
+def rushed_stretches(zulu_words: Sequence[Mapping[str, Any]], english_words: Sequence[Mapping[str, Any]], unit_s: float, *, offset_s: float = 0.0, step_s: float = RUSH_STEP_S,
+                     ratio: float = RUSH_RATIO) -> list[dict[str, Any]]:
+    """Where the Zulu says its syllables much faster than the speaker said theirs over the SAME stretch of the unit: in each ``step_s`` stretch, the Zulu's syllables a second (words by their start) over the English's
+    (the speaker's own words in the source, times from the unit's start).  A unit can end on time and still rush its opening if the translation packs long words there (job 105f8a7b, second speaker u6: the
+    first 10 s ran 5.9-6.7 syllables a second against her 4.2, the listener heard rushed tongue twisters, and the next 10 s were close to her pace).  The Zulu/English ratio is the cross-language yardstick
+    (African Next Voices Zulu 3.9 syllables a second against the English interviews' 3.7); 1.3 is well above it.  [{"kind": "rushed_stretch", "at_s", "zulu_per_s", "english_per_s", "times_english"}]."""
+    out: list[dict[str, Any]] = []
+    at = 0.0
+    while at < unit_s - 1.0:
+        end = min(at + step_s, unit_s)
+        length = end - at
+        z = sum(zulu_syllables(str(w.get("text") or "")) for w in zulu_words if w.get("start_s") is not None and at <= float(w["start_s"]) < end)
+        en_text = " ".join(str(w.get("text") or "") for w in english_words if at <= float(w["start_s"]) < end)
+        e = english_syllables(en_text)
+        if e >= RUSH_MIN_ENGLISH_SYLLABLES and length >= 2.0 and z / length >= ratio * e / length:
+            out.append({"kind": "rushed_stretch", "at_s": round(at + offset_s, 1), "seconds": round(length, 1), "zulu_per_s": round(z / length, 2), "english_per_s": round(e / length, 2), "times_english": round(z / e, 2)})
+        at = end
+    return out
+
+
+def lines(defects: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The defects as one readable line each, for a log or the finish."""
+    out = []
+    for d in defects:
+        if d["kind"] == "stretched_word":
+            out.append(f"{d['at_s']:.1f} s  '{d['word']}' is stretched: {d['seconds']:.2f} s for {d['syllables']} syllables ({d['seconds_a_syllable']:.2f} s each, the unit's median {d['unit_median']:.2f})")
+        elif d["kind"] == "rushed_stretch":
+            out.append(f"{d['at_s']:.0f}-{d['at_s'] + d['seconds']:.0f} s  rushed: {d['zulu_per_s']:.1f} syllables a second against the speaker's {d['english_per_s']:.1f} ({d['times_english']:.2f}x)")
+        elif d["kind"] == "slow_draw":
+            out.append(f"draw {d['draw']} takes {d['seconds']:.2f} s for the words another draw says in {d['fastest']:.2f} s ({d['times_fastest']:.2f}x): the extra sits inside the speech")
+        else:
+            out.append(f"{d['at_s']:.1f} s  a hole of {d['seconds']:.2f} s inside '{d['word']}'")
+    return out

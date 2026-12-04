@@ -149,3 +149,16 @@ def test_a_prefix_written_straight_onto_an_acronym_gets_its_hyphen(written, spok
 @pytest.mark.parametrize("text", ["we-EFF", "eKZN", "ActionSA", "iPhone", "uMkhonto weSizwe", "ne-ActionSA", "EFF"])
 def test_hyphenated_fused_kzn_single_capital_and_plain_acronyms_are_left_alone(text):
     assert ab.expand(text)[0] == text
+
+
+def test_an_acronym_beginning_with_e_after_a_prefix_heard_failing_is_spelled_out_because_the_voice_swallows_its_e():
+    for prefix in ("ku", "kwa", "yi", "kwi", "kwe", "ne"):
+        out, changes = ab.expand(f"imiyalelo eqondile {prefix}-EFF, futhi")
+        assert f"{prefix}-E-F-F," in out and changes[-1]["now"] == f"{prefix}-E-F-F"
+    assert ab.expand("ku-EU")[0] == "ku-E-U"
+
+
+def test_the_prefixes_and_acronyms_that_were_heard_fine_are_left_alone():
+    for text in ("i-EFF", "we-EFF", "ye-EFF", "ku-ANC", "ama-MMC", "ku-Eskom"):
+        assert ab.expand(text)[0] == text
+    assert ab.expand("kuEFF")[0] == "ku-E-F-F"          # glued: hyphenated first, then spelled

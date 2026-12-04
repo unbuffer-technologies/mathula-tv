@@ -142,3 +142,23 @@ def test_the_draft_notes_say_what_is_due_and_what_happens_and_the_state_round_tr
     again = BudgetGovernor(1_000_000)
     again.load(governor.to_dict())
     assert again.draft_turns == 2 and again.draft_acted and again.draft_told and again.report()["draft_deadline"] == {"turns_after_note": 2, "harness_submitted": True}
+
+
+def test_a_submission_rejected_in_the_final_phase_gives_its_turn_back_twice_and_no_more():
+    g = BudgetGovernor(1_000_000)
+    assert g.final_turn_allowed()                    # the rejected submit
+    assert g.refund_rejected_submit()
+    assert g.final_turn_allowed() and g.final_turn_allowed() and g.final_turn_allowed()
+    assert not g.final_turn_allowed()                # the three turns of the phase are still the most it has
+    assert g.refund_rejected_submit()
+    assert not g.refund_rejected_submit()            # two refunds at most
+
+
+def test_a_few_hundred_ms_overlap_between_windows_is_mended_and_a_larger_one_is_left_to_be_refused():
+    from mathula_tv.dub_submission import snap_small_overlaps
+
+    items = [{"item_id": "a", "start_ms": 0, "end_ms": 412000}, {"item_id": "b", "start_ms": 411700, "end_ms": 430000}, {"item_id": "c", "start_ms": 420000, "end_ms": 440000}]
+    out, notes = snap_small_overlaps(items)
+    assert [i["start_ms"] for i in out] == [0, 412000, 420000]
+    assert len(notes) == 1 and "b" in notes[0] and "300 ms" in notes[0]
+    assert items[1]["start_ms"] == 411700            # the caller's units are not changed

@@ -66,6 +66,21 @@ def test_a_speaker_whose_best_liked_clip_is_quicker_than_the_ceiling_is_cloned_f
     assert bank2.ranked("SPEAKER_00", 0, 40000)[0]["start"] == liked["start"]
 
 
+def test_a_clip_the_audio_hears_as_hesitant_is_not_the_reference_even_when_the_recogniser_saw_no_gap_in_it(tmp_path):
+    """Job 0352ced5: the clip with 'to, you know, to, you know' in it had no word gap in the transcript, so the old score rated it the speaker's best, and the voice cloned its stammer (the dub was sluggish)."""
+    bank = _bank(tmp_path)
+    bank.REFERENCE_PACE_CEILING = 1000.0
+    mine = [c for c in bank._candidates if c["speaker"] == "SPEAKER_00"]
+    before = bank.ranked("SPEAKER_00", 0, 40000)[0]
+    hesitant = {f"{float(before['start']):.2f}-{float(before['end']):.2f}": {"fluency": 0.41}}
+    bank._quality = lambda c: hesitant.get(f"{float(c['start']):.2f}-{float(c['end']):.2f}", {"fluency": 0.85})
+    order = bank.ranked("SPEAKER_00", 0, 40000)
+    assert len(order) == len(bank._candidates) and order[0]["start"] != before["start"], "the hesitant clip must not stay first"
+    assert order.index(before) > 0 and bank._fluency(before) == 0.41
+    bank._quality = lambda c: None                                                           # nothing measured: the order is the old one
+    assert bank.ranked("SPEAKER_00", 0, 40000)[0]["start"] == before["start"] and len(mine) > 1
+
+
 def _tone(freq, seconds, seed=0):
     t = np.arange(int(seconds * RATE)) / RATE
     rng = np.random.default_rng(seed)
@@ -313,6 +328,15 @@ def test_the_first_word_of_the_next_span_is_spoken_after_a_span_and_cut_off_so_i
     assert answer["span_ms"][0] / 1000.0 < 3.4                                              # the 0.65 s the service spoke for the next span's first word is not in the audio
     last = client.requests[0]["spans"]
     assert last[0].split()[-1] == "Kunjalo" and last[1].split()[-1] == ot.TRAILING_FOLLOW              # the last span of the unit is followed by a plain word: the model does not end on its last word
+
+
+def test_a_next_span_that_starts_with_a_vowel_is_not_the_word_spoken_after_a_span_because_it_runs_into_the_last_word(tmp_path):
+    """ne-ActionSA | Enye: the aligner put Enye's start before ActionSA's end, there was no quiet to cut in, and the dub said 'Action S A A' (job 0352ced5)."""
+    assert ot._follow_word("Enye yezinto.") == ot.TRAILING_FOLLOW and ot._follow_word("Asiyona ukuthi.") == ot.TRAILING_FOLLOW and ot._follow_word("“Ubaba wathi.") == ot.TRAILING_FOLLOW
+    assert ot._follow_word("Kunjalo nje.") == "Kunjalo" and ot._follow_word("Ngemva kwalokho.") == "Ngemva" and ot._follow_word("1994 kwaba.") is None
+    client = ScriptedClient(lambda call, ref: [_span_audio(), _span_audio()])
+    _backend(tmp_path, client).speak(GROUP, ["Okokuqala kuhle. Siyabonga baba.", "Enye nje."], [150], "job")
+    assert client.requests[0]["spans"][0].split()[-1] == ot.TRAILING_FOLLOW
 
 
 def test_a_span_whose_words_are_missing_is_asked_again_the_old_way_for_that_take_only(tmp_path):
@@ -667,27 +691,27 @@ def test_plan_gives_the_dictionary_only_what_the_speaker_does_not_say(tmp_path):
 
     seen = []
 
-    def respell(piece, *, job_root, voice):                       # the dictionary: every JMPD and every Canny respelled, as the job's research does
+    def respell(piece):                       # the text rules, stood in for by a respelling of every Hawks and every Canny: what a name the speaker says must be protected from
         seen.append(piece)
-        return piece.replace("JMPD", "Jey Em Pii Dii").replace("Canny", "Kheni").replace("Bridjit", "Brijit")
+        return piece.replace("Hawks", "Hoks").replace("Canny", "Kheni").replace("Bridjit", "Brijit")
 
-    old = native._native_dub_tts_ready_parts
-    native._native_dub_tts_ready_parts = respell
+    old = native._native_dub_rules_only_text
+    native._native_dub_rules_only_text = respell
     try:
         bank = _bank(tmp_path)
         for w in bank.words:
             if 10.0 <= float(w["start"]) < 20.0 and w["text"] in ("w5", "w6"):
-                w["text"] = "Kanima" if w["text"] == "w5" else "JMPD"
+                w["text"] = "Kanima" if w["text"] == "w5" else "Hawks"
         bank._candidates = bank._build(bank.words, {"AZURE_1": "SPEAKER_00"})
         backend = ot.OmniVoiceTTSBackend(ScriptedClient(lambda call, ref: [_span_audio()]), banks={"job": bank})
         group = {"group_id": "u", "speaker_id": "SPEAKER_00", "start_ms": 0, "source_end_ms": 40000, "source_span_ms": 40000,
-                 "parts": [{"type": "text", "segment_id": "s", "text": "Sawubona ye-JMPD. Sibonga abase-Bridjit uCanny."}]}
+                 "parts": [{"type": "text", "segment_id": "s", "text": "Sawubona ye-Hawks. Sibonga abase-Bridjit uCanny."}]}
         spans, _ = backend.plan(group, {"selected_voice": "x"}, "job")
     finally:
-        native._native_dub_tts_ready_parts = old
+        native._native_dub_rules_only_text = old
     text = " ".join(spans)
-    assert "ye-JMPD" in text and "Jey Em" not in text                          # the speaker says JMPD in the source: no respelling
-    assert "Brijit" in text                                                     # Bridjit is not said by the speaker here: the dictionary reads it as before
+    assert "ye-Hawks" in text and "Hoks" not in text                          # the speaker says Hawks in the source: no respelling
+    assert "Brijit" in text                                                     # Bridjit is not said by the speaker here: the text rules read it
     assert "Zqprot" not in text and all("Zqprot" not in piece for piece in seen[:0]) and any("Zqprot" in piece for piece in seen)
 
 
@@ -1400,15 +1424,15 @@ def test_a_name_the_speaker_draws_out_in_the_window_is_taken_from_where_they_say
         if w["text"] != "w5":
             continue
         if 10.0 <= float(w["start"]) < 20.0:                      # the usual saying: a third of a second
-            w["text"] = "ANC"
-        elif 20.0 <= float(w["start"]) < 30.0:                    # drawn out: more than a second for three letters (prod-s2 unit 2, 1.26 s)
-            w["text"] = "ANC"
+            w["text"] = "Anika"
+        elif 20.0 <= float(w["start"]) < 30.0:                    # drawn out: more than a second for a short name (prod-s2 unit 2, 1.26 s)
+            w["text"] = "Anika"
             w["end"] = float(w["start"]) + 1.3
     bank._candidates = bank._build(bank.words, {"AZURE_1": "SPEAKER_00"})
-    slow = bank.primer_for("SPEAKER_00", 20.0, 30.0, "yi-ANC iyaphikelela")                       # the window holds only the drawn-out one
-    assert slow is not None and [t for t, _, _ in slow["snippets"]] == ["ANC"]
+    slow = bank.primer_for("SPEAKER_00", 20.0, 30.0, "u-Anika iyaphikelela")                       # the window holds only the drawn-out one
+    assert slow is not None and [t for t, _, _ in slow["snippets"]] == ["Anika"]
     assert slow["snippets"][0][2] < 0.8                                                            # the usual saying from the other stretch, not the 1.3 s one
-    kept = bank.primer_for("SPEAKER_00", 10.0, 20.0, "yi-ANC iyaphikelela")
+    kept = bank.primer_for("SPEAKER_00", 10.0, 20.0, "u-Anika iyaphikelela")
     assert kept is not None and kept["snippets"][0][2] < 0.8                                       # a usual saying in the window stays
     assert bank.typical_chars_per_s("SPEAKER_00") > 5.0
 
@@ -1586,13 +1610,13 @@ def test_a_drawn_out_name_is_kept_in_the_primer_when_asked_for_the_speakers_own_
         if w["text"] != "w5":
             continue
         if 10.0 <= float(w["start"]) < 20.0:
-            w["text"] = "ANC"
+            w["text"] = "Anika"
         elif 20.0 <= float(w["start"]) < 30.0:
-            w["text"] = "ANC"
+            w["text"] = "Anika"
             w["end"] = float(w["start"]) + 1.3
     bank._candidates = bank._build(bank.words, {"AZURE_1": "SPEAKER_00"})
-    usual = bank.primer_for("SPEAKER_00", 20.0, 30.0, "yi-ANC iyaphikelela")
-    own = bank.primer_for("SPEAKER_00", 20.0, 30.0, "yi-ANC iyaphikelela", usual_pace=False)
+    usual = bank.primer_for("SPEAKER_00", 20.0, 30.0, "u-Anika iyaphikelela")
+    own = bank.primer_for("SPEAKER_00", 20.0, 30.0, "u-Anika iyaphikelela", usual_pace=False)
     assert usual["snippets"][0][2] < 0.8 and own["snippets"][0][2] > 1.0                           # the usual saying from the other stretch, or the 1.3 s the speaker took in this window
 
 
@@ -1673,51 +1697,15 @@ def test_with_a_reference_per_unit_the_clip_inside_the_units_own_window_comes_fi
 
 
 
-def test_the_pace_pinned_to_a_unit_is_its_matching_clips_pace_over_the_one_references_and_the_voice_is_asked_for_it(tmp_path):
+def test_every_unit_is_asked_for_the_plain_speed_whatever_clip_matches_it(tmp_path):
     bank = _bank(tmp_path)
     cands = sorted([c for c in bank._candidates if c["speaker"] == "SPEAKER_00"], key=lambda c: c["start"])
-    ratio, match, base = bank.pace_ratio("SPEAKER_00", int(cands[1]["start"] * 1000), int(cands[1]["end"] * 1000))
-    rate = lambda c: sum(ch.isalpha() for ch in c["text"]) / (c["end"] - c["start"])
-    assert match["start"] == cands[1]["start"] and base["start"] == bank.ranked("SPEAKER_00", 0, 40000, per_unit=False)[0]["start"]
-    expected = rate(match) / rate(base)
-    assert ratio == 1.0 if abs(expected - 1.0) < ot.PACE_DEADBAND else ratio == round(min(ot.PACE_MAX, max(ot.PACE_MIN, expected)), 2)
     client = ScriptedClient(lambda call, ref: [_span_audio()])
     backend = ot.OmniVoiceTTSBackend(client, banks={"job": bank})
-    backend.pace_from_match = True
-    bank.pace_ratio = lambda speaker, start, end: (1.15, cands[1], cands[0])                          # a unit whose matching clip is 15% faster than the reference
-    report = backend.speak(GROUP, ["Sawubona baba."], [], "job")[3]
-    assert report["rate"]["applied"] and report["rate"]["ratio"] == 1.15 and set(client.speeds) == {1.15}          # every request of the unit carries it
-    plain = ScriptedClient(lambda call, ref: [_span_audio()])
-    ot.OmniVoiceTTSBackend(plain, banks={"job": bank}).speak(GROUP, ["Sawubona baba."], [], "job")
-    assert set(plain.speeds) == {1.0}                                                                   # off unless asked for
-
-
-
-def test_a_pinned_pace_is_exactly_the_matching_clips_even_when_it_makes_the_unit_overrun_its_window(tmp_path):
-    bank = _bank(tmp_path)
-    backend = ot.OmniVoiceTTSBackend(ScriptedClient(lambda call, ref: [_span_audio()]), banks={"job": bank})
-    cand = bank._candidates[0]
-    group = {"speaker_id": "SPEAKER_00", "start_ms": 0, "source_end_ms": 1000, "source_span_ms": 1000}                  # a one second window: any text overruns it
-    bank.pace_ratio = lambda speaker, start, end: (0.85, cand, cand)
-    ratio, info = backend.pinned_ratio(bank, group)
-    assert ratio == 0.85 and info["applied"] and info["ratio"] == 0.85                               # not bent to fit: fitting the text to the pace is the agent's work
-    bank.pace_ratio = lambda speaker, start, end: (1.15, cand, cand)
-    assert backend.pinned_ratio(bank, group)[0] == 1.15
-
-
-def test_the_pinned_pace_ratio_is_in_omnivoices_own_measure_weight_over_seconds_not_letters(tmp_path):
-    from mathula_tv import omnivoice_duration as od
-
-    bank = _bank(tmp_path)
-    cands = sorted([c for c in bank._candidates if c["speaker"] == "SPEAKER_00"], key=lambda c: c["start"])
-    base, match = cands[0], cands[-1]
-    bank.ranked = lambda speaker, start, end, per_unit=None: [base] if per_unit is False else [match]
-    ratio, got_match, got_base = bank.pace_ratio("SPEAKER_00", 0, 1000)
-    want = (od.weight(match["text"]) / (match["end"] - match["start"])) / (od.weight(base["text"]) / (base["end"] - base["start"]))
-    assert got_match is match and got_base is base
-    assert ratio == (1.0 if abs(want - 1.0) < ot.PACE_DEADBAND else round(min(ot.PACE_MAX, max(ot.PACE_MIN, want)), 2))
-    punctuated = {**match, "text": match["text"] + " , . ; ; ,"}                                        # punctuation weighs 0.5 a mark in OmniVoice's count: letters alone would not see it
-    assert ot.ReferenceBank._weight_a_second(punctuated) > ot.ReferenceBank._weight_a_second(match)
+    group = {**GROUP, "start_ms": int(cands[1]["start"] * 1000), "source_end_ms": int(cands[1]["end"] * 1000)}
+    assert backend.unit_speed(group, "job") == backend.speed == 1.0
+    backend.speak(group, ["Sawubona baba."], [], "job")
+    assert set(client.speeds) == {1.0}                                                                   # the reference clip sets the pace; nothing is pinned
 
 
 def test_the_client_asks_the_service_for_a_clips_pace_once(monkeypatch):
@@ -1908,3 +1896,16 @@ def test_a_name_with_a_spelled_acronym_in_it_is_never_rejected_for_the_aligners_
         assert bank.source_clarity(1, 1, name) is None                                                                                      # a spelled acronym: it cannot tell, so the saying is kept
     match = {"first": 1, "last": 1, "tokens": ["ActionSA"], "text": "ActionSA"}
     assert bank._audible(match) is True
+
+
+def test_an_acronym_on_its_own_is_never_taken_from_the_speaker_but_a_name_with_one_in_it_still_is(tmp_path):
+    """The speaker says "MMCs" (the English plural); the dub writes "sinama-MMC".  Mixing his saying in was heard broken, the acronym read as written was heard good (2026-11-30)."""
+    bank = _bank(tmp_path)
+    for w in bank.words:
+        if 10.0 <= float(w["start"]) < 20.0 and w["text"] in ("w5", "w6", "w7"):
+            w["text"] = {"w5": "Phineas", "w6": "Manyama,", "w7": "MMCs"}[w["text"]]
+    bank._candidates = bank._build(bank.words, {"AZURE_1": "SPEAKER_00"})
+    assert ot.is_acronym("MMC") and ot.is_acronym("EFF") and ot.is_acronym("SABC") and not ot.is_acronym("ActionSA") and not ot.is_acronym("Canny") and not ot.is_acronym("A")
+    assert bank.name_matches("SPEAKER_00", 0.0, 40.0, "Sibonile sinama-MMC angu-ten") == []                    # the acronym alone: read as written
+    found = bank.name_matches("SPEAKER_00", 0.0, 40.0, "Sibonile u-Phineas Manyama kanye nama-MMC")
+    assert [m["text"] for m in found] == ["Phineas Manyama"]                                                 # a name beside it is still the speaker's saying

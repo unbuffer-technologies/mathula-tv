@@ -309,11 +309,57 @@ def _repair_broadcast_handoff_turns(words: list[dict]) -> list[dict[str, Any]]:
     return repairs
 
 
+# Nobody changes speaker in the middle of a sentence without a pause.  When the diarizer gives one short phrase to the other speaker while the same speaker says
+# the words on both sides of it, with no gap and the sentence still open (job dbb3fe16: "good evening, and let me also greet | your viewers | at home." with
+# "your viewers" labelled as the host), the phrase goes back to the speaker around it.  The test is the shape of the transcript alone: the speaker on both sides,
+# the gaps, and no sentence end before the phrase or at its end.
+_FLICKER_MAX_GAP_SECONDS = 0.35
+_FLICKER_MAX_SECONDS = 4.0
+_FLICKER_MAX_WORDS = 12
+_SENTENCE_END = re.compile(r"[.!?…][\"')\]]*\s*$")
+
+
+def _repair_mid_sentence_speaker_flicker(words: list[dict]) -> list[dict[str, Any]]:
+    runs = _phrase_runs(words)
+    if len(runs) < 3:
+        return []
+    speakers = [_run_speaker(run) for run in runs]
+    repairs: list[dict[str, Any]] = []
+    for index in range(1, len(runs) - 1):
+        before, run, after = runs[index - 1], runs[index], runs[index + 1]
+        around = speakers[index - 1]
+        if around == "UNKNOWN" or speakers[index + 1] != around or speakers[index] == around:
+            continue
+        if len(run) > _FLICKER_MAX_WORDS or _run_end(run) - _run_start(run) > _FLICKER_MAX_SECONDS:
+            continue
+        if _run_start(run) - _run_end(before) > _FLICKER_MAX_GAP_SECONDS or _run_start(after) - _run_end(run) > _FLICKER_MAX_GAP_SECONDS:
+            continue
+        if _SENTENCE_END.search(_run_text(before)) or _SENTENCE_END.search(_run_text(run)):
+            continue
+        repair = {
+            "repair_version": CONTEXTUAL_SPEAKER_TURN_REPAIR_VERSION,
+            "source_phrase_id": run[0].get("source_phrase_id"),
+            "text": _run_text(run),
+            "original_speaker": speakers[index],
+            "repaired_speaker": around,
+            "reason": "no_speaker_change_inside_one_sentence",
+            "sentence_around": f"{_run_text(before)} | {_run_text(run)} | {_run_text(after)}"[:300],
+        }
+        for word in run:
+            word["speaker"] = around
+            word["speaker_assignment_method"] = "mid_sentence_speaker_flicker_repair"
+            word["speaker_repair"] = repair
+        speakers[index] = around
+        repairs.append(repair)
+    return repairs
+
+
 def repair_contextual_speaker_turns(words: list[dict]) -> list[dict[str, Any]]:
     """Apply conservative transcript-authoritative speaker-turn repairs."""
 
     repairs = _repair_chair_vocative_turns(words)
     repairs.extend(_repair_broadcast_handoff_turns(words))
+    repairs.extend(_repair_mid_sentence_speaker_flicker(words))
     return repairs
 
 

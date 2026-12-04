@@ -96,14 +96,13 @@ def test_a_pause_shorter_than_eight_tenths_of_a_second_is_not_held_against_the_z
     assert _held(ZULU_NO_PAUSE, ENGLISH_BEFORE, 0.6) is None
 
 
-def test_a_pause_at_a_sentence_end_is_covered_by_the_full_stop_up_to_about_a_second_and_needs_a_marker_beyond():
-    spec = [("It", 0.0, 0.3), ("ended.", 0.3, 0.8), ("Then", 2.1, 2.4), ("more", 2.4, 2.8)]              # a 1.3 s pause after the full stop
-    words = _words(*spec)
-    assert cc.comma_check("Kwaphela. Bese kuqhubeka", words, 0, 2850) is None                          # the stop's 0.92 s and the renderer's move of up to 0.9 s cover 1.3 s
-    longer = _words(("It", 0.0, 0.3), ("ended.", 0.3, 0.8), ("Then", 3.0, 3.3), ("more", 3.3, 3.7))    # 2.2 s
-    found = cc.comma_check("Kwaphela. Bese kuqhubeka", longer, 0, 3750)
-    assert found and "~pause2200" in " ".join(found["pauses_the_speaker_held_that_the_dub_does_not"])
-    assert cc.comma_check("Kwaphela. ~pause2200 Bese kuqhubeka", longer, 0, 3750) is None
+def test_a_pause_at_a_sentence_end_needs_a_marker_because_omnivoice_leaves_only_0_44_s_after_a_full_stop():
+    words = _words(("It", 0.0, 0.3), ("ended.", 0.3, 0.8), ("Then", 2.1, 2.4), ("more", 2.4, 2.8))     # a 1.3 s pause after the full stop
+    found = cc.comma_check("Kwaphela. Bese kuqhubeka", words, 0, 2850)
+    assert found and "~pause1300" in " ".join(found["pauses_the_speaker_held_that_the_dub_does_not"]) and "0.44 s" in " ".join(found["pauses_the_speaker_held_that_the_dub_does_not"])
+    assert cc.comma_check("Kwaphela. ~pause1300 Bese kuqhubeka", words, 0, 2850) is None
+    short = _words(("It", 0.0, 0.3), ("ended.", 0.3, 0.8), ("Then", 1.3, 1.6), ("more", 1.6, 2.0))     # a 0.5 s pause: below the 0.8 s that counts as held
+    assert cc.comma_check("Kwaphela. Bese kuqhubeka", short, 0, 2050) is None
 
 
 def test_the_full_stop_that_ends_the_sentence_does_not_stand_in_for_a_pause_the_speaker_held_before_its_last_words():
@@ -153,3 +152,48 @@ def test_a_comma_between_a_name_of_address_and_the_next_name_is_never_called_uns
     words = _words(("Kenny,", 3.5, 3.9), ("Vusimuzi", 3.9, 4.6), ("Matlala", 4.6, 5.2), ("testifying", 5.2, 5.9))
     assert cc.comma_check("Kheni, uVusimuzi Matlala ufakaza", words, 3000, 6000) is None
     assert cc.comma_check("Siyabonga Kenny, ufakaza namuhla", words, 3000, 6000)                 # a comma after a name before a plain word is still checked
+
+
+# job 105f8a7b, second speaker: "... and so you know until we can have that conversation": the recogniser times a drawn-out "and" as one 1.4 s word with no silence after it
+STALL = _words(("I", 0.0, 0.2), ("never", 0.2, 0.5), ("did", 0.5, 0.7), ("and", 0.7, 2.1), ("so", 2.1, 2.4), ("you", 2.4, 2.6), ("know", 2.6, 2.9), ("until", 2.9, 3.4), ("we", 3.4, 3.5),
+               ("can", 3.5, 3.6), ("have", 3.6, 3.8), ("that", 3.8, 3.9), ("conversation", 3.9, 4.6))
+ZULU_STALL = "Angikwenzanga kodwa ngakho kuze kube yilapho siba naleyo ngxoxo."
+
+
+def test_a_word_the_speaker_dragged_out_is_a_hold_even_though_no_silence_follows_it():
+    assert cc.stretch_hold(STALL[3]) > 0.9                                     # "and" said in 1.4 s: about a second beyond the 0.45 s a syllable needs
+    assert cc.hold_after(STALL, 3) == cc.stretch_hold(STALL[3])               # no gap after it, the hold is the whole pause
+    assert cc.stretch_hold(STALL[4]) == 0.0 and cc.stretch_hold(STALL[12]) == 0.0      # ordinary words, and a slow long one ("conversation", 0.7 s for 4 syllables)
+    assert cc.hold_after(STALL, len(STALL) - 1) is None
+
+
+def test_the_held_pause_check_reports_a_stall_inside_a_word_and_a_pause_marker_answers_it():
+    found = cc.comma_check(ZULU_STALL, STALL, 0, 4700)
+    said = " ".join((found or {}).get("pauses_the_speaker_held_that_the_dub_does_not", []))
+    assert "never did and" in said and "~pause" in said
+    assert cc.comma_check("Angikwenzanga kodwa ~pause1000 ngakho kuze kube yilapho siba naleyo ngxoxo.", STALL, 0, 4700) is None
+
+
+def test_the_english_is_shown_with_the_stall_marked_after_the_word_it_was_on():
+    shown = cc.phrased("I never did and so you know until we can have that conversation", STALL, 0, 4700)
+    assert "and |" in shown and "so you know" in shown
+
+
+def test_a_fast_run_of_words_has_no_hold():
+    quick = _words(*[(w, i * 0.25, i * 0.25 + 0.25) for i, w in enumerate("we can have that conversation now and we will".split())])
+    assert all(cc.stretch_hold(w) == 0.0 for w in quick)
+
+
+def test_a_hold_at_a_sentence_boundary_is_covered_by_the_join_the_render_makes_there_but_not_inside_a_sentence_or_beyond_its_cap():
+    two_sentences = "Angikwenzanga lutho nakancane kodwa. Ngakho kuze kube yilapho siba naleyo ngxoxo."
+    last = len(two_sentences.split()) - 1
+    aligner = lambda english, zulu: [(1, 0), (12, last)]                                  # "never" is Angikwenzanga, "conversation" is ngxoxo: what word_alignment finds from the corpus
+    assert cc.comma_check(two_sentences, STALL, 0, 4700, aligner) is None                       # the stall (0.95 s) sits at the full stop: the join puts the speaker's hold between the two sentences
+    inside = cc.comma_check(ZULU_STALL, STALL, 0, 4700, lambda e, z: [(1, 0), (12, len(z) - 1)])                # one sentence: no join there, only a ~pause marker can hold it
+    assert inside and "never did and" in " ".join(inside["pauses_the_speaker_held_that_the_dub_does_not"])
+    long_stall = [dict(w) for w in STALL]
+    long_stall[3] = {**long_stall[3], "end": 3.6}
+    for i in range(4, len(long_stall)):
+        long_stall[i] = {**long_stall[i], "start": long_stall[i]["start"] + 1.5, "end": long_stall[i]["end"] + 1.5}
+    far = cc.comma_check(two_sentences, long_stall, 0, 6200, aligner)                           # a 2.5 s hold: the join gives at most 0.9 s, so the rest needs a marker
+    assert far and "~pause" in " ".join(far["pauses_the_speaker_held_that_the_dub_does_not"])
