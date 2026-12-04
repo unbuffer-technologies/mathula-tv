@@ -23,12 +23,16 @@ EDGE_S = 0.05                # the quiet within this much of a word's edges belo
 
 def zulu_syllables(word: str) -> int:
     """Zulu syllables are open, one vowel each: the vowels of the word (an all-capital acronym is spelled out, one syllable a letter, 'W' three)."""
-    letters = re.sub(r"[^A-Za-z]", "", word)
-    if not letters:
-        return 0
-    if letters.isupper() and len(letters) <= 5:
-        return len(letters) + letters.count("W") * 2
-    return len(re.findall(r"[aeiouAEIOU]", letters))
+    total = 0
+    for part in re.split(r"-", str(word)):                    # a prefix and an acronym ("njenge-ANC": nje-nge and three letter names, not three syllables)
+        letters = re.sub(r"[^A-Za-z]", "", part)
+        if not letters:
+            continue
+        if letters.isupper() and 2 <= len(letters) <= 5 or letters == "W":
+            total += len(letters) + letters.count("W") * 2
+        else:
+            total += len(re.findall(r"[aeiouAEIOU]", letters))
+    return total
 
 
 def check_words(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]], *, offset_s: float = 0.0) -> list[dict[str, Any]]:

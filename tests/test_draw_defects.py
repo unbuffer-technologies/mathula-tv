@@ -54,6 +54,7 @@ def test_syllables_are_zulu_vowels_and_acronyms_are_spelled():
     assert dd.zulu_syllables("ocabangelwayo,") == 6
     assert dd.zulu_syllables("EFF") == 3 and dd.zulu_syllables("W") == 3
     assert dd.zulu_syllables("...") == 0
+    assert dd.zulu_syllables("njenge-ANC") == 5 and dd.zulu_syllables("we-EFF,") == 4 and dd.zulu_syllables("ne-ActionSA.") == 5       # a prefix and the letter names of an acronym; ActionSA is a word and a pair of letters
 
 
 def test_two_words_joined_by_a_dash_are_not_one_stretched_word_with_a_hole():
