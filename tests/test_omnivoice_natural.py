@@ -1909,3 +1909,20 @@ def test_an_acronym_on_its_own_is_never_taken_from_the_speaker_but_a_name_with_o
     assert bank.name_matches("SPEAKER_00", 0.0, 40.0, "Sibonile sinama-MMC angu-ten") == []                    # the acronym alone: read as written
     found = bank.name_matches("SPEAKER_00", 0.0, 40.0, "Sibonile u-Phineas Manyama kanye nama-MMC")
     assert [m["text"] for m in found] == ["Phineas Manyama"]                                                 # a name beside it is still the speaker's saying
+
+
+def test_a_hole_inside_a_word_in_the_first_take_makes_one_more_take_that_is_kept_only_where_it_is_better(tmp_path, monkeypatch):
+    client = ScriptedClient(lambda call, ref: [_span_audio(), _span_audio()])
+    backend = _backend(tmp_path, client)
+    calls = {"n": 0}
+    from mathula_tv import voice_takes as voice_takes_module
+
+    def fake(core, rate, words, span=0):
+        calls["n"] += 1
+        return [{"kind": "hole_in_word", "word": "x", "span": span}] if calls["n"] <= 1 or calls["n"] == 3 else []          # span 0 has a hole in the first take and in the second, not in the third
+    monkeypatch.setattr(voice_takes_module, "word_defects", fake)
+    audio, rate, answer, report, reference = backend.speak(GROUP, ["Okokuqala kuhle. Siyabonga baba.", "Kunjalo nje."], [150], "job")
+    assert report["takes"] == 3 and report["picked"][0] == 2 and report["picked"][1] == 0               # the span with the hole is taken from the third take (the second had one too), the other stays as it was; no more takes than MAX_TAKES
+    backend.repair_defects = False
+    calls["n"] = 0
+    assert backend.speak(GROUP, ["Okokuqala kuhle. Siyabonga baba.", "Kunjalo nje."], [150], "job")[3]["takes"] == 1

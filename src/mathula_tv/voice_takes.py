@@ -246,6 +246,18 @@ def score_span(core: np.ndarray, rate: int, pause_ok_s: float | None = None) -> 
             "dropouts": holes}
 
 
+DEFECT_COST = 5.0             # what a hole of silence inside a word, or a word dragged out far past the span's own pace, costs a take: more than any other mark against a take (quiet stretches 0-2 s, a dropout 2), so a take without one wins
+
+
+def word_defects(core: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]], span: int = 0) -> list[dict[str, Any]]:
+    """The defects of one take of a span that the ear catches as a hitch (draw_defects.check_words): a quiet stretch of 0.15 s or more strictly inside a word, a word dragged out to 1.6 times the span's own
+    seconds a syllable.  ``words``: [{"text", "start", "end"}] in seconds from the start of ``core``.  Empty when the words are not known (a take is then judged as before)."""
+    from . import draw_defects
+
+    rows = [{"text": w["text"], "start_s": w["start"], "end_s": w["end"], "span": span} for w in words or []]
+    return draw_defects.check_words(core, rate, rows) if len(rows) >= 3 else []
+
+
 LEAD_MAX_CHARS = 220          # the sentence that leads a following span: a longer one is not repeated
 CUT_WINDOW_BEFORE_S = 0.6
 CUT_WINDOW_AFTER_S = 0.7

@@ -2260,6 +2260,7 @@ class OmniVoiceTTSBackend:
         self.pin_to_reference = False          # a primed sentence is spoken for the length the plain reference clip gives it (its pace), not the length its primed reference gives it
         self.match_primer_syllables = 0.0          # 0: the names are put in front of the reference as the speaker said them; 1.5 (say): a name said faster than the reference clip is slowed toward its syllable speed, at most this many times longer
         self.splice_names = True         # a cluster's names are cut from their primed sentences and put in; False: the whole span is spoken primed (every name of the span in front of the reference) and used as it is, with no splice
+        self.repair_defects = True       # a take with a hole inside a word or a dragged-out word is spoken once more and the span of the better take is kept (one repair, voice_takes.word_defects)
         self.nameless_draws = 1          # how many draws the Studio makes of a unit that carries no names (the draws of a name are the ones listened to; a draw of the speech around it is a call for nothing)
         self.span_sentences = 1          # how many sentences one generation speaks (1 = each its own; an experiment can ask for 2 or 3, see merge_spans)
         self.generation: dict[str, float] | None = None          # the model's decoding settings (position_temperature, guidance_scale, num_step ...); None = the model's own defaults
@@ -2496,6 +2497,7 @@ class OmniVoiceTTSBackend:
         leads = [None] + [vt.lead_sentence(spans[i - 1]) for i in range(1, len(spans))]
         follows = [(_follow_word(spans[i + 1]) if i + 1 < len(spans) else TRAILING_FOLLOW) if self.follow_word else None for i in range(len(spans))]          # the first word of the span after: spoken after this one so its last word is not the last thing the model makes (the last span of a unit has none: a plain word, cut away like the others)
         notes: list[list[dict[str, Any]]] = []
+        host_fresh: set[int] = set()                                     # the takes that speak the whole unit again (a repair: voice_takes.word_defects), not only the spans that carry names
         take_count = [0]                                                 # which take this is: every take is a draw of its own, and the same one every time
         join_notes: list[dict[str, Any]] = []
         pin_notes: list[dict[str, Any]] = []
@@ -2543,7 +2545,7 @@ class OmniVoiceTTSBackend:
                 slower one wins.  A primed span that comes out SHORTER (the names, said fast, made the voice read the reference as a faster speaker: 7.0 s against 8.6 s, "ngemisebenzi" -> "nomsebenzi") is spoken
                 once more pinned to the fluent length, which only stretches it.  One that comes out LONGER is left as it is: pinning it down squeezed the short syllable in front of a name ("ngu-Eric" heard as
                 "Eric": 0 of 5 clean pinned, 5 of 5 clean unpinned, prod-125 1:01)."""
-                host_key = (salt, tuple(sent), take_no if self.host_per_draw else None)          # the cluster is spoken once and its draws differ in how the names are primed - or, with host_per_draw, each draw has a first pass of its own
+                host_key = (salt, tuple(sent), take_no if (self.host_per_draw or take_no in host_fresh) else None)          # the cluster is spoken once and its draws differ in how the names are primed - or, with host_per_draw, each draw has a first pass of its own
                 reused = host_key in first_pass
                 first_future = None if reused else pool.submit(synth, spans=sent, gaps_ms=[0] * (len(sent) - 1), reference=reference, speed=unit_speed, lora=self.lora, generation=self.generation, align=True,
                                                                seeds=[seed_for(i, text, "first", salt) for i, text in enumerate(sent)], keep=None if (self.host_spaced or (self.splice_mix and self.splice_names)) else [p["names"] if p else () for p in primers])
@@ -2820,10 +2822,11 @@ class OmniVoiceTTSBackend:
                 marks = sentence_marks(spans[index], answer["words"][index] if use_words else None, len(leads[index].split()) if leads[index] else 0, model_pad_s + head_cut_s + head_cut / rate)
                 word_list = word_marks(spans[index], answer["words"][index] if use_words else None, len(leads[index].split()) if leads[index] else 0, model_pad_s + head_cut_s + head_cut / rate)
                 cores.append((core, lead_pad, tail_pad))
-                scores.append({**vt.score_span(core, rate, pause_ok), "uncertain_cut": bool(extra), "stray_removed_s": round((head_cut + tail_cut) / rate, 3), "sentence_marks": marks, "word_marks": word_list,
+                defects = vt.word_defects(core, rate, word_list, index)           # a hole inside a word, a word dragged out: the ear hears a hitch, and another take of this span is likely to have none
+                scores.append({**vt.score_span(core, rate, pause_ok), "uncertain_cut": bool(extra), "defects": [(d["kind"], d["word"]) for d in defects], "stray_removed_s": round((head_cut + tail_cut) / rate, 3), "sentence_marks": marks, "word_marks": word_list,
                                "kept_head_s": entry.get("kept_head_s") if not head_cut else None, "kept_tail_s": entry.get("kept_tail_s") if not tail_cut else None,
                                "natural_gap_s": None if natural[index] is None else round(natural[index], 3), "target_after_s": round(target[index], 3) if index < len(target) else None})
-                scores[-1]["score"] = round(scores[-1]["score"] + extra, 3)
+                scores[-1]["score"] = round(scores[-1]["score"] + extra + vt.DEFECT_COST * len(defects), 3)
             for index, scored in enumerate(scores):                          # how long the voice said the names of each span in this take (the primed sentences the names come from)
                 scored["names"] = [n for note in raw_notes if note["span"] == index and note["take"] == take_no for n in note.get("names") or []]
                 scored["name_s"] = round(sum(float(n["s"]) for n in scored["names"]), 3)
@@ -2862,6 +2865,19 @@ class OmniVoiceTTSBackend:
             wanted_takes = max(wanted_takes, vt.MAX_TAKES)          # draws are made by hand: the Studio asks for all of them, a run makes one (and the later take the listener committed, if any)
         for _ in range(wanted_takes):
             takes.append(take(reference))
+        if self.repair_defects and len(takes) == 1:
+            mine_to_repair = [i for i in range(len(spans)) if pinned[i] is None and primers[i] is None and not (retakes is not None and i in retakes) and not dr.retake_for(marked, spans[i], *clip_edges)]          # spans the listener has not chosen a draw for, with no name in them
+            fewest = {i: len(takes[0][1][i].get("defects") or []) for i in mine_to_repair}
+            while len(takes) < vt.MAX_TAKES and any(fewest[i] > 0 for i in mine_to_repair):          # a hole inside a word, a dragged-out word: another take of the unit, at most MAX_TAKES in all, never a loop
+                host_fresh.add(take_count[0])
+                takes.append(take(reference))
+                for i in range(len(spans)):
+                    mine = takes[-1][1][i]
+                    count = len(mine.get("defects") or [])
+                    if i in fewest and fewest[i] > 0 and count < fewest[i]:
+                        fewest[i] = count                                                       # this take is better for this span: it can be picked
+                    else:
+                        mine["score"] = round(float(mine["score"]) + 1000.0, 3)                 # the span stays as it was: it had no defect, or this take is no better
         audio, rate, starts, picks, kept, cores = build(takes)
         if raw_out is not None:
             for i in range(len(spans)):
