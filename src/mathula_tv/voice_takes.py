@@ -386,6 +386,44 @@ def stray_after(core: np.ndarray, rate: int, last_word_end_s: float) -> float | 
     return round(last_word_end_s + TAIL_KEEP_S, 3)
 
 
+BREATH_FRAME_S = 0.02
+BREATH_VOICED = 0.35          # a frame whose pitch correlation is above this is the voice (the word's own decay is voiced: 0.5-0.7 in the last syllable, 0.15-0.3 in a breath)
+BREATH_FLAT = 0.35            # spectral flatness above this is noise (a voiced frame is 0.04-0.15, a breath 0.45-0.55)
+BREATH_MIN_S = 0.06           # a breath shorter than this is part of the word's release and is left
+BREATH_KEEP_S = 0.03          # the cut keeps this much after the last voiced frame, then fades
+
+
+def breath_after(core: np.ndarray, rate: int, word_end_s: float) -> float | None:
+    """Where to cut a span's end to take off a breath: noise (no pitch, a flat spectrum) that the voice makes after the last word and before the sound that follows it, which the cut would otherwise keep
+    as the word's decay and the ear hears as a 'huh' (job 0352ced5, the end of unit 0: 0.18 s of it, 13-25 dB under the speech, 0.04 s after the last voiced frame).  The seconds to cut at, or None when
+    the end has no such tail: the last frames are voiced or too short a stretch of noise follows the voice.  The sound before the aligner's word end (minus a little: its edge can sit inside the word) is never touched."""
+    frame = int(BREATH_FRAME_S * rate)
+    count = len(core) // frame
+    start = max(0, int((word_end_s - 0.08) / BREATH_FRAME_S))
+    if count - start < 4:
+        return None
+    lo, hi = int(rate / 400), int(rate / 70)
+    voiced_frames = []
+    for i in range(start, count):
+        x = core[i * frame:(i + 1) * frame].astype(np.float64)
+        x = x - x.mean()
+        energy = float(x @ x)
+        if energy < 1e-9 or frame <= hi:
+            voiced_frames.append(False)
+            continue
+        ac = np.correlate(x, x, "full")[len(x) - 1:]
+        spectrum = np.abs(np.fft.rfft(x * np.hanning(len(x)))) + 1e-9
+        flatness = float(np.exp(np.log(spectrum).mean()) / spectrum.mean())
+        voiced_frames.append(float(ac[lo:hi].max() / (ac[0] + 1e-9)) >= BREATH_VOICED or flatness < BREATH_FLAT)
+    if voiced_frames and voiced_frames[-1]:
+        return None
+    last = max((k for k, v in enumerate(voiced_frames) if v), default=-1)
+    after = len(voiced_frames) - 1 - last
+    if last < 0 or after * BREATH_FRAME_S < BREATH_MIN_S:
+        return None
+    return round((start + last + 1) * BREATH_FRAME_S + BREATH_KEEP_S, 3)
+
+
 def fade_out(core: np.ndarray, rate: int, seconds: float = 0.012) -> np.ndarray:
     """The audio with its last few milliseconds faded out, so a cut made while a word is still dying away does not click."""
     n = min(len(core), int(seconds * rate))

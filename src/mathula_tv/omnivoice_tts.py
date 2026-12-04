@@ -2761,6 +2761,10 @@ class OmniVoiceTTSBackend:
                         if leaked:
                             core, tail_s = vt.fade_out(trimmed, rate, 0.012), len(trimmed) / rate
                             entry.update(leaked_onset_s=round(leaked / rate, 3))
+                        noise_cut = vt.breath_after(core, rate, end_word)             # the voice breathes out after the last word: kept as the word's decay it is heard as a 'huh'
+                        if noise_cut is not None and noise_cut < len(core) / rate - 0.02:
+                            core, tail_s = vt.fade_out(core[:int(noise_cut * rate)], rate, 0.03), noise_cut
+                            entry.update(breath_cut_s=round(noise_cut, 3))
                         problem = vt.verify_cut_end(core, rate)                       # the cut looks at what it left: a sound still going at its end, or a sliver of the next word
                         if problem:
                             extra += 1.0                                               # a draw whose cut is not clean is worth less than one whose is (the others share this cut, but a re-cut with a longer window is one more try)
