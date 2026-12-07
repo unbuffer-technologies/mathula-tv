@@ -78,3 +78,56 @@ def test_a_stretch_far_faster_than_the_speakers_english_is_rushed_and_one_at_the
     found = dd.rushed_stretches(quick, english, 5.0, offset_s=100.0)
     assert [d["kind"] for d in found] == ["rushed_stretch"] and found[0]["at_s"] == 100.0 and found[0]["times_english"] == 3.0
     assert "rushed" in dd.lines(found)[0]
+
+
+def test_a_spelled_acronym_run_together_is_flagged_but_one_said_letter_by_letter_is_not():
+    audio, words = _unit(False, False)
+    rushed = [dict(w) for w in words]
+    rushed[3] = {**rushed[3], "text": "u-MEC", "end_s": rushed[3]["start_s"] + 0.2}              # four syllables (u and three letters) in 0.2 s: 0.05 s each against the unit's 0.12
+    found = dd.check_words(audio, RATE, rushed)
+    assert [d["kind"] for d in found] == ["rushed_acronym"] and found[0]["word"] == "u-MEC"
+    said = [dict(w) for w in words]
+    said[3] = {**said[3], "text": "u-MEC", "end_s": said[3]["start_s"] + 0.5}                      # 0.125 s a letter: said as letters
+    assert dd.check_words(audio, RATE, said) == []
+    assert "run together" in dd.lines(found)[0]
+
+
+def test_a_run_of_exact_zeros_inside_speech_is_a_splice_gap_but_padding_and_noise_floor_are_not():
+    # job 498abe36 0:47: a name mixed in where the voice has no pause cut "esihlanganisa" mid-vowel and left 7 ms of exact zeros before "i-ActionSA"
+    rate = 24000
+    rng = np.random.default_rng(0)
+    audio = (rng.standard_normal(rate * 3) * 0.02).astype(np.float32)               # speech-like noise with a floor: never exactly zero
+    words = [{"text": "esihlanganisa", "start_s": 0.4, "end_s": 1.4, "span": 3}, {"text": "i-ActionSA", "start_s": 1.45, "end_s": 2.4, "span": 3}, {"text": "kanye", "start_s": 2.45, "end_s": 2.8, "span": 3}]
+    assert [d for d in dd.check_words(audio, rate, words) if d["kind"] == "splice_gap"] == []
+    spliced = audio.copy()
+    spliced[int(1.40 * rate): int(1.407 * rate)] = 0.0
+    found = [d for d in dd.check_words(spliced, rate, words) if d["kind"] == "splice_gap"]
+    assert len(found) == 1 and found[0]["word"] == "esihlanganisa" and abs(found[0]["at_s"] - 1.40) < 0.01 and found[0]["span"] == 3
+    padded = audio.copy()
+    padded[: int(0.1 * rate)] = 0.0                                                   # the padding of a unit or a take, at its edge
+    padded[-int(0.1 * rate):] = 0.0
+    assert [d for d in dd.check_words(padded, rate, words) if d["kind"] == "splice_gap"] == []
+    short = audio.copy()
+    short[int(1.40 * rate): int(1.4005 * rate)] = 0.0                                 # 0.5 ms: a zero crossing region, not a join
+    assert [d for d in dd.check_words(short, rate, words) if d["kind"] == "splice_gap"] == []
+
+
+def test_a_long_silence_between_two_words_of_one_sentence_is_the_speech_breaking():
+    import numpy as np
+
+    from mathula_tv import draw_defects as dd
+
+    audio = np.zeros(16000 * 8, dtype="float32") + 0.01
+    words = [{"text": "ngesonto", "start_s": 0.0, "end_s": 0.5, "span": 4}, {"text": "eledlule,", "start_s": 0.55, "end_s": 1.1, "span": 4},
+             {"text": "aphothula", "start_s": 2.8, "end_s": 3.3, "span": 4}, {"text": "isivumelwano.", "start_s": 3.35, "end_s": 4.0, "span": 4},
+             {"text": "Futhi", "start_s": 5.5, "end_s": 5.8, "span": 4}]       # the gap after the full stop is a pause between sentences, not a break
+    found = [d for d in dd.check_words(audio, 16000, words) if d["kind"] == "long_gap_in_sentence"]
+    assert [(d["word"], d["seconds"]) for d in found] == [("eledlule,", 1.7)]
+    assert "speech breaks" in dd.lines(found)[0]
+
+
+def test_a_figure_said_in_english_words_is_not_stretched_and_has_no_hole():
+    audio, words = _unit(True, True)
+    words[3]["text"] = "ka-twenty-twenty-nine,"
+    assert dd.is_figure_word("no-twenty-thirty-one.") and not dd.is_figure_word("cabanga")
+    assert dd.check_words(audio, RATE, words) == []

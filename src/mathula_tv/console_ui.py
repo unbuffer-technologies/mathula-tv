@@ -293,11 +293,11 @@ function login() {
 function header() {
   const tab = (id, label) => h("button", { "aria-current": state.tab === id ? "page" : null, onclick: () => { state.tab = id; state.message = null; loadTab(); } }, label);
   const open = state.questions ? state.questions.open : 0;
-  return h("header", {}, h("h1", {}, "Pronunciation Console"), h("nav", {}, tab("review", "Review"), tab("questions", h("span", {}, "Questions", open ? h("span", { class: "count" }, open) : null)), tab("studio", "Studio"), tab("draws", "Draws"), tab("smith", "Wordsmith"), tab("book", "Book"), tab("rules", "Rules")), h("div", { class: "spacer" }),
+  return h("header", {}, h("h1", {}, "Pronunciation Console"), h("nav", {}, tab("review", "Review"), tab("questions", h("span", {}, "Questions", open ? h("span", { class: "count" }, open) : null)), tab("studio", "Studio"), tab("draws", "Draws"), tab("voices", "Voices"), tab("smith", "Wordsmith"), tab("book", "Book"), tab("rules", "Rules")), h("div", { class: "spacer" }),
     h("button", { class: "btn", onclick: async () => { await api("/api/logout", "POST"); state.signedIn = false; render(); } }, "Sign out"));
 }
 async function loadTab() {
-  try { if (state.tab === "book") state.book = await api("/api/book"); if (state.tab === "rules") state.rules = await api("/api/rules"); if (state.tab === "questions") await loadQuestions(); if (state.tab === "draws") await loadDraws(); if (state.tab === "studio" && !studio.data && !studio.loading) loadStudio(); } catch (e) { say(e.message); }
+  try { if (state.tab === "book") state.book = await api("/api/book"); if (state.tab === "rules") state.rules = await api("/api/rules"); if (state.tab === "questions") await loadQuestions(); if (state.tab === "draws") await loadDraws(); if (state.tab === "voices") await loadVoices(); if (state.tab === "studio" && !studio.data && !studio.loading) loadStudio(); } catch (e) { say(e.message); }
   render();
 }
 
@@ -655,6 +655,85 @@ function drawsTab() {
 }
 
 
+async function loadVoices() {
+  state.voices = null;
+  if (!state.job) return;
+  try { state.voices = await api(`/api/references?job=${state.job}&run=${encodeURIComponent(state.run)}`); } catch (e) { say(e.message); }
+  if (state.voices && state.voices.finding && state.voices.finding.state === "running") voicePoll();          // a search started earlier is still going: follow it
+}
+async function voiceHear(c, btn) {
+  const label = btn.textContent; btn.disabled = true; btn.textContent = "Loading…";
+  try { const r = await api("/api/reference-hear", "POST", { job: state.job, start: c.start, end: c.end }); await playUrl(r.url); } catch (e) { say(e.message); }
+  btn.textContent = label; btn.disabled = false;
+}
+async function voiceAct(path, body, text) {
+  try { state.voices = await api(path, "POST", { job: state.job, run: state.run, ...body }); say(text, true); } catch (e) { say(e.message); }
+  render();
+}
+const voiceLinks = {};
+async function voiceFind(sp) {
+  const url = (voiceLinks[sp.speaker] || "").trim();
+  if (!url) { say("Paste the link of a YouTube video or an X post first."); return; }
+  try { const r = await api("/api/reference-find", "POST", { job: state.job, run: state.run, speaker: sp.speaker, url }); state.voices = { ...state.voices, finding: r.finding }; say("Searching: the audio is downloaded and listened to. It takes a few minutes.", true); render(); } catch (e) { say(e.message); return; }
+  await voicePoll();
+}
+let voicePolling = false;
+async function voicePoll() {
+  if (voicePolling) return;
+  voicePolling = true;
+  try {
+    for (let i = 0; i < 900 && state.tab === "voices"; i++) {
+      await new Promise((r) => setTimeout(r, 4000));
+      try { state.voices = await api(`/api/references?job=${state.job}&run=${encodeURIComponent(state.run)}`); } catch (e) { continue; }
+      render();
+      if (!state.voices.finding || state.voices.finding.state !== "running") break;
+    }
+  } finally { voicePolling = false; }
+  const f = state.voices && state.voices.finding;
+  if (f && f.state !== "running") say(f.stage, f.state === "done");
+  render();
+}
+function voiceFinder(sp, v) {
+  const f = v.finding && v.finding.speaker === sp.speaker ? v.finding : null;
+  const running = v.finding && v.finding.state === "running";
+  return h("div", { class: "alt" }, h("div", {},
+      h("div", { class: "sp" }, "Find this voice in a YouTube video or an X post"),
+      h("div", { class: "muted small" }, "The audio of the video is downloaded and listened to; the sentences that are this speaker's voice are compared with how the render would choose, and the best three are bookmarked here. Nothing is pinned until you pin it."),
+      h("input", { type: "url", placeholder: "https://www.youtube.com/watch?v=… or https://x.com/…/status/…", value: voiceLinks[sp.speaker] || "", disabled: running, style: "width:100%;margin-top:6px", oninput: (e) => { voiceLinks[sp.speaker] = e.target.value; } }),
+      f ? h("div", { class: "muted small" }, (f.state === "running" ? `Working (${Math.max(1, Math.round((Date.now() / 1000 - f.started) / 60))} min): ` : f.state === "error" ? "Could not: " : "") + f.stage) : null),
+    h("div", { class: "plays" },
+      running ? h("button", { class: "btn", onclick: () => voiceAct("/api/reference-find-stop", {}, "Search stopped.") }, "Stop searching") : null,
+      h("button", { class: "btn primary", disabled: running, onclick: () => voiceFind(sp) }, running ? "Searching…" : "Find 3 references")));
+}
+function voiceRow(sp, c) {
+  const zulu = c.zulu_syllables_a_second != null ? `; gives the Zulu ${c.zulu_syllables_a_second} syllables/s` : '';
+  const pace = (c.speech_letters_a_second != null ? `${c.letters_a_second} letters/s over the clip, ${c.speech_letters_a_second} in its speech (${Math.round((c.quiet_share || 0) * 100)}% quiet)` : `${c.letters_a_second} letters/s`) + zulu;
+  return h("div", { class: "alt" }, h("div", {},
+      h("div", { class: "sp" }, c.text),
+      h("div", { class: "muted small" }, `${c.external ? `YouTube: ${c.source || c.url}${c.video_start != null ? " at " + stamp(c.video_start) : ""} · voice match ${c.match}` : `${stamp(c.start)}–${stamp(c.end)}`} · ${c.seconds} s · ${pace} · fluency ${c.fluency}${c.rank != null ? " · render's choice no. " + c.rank : ""}${c.pinned ? " · PINNED" : ""}${c.note && !c.external ? " · " + c.note : ""}`),
+      c.voice_peak != null ? h("div", { class: "muted small", style: "" }, `level ${c.rms_db} dB, peak ${c.peak_db} dB · the voice brings it to peak ${c.voice_peak}${c.voice_peak > 1 ? " (over full scale)" : ""}`) : null),
+    h("div", { class: "plays" },
+      h("button", { class: "btn", onclick: (e) => voiceHear(c, e.currentTarget) }, "▶ Hear"),
+      h("button", { class: "btn" + (c.bookmarked ? " primary" : ""), onclick: () => voiceAct("/api/reference-bookmark", { speaker: sp.speaker, start: c.start, on: !c.bookmarked }, c.bookmarked ? "Taken off the shortlist." : "On the shortlist.") }, c.bookmarked ? "★ Bookmarked" : "☆ Bookmark"),
+      c.pinned ? h("button", { class: "btn", onclick: () => voiceAct("/api/reference-unpin", { speaker: sp.speaker }, "Unpinned: the render chooses again.") }, "Unpin")
+        : h("button", { class: "btn primary", onclick: () => voiceAct("/api/reference-pin", { speaker: sp.speaker, start: c.start }, `Pinned. Every sentence of ${sp.speaker} is spoken again from this clip the next time it is made.`) }, "Pin this clip")));
+}
+function voicesTab() {
+  const v = state.voices;
+  if (!v) return h("div", { class: "empty" }, "Loading the speakers…");
+  return h("div", { class: "qs" }, state.message && h("div", { class: "msg" + (state.message.ok ? " ok" : "") }, state.message.text),
+    h("p", { class: "muted" }, "The voice copies the pace and the pauses of the clip it is cloned from. Hear a speaker's clips, bookmark the ones worth comparing, and pin the one to use: a pinned clip is used for this speaker in every run, finish and re-speak of this video until you unpin it. The render's own choice is shown as no. 1."),
+    v.speakers.map((sp) => {
+      const booked = sp.clips.filter((c) => c.bookmarked);
+      return h("div", { class: "card" }, h("h2", {}, `${sp.speaker} · ${sp.units} ${sp.units === 1 ? "sentence group" : "sentence groups"}`),
+        h("div", { class: "muted small" }, sp.pinned != null ? (sp.pinned >= 1000000 ? "Pinned clip: one fetched from YouTube." : `Pinned clip: from ${stamp(sp.pinned)}.`) : `Not pinned: the render uses the clip from ${sp.current_start != null ? stamp(sp.current_start) : "—"}.`),
+        voiceFinder(sp, v),
+        booked.length ? h("div", {}, h("h3", {}, "Bookmarked"), booked.map((c) => voiceRow(sp, c))) : null,
+        h("h3", {}, "Clips, in the render's order"), sp.clips.map((c) => voiceRow(sp, c)));
+    }));
+}
+
+
 const studio = { data: null, loading: false, progress: null, sel: null, follow: true, dirty: false, words: [], last: -1, strip: null, seek: null, time: null, playBtn: null, dragging: false, drawing: null };
 const studioAudio = document.createElement("audio"); studioAudio.preload = "auto";          // the main player has no browser controls: the page has its own, with a big seekbar
 const drawAudio = document.createElement("audio"); drawAudio.preload = "auto";
@@ -858,7 +937,7 @@ function render() {
   buttons = [];
   app.replaceChildren();
   if (!state.signedIn) { app.append(login()); return; }
-  app.append(header(), h("main", {}, state.tab === "review" ? reviewTab() : state.tab === "questions" ? questionsTab() : state.tab === "studio" ? studioTab() : state.tab === "draws" ? drawsTab() : state.tab === "smith" ? smithTab() : state.tab === "book" ? bookTab() : rulesTab()));
+  app.append(header(), h("main", {}, state.tab === "review" ? reviewTab() : state.tab === "questions" ? questionsTab() : state.tab === "studio" ? studioTab() : state.tab === "draws" ? drawsTab() : state.tab === "voices" ? voicesTab() : state.tab === "smith" ? smithTab() : state.tab === "book" ? bookTab() : rulesTab()));
   if (state.tab === "review" && state.detail) watchReady();
 }
 start();

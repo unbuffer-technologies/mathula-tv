@@ -462,8 +462,8 @@ class ProductionDubbingPipeline:
         # rewritten in place by the autocorrection workflow.  Never reuse a
         # cached unit artifact unless its deterministic source identity still
         # matches the current effective transcript.  This prevents corrected
-        # phrases such as "Madlanga ward" from falling back to stale Azure STT
-        # text such as "malanga ward" during translation.
+        # phrases such as "Soweto ward" from falling back to stale Azure STT
+        # text such as "sowetto ward" during translation.
         transcript = read_json(transcript_path)
         candidate = build_dubbing_units(transcript, DubbingUnitConfig())
         candidate["source_transcript_sha256"] = authoritative["sha256"]

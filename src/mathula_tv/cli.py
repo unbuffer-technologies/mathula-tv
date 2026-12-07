@@ -35,7 +35,6 @@ from .youtube_ingestion import (
 )
 from .production_pipeline import ProductionDubbingPipeline
 from .tts_ssml import SSMLBounds
-from .viral_moments_cli import add_viral_moments_command, run_viral_moments_command
 
 
 LIVE_COMPATIBILITY_JOB_ID = "19ba6d69f1b84132ba4f20599101834a"
@@ -1505,7 +1504,6 @@ def parser() -> argparse.ArgumentParser:
     
     publish_worker = commands.add_parser("publish-colab-package")
     publish_worker.add_argument("--live-operation", action="store_true")
-    add_viral_moments_command(commands)
     return root
 
 
@@ -1608,9 +1606,6 @@ def main(argv: list[str] | None = None) -> int:
     # the shell) never took effect.
     settings = load_settings()
     args = parser().parse_args(argv)
-    if args.command == "viral-clips":
-        print(json.dumps(run_viral_moments_command(args, settings), ensure_ascii=False, indent=2))
-        return 0
     if args.command == "experience":
         from . import experience_cli
 

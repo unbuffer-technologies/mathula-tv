@@ -354,12 +354,88 @@ def _repair_mid_sentence_speaker_flicker(words: list[dict]) -> list[dict[str, An
     return repairs
 
 
-def repair_contextual_speaker_turns(words: list[dict]) -> list[dict[str, Any]]:
-    """Apply conservative transcript-authoritative speaker-turn repairs."""
+# YouTube's captions mark a change of speaker with ">>" on the word the new turn begins on.  The diarizer works in phrases of up to fifteen seconds and puts the edge a word or two off
+# (job 0afa30e8: "...aren't there anymore? | it's going to be very difficult" with "it's" given to the anchor who had just finished, and "...scratching the back of the EFF. yes | Samkele, I'll try
+# and stay in my ideal world" with the anchor's "yes" given to the reporter).  The words the mark begins on are matched in the transcript, and when the speaker before that word is also its speaker while
+# the speaker who follows is another within a few words, the words up to that change go to the speaker who follows.  A mark with no speaker change near it is left alone and reported, since the
+# mark says a boundary is there but not who speaks, and the voices decide that.
+_MARK_WINDOW_BEFORE_SECONDS = 3.5          # caption lines run late: the mark can be a second or more after the word it names
+_MARK_WINDOW_AFTER_SECONDS = 1.5
+_MARK_MAX_WORDS_MOVED = 4
+_MARK_MAX_SECONDS_MOVED = 3.0
+_MARK_MIN_TOKENS_MATCHED = 2
+_MARK_LOOKAHEAD_WORDS = 8
+_MARK_TOKEN = re.compile(r"[a-z]+")
 
-    repairs = _repair_chair_vocative_turns(words)
+
+def _mark_tokens(text: Any) -> list[str]:
+    return _MARK_TOKEN.findall(str(text or "").lower())
+
+
+def _repair_turns_marked_by_captions(words: list[dict], marks: list[dict[str, Any]] | None) -> tuple[list[dict[str, Any]], list[str]]:
+    repairs: list[dict[str, Any]] = []
+    notes: list[str] = []
+    for mark in marks or []:
+        wanted = _mark_tokens(mark.get("text"))
+        time = float(mark.get("time") or 0.0)
+        if not wanted:
+            continue
+        start_at = None
+        for index in range(1, len(words)):
+            if not time - _MARK_WINDOW_BEFORE_SECONDS <= float(words[index]["start"]) <= time + _MARK_WINDOW_AFTER_SECONDS:
+                continue
+            ahead: list[str] = []
+            for word in words[index:index + _MARK_LOOKAHEAD_WORDS]:
+                ahead.extend(_mark_tokens(word.get("text")))
+            if not ahead or ahead[0] != wanted[0]:
+                continue
+            position, matched = 0, 0
+            for token in wanted:
+                if token in ahead[position:]:
+                    position = ahead.index(token, position) + 1
+                    matched += 1
+            if matched >= _MARK_MIN_TOKENS_MATCHED:
+                start_at = index
+                break
+        if start_at is None:
+            continue
+        first, before = words[start_at], words[start_at - 1]
+        if first.get("speaker") != before.get("speaker") or before.get("speaker") in (None, "UNKNOWN"):
+            continue          # the diarizer already put a change here
+        change = next((j for j in range(start_at + 1, min(len(words), start_at + 1 + _MARK_MAX_WORDS_MOVED))
+                       if words[j].get("speaker") != first.get("speaker") and words[j].get("speaker") not in (None, "UNKNOWN")), None)
+        if change is None or float(words[change]["start"]) - float(first["start"]) > _MARK_MAX_SECONDS_MOVED:
+            notes.append(f"YouTube marks a change of speaker at {time:.1f} s ('{' '.join(wanted[:4])}') where the diarizer finds none")
+            continue
+        repair = {
+            "repair_version": CONTEXTUAL_SPEAKER_TURN_REPAIR_VERSION,
+            "source_phrase_id": first.get("source_phrase_id"),
+            "text": " ".join(str(w.get("text", "")).strip() for w in words[start_at:change]),
+            "original_speaker": first.get("speaker"),
+            "repaired_speaker": words[change].get("speaker"),
+            "reason": "youtube_caption_marks_the_turn_here",
+            "sentence_around": f"{str(before.get('text') or '').strip()} | " + " ".join(str(w.get("text", "")).strip() for w in words[start_at:change + 3])[:200],
+            "caption_mark_seconds": round(time, 2),
+        }
+        for word in words[start_at:change]:
+            word["speaker"] = words[change].get("speaker")
+            word["overlap"] = words[change].get("overlap", word.get("overlap"))
+            word["speaker_assignment_method"] = "contextual_caption_turn_mark_repair"
+            word["speaker_repair"] = repair
+        repairs.append(repair)
+    return repairs, notes
+
+
+def repair_contextual_speaker_turns(words: list[dict], caption_marks: list[dict[str, Any]] | None = None, notes: list[str] | None = None) -> list[dict[str, Any]]:
+    """Apply conservative transcript-authoritative speaker-turn repairs.  ``notes`` collects what the captions' turn marks found that no repair could settle."""
+
+    caption_repairs, caption_notes = _repair_turns_marked_by_captions(words, caption_marks)
+    if notes is not None:
+        notes.extend(caption_notes)
+    repairs = caption_repairs + _repair_chair_vocative_turns(words)
     repairs.extend(_repair_broadcast_handoff_turns(words))
     repairs.extend(_repair_mid_sentence_speaker_flicker(words))
+    repairs.extend(_repair_sentence_completed_across_a_cut_in(words))
     return repairs
 
 
@@ -475,16 +551,18 @@ def drop_loops_in_job(job_root: Any) -> dict[str, list[dict[str, Any]]]:
     return done
 
 
-def reconcile(words: list[dict], diarization: list[dict], *, source: str = "azure", tolerance: float = 0.35, max_pause: float = 1.2) -> dict[str, Any]:
+def reconcile(words: list[dict], diarization: list[dict], *, source: str = "azure", tolerance: float = 0.35, max_pause: float = 1.2,
+              caption_marks: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     # Canonical IDs are scoped to one transcript.  Retaining the function cache
     # across jobs can otherwise shift SPEAKER_XX IDs after a rebuild.
     if hasattr(_map_to_canonical_speaker_id, "_mapping"):
         del _map_to_canonical_speaker_id._mapping
     words, loops = drop_recogniser_loops(words)
     enriched = assign_words(words, diarization, tolerance)
-    speaker_turn_repairs = repair_contextual_speaker_turns(enriched)
+    mark_notes: list[str] = []
+    speaker_turn_repairs = repair_contextual_speaker_turns(enriched, caption_marks, mark_notes)
     segments: list[dict] = []
-    warnings: list[str] = [loop_warning(loop) for loop in loops]
+    warnings: list[str] = [loop_warning(loop) for loop in loops] + mark_notes
     current: list[dict] = []
     for word in enriched:
         same_source_phrase = bool(
@@ -593,3 +671,65 @@ if __name__ == "__main__":
         for name, loops in drop_loops_in_job(job).items():
             for loop in loops:
                 print(f"{name}: {loop_warning(loop)}")
+
+
+# A speaker who is cut in on leaves a sentence that cannot end where it stops ("...the withdrawal of the EFF in Tswane, that"), and the diarizer gives the words that finish it to the speaker who
+# cut in ("is? Well, the EFF will have to answer that.").  The dub then speaks the end of the question in the guest's voice ("ETshwane?") and leaves the question open.  The test is the shape of
+# the transcript alone: the words before the change are a preposition, article, conjunction or auxiliary (a sentence does not end on them), the change follows at once, and the other speaker's
+# first few words close a sentence ("?", "!", "." or "...").  Those words go back to the speaker whose sentence they finish (job 498abe36: "that | is?", "How does the | party feel about that?",
+# "what I'm saying to | you is...", "remains strong in | Swane?").
+_COMPLETION_MAX_GAP_SECONDS = 0.6
+_COMPLETION_MAX_WORDS = 5
+_COMPLETION_MAX_SECONDS = 2.0
+_SENTENCE_CANNOT_END_ON = frozenset(
+    "a an the of in on at to for with by from into onto over under between about as than that which who whom whose this these those and or but if because while although so "
+    "is are was were be been am will would can could shall should may might must has have had do does did not my your our their his her its".split()
+)
+
+
+def _word_token(word: dict) -> str:
+    return re.sub(r"[^\w']", "", str(word.get("text") or "")).casefold()
+
+
+def _repair_sentence_completed_across_a_cut_in(words: list[dict]) -> list[dict[str, Any]]:
+    repairs: list[dict[str, Any]] = []
+    index = 1
+    while index < len(words):
+        before, first = words[index - 1], words[index]
+        if (
+            first.get("speaker") == before.get("speaker")
+            or before.get("speaker") in (None, "UNKNOWN")
+            or _word_token(before) not in _SENTENCE_CANNOT_END_ON
+            or _SENTENCE_END.search(str(before.get("text") or ""))
+            or float(first["start"]) - float(before["end"]) > _COMPLETION_MAX_GAP_SECONDS
+        ):
+            index += 1
+            continue
+        end = None
+        for last in range(index, min(len(words), index + _COMPLETION_MAX_WORDS)):
+            if words[last].get("speaker") != first.get("speaker") or float(words[last]["end"]) - float(first["start"]) > _COMPLETION_MAX_SECONDS:
+                break
+            if _SENTENCE_END.search(str(words[last].get("text") or "")):
+                end = last
+                break
+        if end is None or end + 1 >= len(words) or words[end + 1].get("speaker") != first.get("speaker"):
+            index += 1
+            continue
+        repair = {
+            "repair_version": CONTEXTUAL_SPEAKER_TURN_REPAIR_VERSION,
+            "source_phrase_id": first.get("source_phrase_id"),
+            "text": " ".join(str(w.get("text", "")).strip() for w in words[index:end + 1]),
+            "original_speaker": first.get("speaker"),
+            "repaired_speaker": before.get("speaker"),
+            "reason": "sentence_finished_by_the_speaker_who_began_it",
+            "sentence_around": f"{str(before.get('text') or '').strip()} | " + " ".join(str(w.get("text", "")).strip() for w in words[index:end + 1])[:200],
+        }
+        for word in words[index:end + 1]:
+            word["speaker"] = before.get("speaker")
+            if "overlap" in before:
+                word["overlap"] = before["overlap"]
+            word["speaker_assignment_method"] = "contextual_sentence_completion_repair"
+            word["speaker_repair"] = repair
+        repairs.append(repair)
+        index = end + 1
+    return repairs

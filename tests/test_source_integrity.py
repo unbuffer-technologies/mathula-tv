@@ -49,3 +49,20 @@ def test_a_shared_unit_without_an_excerpt_is_still_an_error():
     items = [_item("a", 0, 2000, ["s1"]), _item("b", 2000, 4000, ["s1"], source_text="Victor Majola denies the charge."),
              _item("c", 4000, 8000, ["s2"])]
     assert any("explicit source_text" in e for e in _errors(items))
+
+
+def test_a_unit_may_leave_another_voices_lines_out_if_it_names_them_exactly_and_carries_the_rest():
+    """Job 62a71898: a host's hand-over and a question put to the president were under his speaker and were dubbed in his voice."""
+    items = [_item("a", 1500, 4000, ["s1"], source_text="Victor Majola denies the charge.", leaves_out="The state paid him about 7,000 rand."),
+             _item("c", 4000, 8000, ["s2"])]
+    assert _errors(items) == []
+    assert _source_text(items[0], {s["segment_id"]: s for s in SEGMENTS}, shared={"s1"}) == "Victor Majola denies the charge."
+
+
+def test_what_a_unit_leaves_out_must_be_copied_exactly_and_the_rest_of_the_segment_must_still_be_carried():
+    paraphrased = [_item("a", 1500, 4000, ["s1"], source_text="Victor Majola denies the charge.", leaves_out="He was paid money."), _item("c", 4000, 8000, ["s2"])]
+    assert any("leaves_out must be copied exactly" in e for e in _errors(paraphrased))
+    hidden = [_item("a", 1500, 4000, ["s1"], source_text="Victor Majola denies", leaves_out="The state paid him about 7,000 rand."), _item("c", 4000, 8000, ["s2"])]
+    assert any("together carry all" in e and "charge" in e for e in _errors(hidden))                      # leaving a line out does not leave out the speaker's own words
+    no_excerpt = [_item("a", 1500, 4000, ["s1"], leaves_out="The state paid him about 7,000 rand."), _item("c", 4000, 8000, ["s2"])]
+    assert any("explicit source_text" in e for e in _errors(no_excerpt))

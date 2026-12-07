@@ -95,9 +95,17 @@ def validate_submission(
 
     for segment_id in sorted(segment_ids - set(covered)):
         errors.append(f"source segment {segment_id!r} is not covered by any item (untranslated content)")
-    shared = {sid for sid, count in covered.items() if count > 1}
     by_id = {str(s["segment_id"]): s for s in segments}
+    left_to_others = left_out_by_segment(items)
+    shared = {sid for sid, count in covered.items() if count > 1} | set(left_to_others)
     excerpts: dict[str, list[str]] = {sid: [] for sid in shared}
+    for sid, lines in left_to_others.items():             # the English another voice says (a host, a reporter, a speaker talking over): declared, copied from the segment, and carried by no unit
+        english = _norm_words(_segment_english(by_id[sid])) if sid in by_id else ""
+        for line in lines:
+            if f" {_norm_words(line)} " not in f" {english} ":
+                errors.append(f"segment {sid!r}: leaves_out must be copied exactly from the English of the segment; {line[:60]!r} is not in it")
+            else:
+                excerpts[sid].append(_norm_words(line))
     for index, item in enumerate(items):
         ids = [str(v) for v in item.get("source_segment_ids") or []]
         if not shared.intersection(ids):
@@ -125,6 +133,19 @@ def validate_submission(
     if shared:
         warnings.append(f"{len(shared)} source segment(s) are split across several items: {sorted(shared)}")
     return errors, warnings
+
+
+def left_out_by_segment(items: Sequence[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """The English each unit declares it leaves to another voice (``leaves_out``), by source segment: lines the diarizer put under the speaker but that a host, a reporter or someone talking over the speaker says.
+    A unit that leaves lines out starts where the speaker's own words begin, carries an explicit source_text (the part it does dub) and says what it left out; nothing is dubbed in the speaker's voice for them."""
+    found: dict[str, list[str]] = {}
+    for item in items:
+        text = str(item.get("leaves_out") or "").strip()
+        if not text:
+            continue
+        for sid in map(str, item.get("source_segment_ids") or []):
+            found.setdefault(sid, []).append(text)
+    return found
 
 
 def _norm_words(text: str) -> str:
@@ -188,7 +209,7 @@ def score_submission_dir(
 
     raw_items = list(submission["items"])
     seen_once: set[str] = set()
-    shared_ids: set[str] = set()
+    shared_ids: set[str] = set(left_out_by_segment(raw_items))          # a segment a unit leaves lines out of is shared with the other voices: the unit is scored against the part it dubs
     for raw in raw_items:
         for sid in map(str, raw.get("source_segment_ids") or []):
             (shared_ids if sid in seen_once else seen_once).add(sid)

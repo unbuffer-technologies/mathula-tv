@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import youtube_captions
 from .atomic_io import atomic_write_json, read_json
 from .autocorrect_stage import require_authoritative_transcript, run_autocorrection_first
 from .azure_stt import AzureSpeechError, AzureSpeechTranscriber, SpeechBackend, normalize
@@ -317,6 +318,7 @@ class Orchestrator:
                 turns,
                 source=source,
                 tolerance=self.settings.speaker_tolerance_seconds,
+                caption_marks=youtube_captions.turn_marks(job_dir),
             )
             reconciled["warnings"].extend(warnings)
             autocorrect_state = run_autocorrection_first(
@@ -369,7 +371,7 @@ class Orchestrator:
             classification_path = job_dir / "analysis/domain_classification.json"
             atomic_write_json(classification_path, classification)
             text = " ".join(segment["source_text"] for segment in transcript["segments"])
-            context = {"providers": [provider.enrich(classification, text) for provider in providers_for(classification, self.settings.commission_master_case_path, self.settings.politics_context_path)]}
+            context = {"providers": [provider.enrich(classification, text) for provider in providers_for(classification, self.settings.politics_context_path)]}
             context_path = job_dir / "analysis/context.json"
             atomic_write_json(context_path, context)
             

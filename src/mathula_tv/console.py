@@ -37,7 +37,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 from urllib.parse import parse_qs, urlsplit
 
-from . import draws, ear_clips, language_questions as language, pronunciation_book as book, room_tone, youtube_captions, zulu_rules as rules
+from . import abbreviations, draws, ear_clips, language_questions as language, pronunciation_book as book, reference_library, room_tone, speech_level, youtube_captions, zulu_rules as rules
 from .job_pronunciations import VOICES, Prepared, refresh_lexicons, spell, with_committed_words
 
 SESSION_SECONDS = 365 * 24 * 3600          # a sign-in lasts twelve months (the cookie's Max-Age is 31,536,000 s, under the 400 days browsers allow)
@@ -768,6 +768,14 @@ class Console:
                 job = self._studio_queue.pop(0)
             self._studio_make(*job)
 
+    def _absorbed_name(self, generation: dict[str, Any], corpus: Path, group: dict[str, Any]) -> bool:
+        """Whether this unit's speaker says, in its window, a name the recogniser heard as two words that pass 1 corrected: the unit's primers (so its audio) changed when those were first matched."""
+        try:
+            bank = self._omni_with(generation).bank_for(corpus)
+            return bank.absorbed_between(str(group.get("speaker_id") or ""), int(group.get("start_ms") or 0) / 1000.0, int(group.get("source_end_ms") or 0) / 1000.0)
+        except Exception:                      # noqa: BLE001 - a marker only; never stops the studio
+            return False
+
     def studio_run(self, job: str, run: str, *, make: bool = True) -> dict[str, Any]:
         """The whole dub of a run as ONE audio on its real timeline, with every word's time, so the listener can work through it from start to finish.  Each unit is made (or found, when its text, draws
         and reference clip are unchanged) and the units are laid at their start like the render does.  {"pending": true, "ready": n, "total": N} until all of them exist."""
@@ -780,7 +788,7 @@ class Console:
             pins = [draws.take_for(store, text, ref.start_s, ref.end_s) for text in spans]
             generation = self._run_voice(job, run)
             steps = json.dumps(getattr(getattr(self._omni(), "client", None), "default_generation", None), sort_keys=True)
-            name = hashlib.sha256((f"studio2|tone{room_tone.VERSION}|steps{steps}|{job}|{index}|{spans}|{retakes}|{pins}|{ref.start_s:.2f}-{ref.end_s:.2f}" + (f"|voice={json.dumps(generation, sort_keys=True)}" if generation else "") + ("|names-from-primed-sentence-longest-name-picked-stretch-guard-by-word-prefixed-words-whole-word-glued-in-sentence-spaced-in-primed-trailing-follow-connector-names-restored-everywhere-mixed-in-at-quiet-points-synced-clear-of-the-name-clarity-draws-commits-found-by-clip-edges-letters-must-agree-primer-cut-by-aligner-each-name-primed-alone-figures-primed-unheard-sayings-respelled-leaked-onset-trimmed-tail-cut-from-the-signal-room-tone-between-units-stray-sounds-removed-reference-by-fidelity-per-unit-option-pace-from-match-reference-old-score-slowest-above-12-slack-in-pauses-vowel-initial-next-word-is-not-the-follow-word-breath-after-the-last-word-is-cut-take-chosen-without-holes-in-words" if generation and generation.get("span_sentences") else "")).encode("utf-8")).hexdigest()[:32]          # a cluster's names are taken from the primed sentence and put in (omnivoice_tts speak)
+            name = hashlib.sha256((f"studio2|tone{room_tone.VERSION}|steps{steps}|{job}|{index}|{spans}|{retakes}|{pins}|{ref.start_s:.2f}-{ref.end_s:.2f}" + (f"|voice={json.dumps(generation, sort_keys=True)}" if generation else "") + ("|names-from-primed-sentence-longest-name-picked-stretch-guard-by-word-prefixed-words-whole-word-glued-in-sentence-spaced-in-primed-trailing-follow-connector-names-restored-everywhere-mixed-in-at-quiet-points-synced-clear-of-the-name-clarity-draws-commits-found-by-clip-edges-letters-must-agree-primer-cut-by-aligner-each-name-primed-alone-figures-primed-unheard-sayings-respelled-leaked-onset-trimmed-tail-cut-from-the-signal-room-tone-between-units-stray-sounds-removed-reference-by-fidelity-per-unit-option-pace-from-match-reference-old-score-slowest-above-12-slack-in-pauses-vowel-initial-next-word-is-not-the-follow-word-breath-after-the-last-word-is-cut-take-chosen-without-holes-in-words-reference-is-the-best-clip-under-the-pace-ceiling-a-zulu-word-does-not-take-a-restored-name-by-a-lowered-bar-names-are-the-english-phases-list" if generation and generation.get("span_sentences") else "") + ("|title-with-any-glued-prefix-is-written-out-v1" if generation and generation.get("span_sentences") and abbreviations.glued_titles(" ".join(spans)) else "") + ("|name-with-its-figure-is-written-out-v1" if generation and generation.get("span_sentences") and abbreviations.name_figures(" ".join(spans)) else "") + ("|figures-in-plain-english-v1" if generation and generation.get("span_sentences") and re.search(r"\d", " ".join(spans)) else "") + ("|takes-with-a-splice-gap-lose-and-an-end-click-is-dropped-v2" if generation and generation.get("span_sentences") else "") + ("|a-name-ends-into-the-hosts-pause-v1" if generation and generation.get("span_sentences") else "") + ("|a-break-in-a-word-is-mended-by-more-takes-and-picked-before-the-splice-marks-and-a-closure-inside-the-last-word-is-not-its-pause-v2" if generation and generation.get("span_sentences") else "") + ("|name-heard-as-two-words-is-restored-whole-v1" if generation and self._absorbed_name(generation, corpus, group) else "")).encode("utf-8")).hexdigest()[:32]          # a cluster's names are taken from the primed sentence and put in (omnivoice_tts speak)
             prepared.append((name, corpus, group, spans, gaps, pins, store, ref, generation))
         missing = [p for p in prepared if not ((self.audio_dir / f"{p[0]}.wav").is_file() and (self.audio_dir / f"{p[0]}.json").is_file())]
         if missing and not make:                      # only reading: nothing is queued and no GPU is spent
@@ -825,12 +833,18 @@ class Console:
                                   "primed": [[{"url": f"/audio/{x['file']}", "text": x["text"], "names": x.get("names") or [], "stretched": bool(x.get("stretched"))} for x in ((data.get("primed") or {}).get(str(k)) or {}).get(str(t), [])] for t in range(3)],
                                   "marked": pins[k] is not None,
                                   "start": words[0]["start"] if words else offset, "end": words[-1]["end"] if words else offset})
-        key = hashlib.sha256("|".join(p[0] for p in prepared).encode("utf-8")).hexdigest()[:32]
+        key = hashlib.sha256(("|".join(p[0] for p in prepared) + "|speech-level-matched-v2-phrases").encode("utf-8")).hexdigest()[:32]
         target = self.audio_dir / f"{key}.wav"
         if not target.is_file():
+            leveled = speech_level.match([a for _, a in pieces], rate)          # every unit at one speech level: a quiet reference clip no longer makes a quiet voice
+            pieces = [(at, a) for (at, _), a in zip(pieces, leveled)]
             track = np.zeros(max(at + len(a) for at, a in pieces), dtype=np.float32)
             for at, a in pieces:
                 track[at:at + len(a)] += a
+            try:                                                           # no step in loudness across a pause, inside a unit as well as between two
+                track, _moved = speech_level.level_phrases(track, rate)
+            except Exception:                                              # noqa: BLE001 - an improvement, never a reason the dub cannot be made
+                pass
             try:                                                           # between the units the dub is exact zero: the job's own room tone goes under all of it
                 tone, delta = self._omni_with(prepared[0][8]).bank_for(prepared[0][1]).room_tone()
                 track, _filled = room_tone.bed(track, rate, tone, delta)
@@ -1003,6 +1017,306 @@ class Console:
             raise ConsoleError(400, "no such sentence")
         mark = draws.commit(corpus, spans[span], ref.start_s, ref.end_s, retake, unit=group["group_id"], note=note)
         return {"ok": True, "mark": mark}
+
+    # -- voices: the clip each speaker is cloned from, pinned for good, and the clips bookmarked for the speaker --------------------------------------
+    CANDIDATES_SHOWN = 14
+
+    def _reference_files(self, corpus: Path) -> tuple[Path, Path]:
+        """(the pins file, the bookmarks file): the pins are the file the voice reads when it opens a job (omnivoice_tts bank_for: work/reference_overrides.json, {corpus id: {speaker: the clip's start second}})."""
+        base = Path(corpus).parents[2]
+        return base / "reference_overrides.json", base / "reference_bookmarks.json"
+
+    @staticmethod
+    def _read_json(path: Path) -> dict[str, Any]:
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    @staticmethod
+    def _write_json(path: Path, data: Mapping[str, Any]) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(path.suffix + ".tmp")
+        temp.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+        temp.replace(path)
+
+    def _speaker_banks(self, corpus: Path) -> list[Any]:
+        """Every voice copy this console holds that has already opened the job: a pin changes them at once (a new process reads the file when it opens the job)."""
+        backends = [b for b in (self._omni_backend, *self.__dict__.get("_omni_copies", {}).values()) if b is not None]
+        return [bank for backend in backends for key, bank in getattr(backend, "_banks", {}).items() if str(key) == str(corpus)]
+
+    def _clip_pace(self, bank: Any, clip: Mapping[str, Any]) -> dict[str, Any]:
+        """What a listener needs to judge a clip before pinning it: its length, its pace over the whole clip and over its speech alone (the voice copies the pace of the speech and the pauses between), and how much of it is quiet."""
+        import io
+
+        import numpy as np
+        import soundfile as sf
+
+        letters = sum(ch.isalpha() for ch in str(clip["text"]))
+        seconds = float(clip["end"]) - float(clip["start"])
+        row = {"start": round(float(clip["start"]), 2), "end": round(float(clip["end"]), 2), "seconds": round(seconds, 1), "text": str(clip["text"]), "letters_a_second": round(letters / max(seconds, 0.1), 1),
+               "fluency": round(float(bank._fluency(clip)), 2), "confidence": round(float(clip.get("confidence") or 0.0), 2)}
+        try:          # the pace this clip gives the Zulu: syllables a second of the voice cloned from it (the agent's budget for the window follows it), so a slower clip is chosen knowing what it costs
+            from . import speech_density
+
+            pace = speech_density.voice_pace(str(clip["text"]), seconds)
+            if pace:
+                row["zulu_syllables_a_second"] = pace
+        except Exception:  # noqa: BLE001 - a display
+            pass
+        try:
+            audio, rate = sf.read(io.BytesIO(bank._clip(float(clip["start"]), float(clip["end"]))), dtype="float32")
+            audio = audio.mean(axis=1) if audio.ndim > 1 else audio
+            rms, peak = float(np.sqrt((audio ** 2).mean())) + 1e-9, float(np.abs(audio).max())
+            row.update({"rms_db": round(20 * float(np.log10(rms)), 1), "peak_db": round(20 * float(np.log10(peak + 1e-9)), 1),
+                        "voice_peak": round(peak * (0.1 / rms if rms < 0.1 else 1.0), 2)})                 # OmniVoice brings a reference quieter than rms 0.1 up to 0.1: its peak must still be inside full scale (1.0) afterwards
+            step = max(1, rate // 50)
+            level = np.array([20 * np.log10(np.sqrt(float((audio[i:i + step] ** 2).mean())) + 1e-9) for i in range(0, len(audio) - step, step)])
+            voiced = level > level.max() - 30
+            first, last = int(np.argmax(voiced)), len(voiced) - int(np.argmax(voiced[::-1]))
+            quiet, run = 0.0, 0
+            for v in voiced[first:last]:
+                if v:
+                    quiet += run * 0.02 if run * 0.02 >= 0.1 else 0.0
+                    run = 0
+                else:
+                    run += 1
+            speech = max(0.1, (last - first) * 0.02 - quiet)
+            row["speech_letters_a_second"] = round(letters / speech, 1)
+            row["quiet_share"] = round(1.0 - speech / max(seconds, 0.1), 2)
+        except Exception:                                                  # noqa: BLE001 - a measure that cannot be made is left out
+            pass
+        return row
+
+    def references_view(self, job: str, run: str) -> dict[str, Any]:
+        """For each speaker of a run: the clip their voice is cloned from now, whether it is pinned, the best candidate clips in the order the render prefers them (with their pace), and the clips bookmarked for them."""
+        finding = self._find_state(job)                                  # read first: a search that is "done" here has bookmarked its clips before the list below is made
+        _, items = self._items(job, run)
+        corpus, _group, _spans, _gaps, _ref = self._draw_unit(job, run, 0)
+        bank = self._omni_with(self._run_voice(job, run)).bank_for(corpus)
+        self._load_library(corpus, bank)
+        pins_path, marks_path = self._reference_files(corpus)
+        pins = (self._read_json(pins_path).get(corpus.name) or {})
+        marks = (self._read_json(marks_path).get(corpus.name) or {})
+        speakers: list[dict[str, Any]] = []
+        for speaker in dict.fromkeys(str(i.get("speaker_id") or "SPEAKER_00") for i in items):
+            mine = sorted((c for c in bank._candidates if c["speaker"] == speaker), key=lambda c: bank._rank_key(speaker, c))
+            pinned = pins.get(speaker)
+            booked = {round(float(m["start"]), 2): m for m in marks.get(speaker) or [] if isinstance(m, dict) and "start" in m}
+            shown = list(mine[:self.CANDIDATES_SHOWN])
+            for start in booked:                                          # a bookmarked clip is always listed, wherever it ranks
+                clip = next((c for c in mine if round(float(c["start"]), 2) == start), None)
+                if clip is not None and clip not in shown:
+                    shown.append(clip)
+            for clip in bank.external:                                       # a clip fetched from another recording of the speaker is listed while it is bookmarked or pinned
+                if clip.get("speaker") == speaker and (round(float(clip["start"]), 2) in booked or (pinned is not None and abs(float(clip["start"]) - float(pinned)) < 0.06)):
+                    shown.append(clip)
+            rows = []
+            for clip in shown:
+                row = self._clip_pace(bank, clip)
+                row["rank"] = mine.index(clip) + 1 if clip in mine else None
+                row["pinned"] = pinned is not None and abs(float(clip["start"]) - float(pinned)) < 0.06
+                row["bookmarked"] = row["start"] in booked
+                row["note"] = str((booked.get(row["start"]) or {}).get("note") or "")
+                if clip.get("external"):
+                    row.update({"external": True, "source": str(clip.get("title") or ""), "url": str(clip.get("url") or ""), "match": clip.get("match"), "video_start": clip.get("video_start")})
+                rows.append(row)
+            speakers.append({"speaker": speaker, "units": sum(1 for i in items if str(i.get("speaker_id") or "SPEAKER_00") == speaker), "pinned": pinned,
+                             "current_start": round(float(mine[0]["start"]), 2) if mine else None, "clips": rows})
+        return {"speakers": speakers, "finding": finding}
+
+    @staticmethod
+    def _load_library(corpus: Path, bank: Any) -> None:
+        """The clips fetched from other recordings, as the library holds them now (a search may have added some since the bank opened the job)."""
+        bank.external, bank.library_folder = reference_library.load(corpus), reference_library.library_dir(corpus)
+
+    HEAR_RMS_DB = -26.0
+
+    @classmethod
+    def _level_matched(cls, wav: bytes) -> bytes:
+        """The clip at the one loudness every clip is heard at (its rms at HEAR_RMS_DB, less where its peak would pass -1 dB): a quiet clip is not judged worse for being quiet.  Only what is heard; the voice gets the clip as it is."""
+        import io
+
+        import numpy as np
+        import soundfile as sf
+
+        audio, rate = sf.read(io.BytesIO(wav), dtype="float32")
+        audio = audio.mean(axis=1) if audio.ndim > 1 else audio
+        rms, peak = float(np.sqrt((audio ** 2).mean())) + 1e-9, float(np.abs(audio).max()) + 1e-9
+        gain = min(10 ** (cls.HEAR_RMS_DB / 20) / rms, 10 ** (-1.0 / 20) / peak)
+        out = io.BytesIO()
+        sf.write(out, (audio * gain).astype("float32"), rate, format="WAV", subtype="PCM_16")
+        return out.getvalue()
+
+    def reference_hear(self, job: str, start: Any, end: Any) -> dict[str, Any]:
+        """The clip itself, to listen to before pinning it, at the loudness every clip is heard at."""
+        if not JOB_ID.match(job):
+            raise ConsoleError(400, "unknown job")
+        try:
+            start, end = float(start), float(end)
+        except (TypeError, ValueError):
+            raise ConsoleError(400, "a clip has a start and an end")
+        if not 0 <= start < end <= start + 30:
+            raise ConsoleError(400, "no such clip")
+        corpus = Path(self._store().root) / "corpus" / job[:8]
+        name = hashlib.sha256(f"reference-level-matched|{job}|{start:.2f}|{end:.2f}".encode("utf-8")).hexdigest()[:32] + ".wav"
+        target = self.audio_dir / name
+        if not target.is_file():
+            bank = self._omni().bank_for(corpus)
+            self._load_library(corpus, bank)
+            self.audio_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                target.write_bytes(self._level_matched(bank._clip(start, end)))
+            except LookupError:
+                raise ConsoleError(400, "no such clip")
+        return {"url": f"/audio/{name}"}
+
+    def _candidate_start(self, job: str, run: str, speaker: str, start: Any) -> tuple[Path, float]:
+        _, items = self._items(job, run)
+        if speaker not in {str(i.get("speaker_id") or "SPEAKER_00") for i in items}:
+            raise ConsoleError(400, "no such speaker in this run")
+        corpus, _group, _spans, _gaps, _ref = self._draw_unit(job, run, 0)
+        bank = self._omni_with(self._run_voice(job, run)).bank_for(corpus)
+        try:
+            wanted = float(start)
+        except (TypeError, ValueError):
+            raise ConsoleError(400, "a clip is named by its start second")
+        self._load_library(corpus, bank)
+        clip = next((c for c in [*bank._candidates, *bank.external] if c["speaker"] == speaker and abs(float(c["start"]) - wanted) < 0.06), None)
+        if clip is None:
+            raise ConsoleError(400, "that is not one of this speaker's clips")
+        return corpus, round(float(clip["start"]), 2)
+
+    def reference_pin(self, job: str, run: str, speaker: Any, start: Any) -> dict[str, Any]:
+        """Pin this clip as the one the speaker's voice is cloned from: for this job, every run, finish and re-speak, until it is unpinned.  Units of that speaker are spoken again the next time they are made (the clip is part of their key)."""
+        corpus, at = self._candidate_start(job, run, str(speaker), start)
+        pins_path, _ = self._reference_files(corpus)
+        with self._lock:
+            data = self._read_json(pins_path)
+            data.setdefault(corpus.name, {})[str(speaker)] = at
+            self._write_json(pins_path, data)
+        for bank in self._speaker_banks(corpus):
+            bank.reference_overrides = {str(k): float(v) for k, v in data[corpus.name].items()}
+            self._load_library(corpus, bank)
+        promoted = None
+        try:                                          # a pin is the listener's ear: when the speaker is a saved person, this clip becomes the one every later job of theirs is pinned to
+            from . import reference_library
+
+            promoted = reference_library.promote(corpus, str(speaker), at, self._omni_with(self._run_voice(job, run)).bank_for(corpus))
+        except Exception:                             # noqa: BLE001 - the pin itself is done; keeping it for the person is an improvement
+            promoted = None
+        view = self.references_view(job, run)
+        if promoted:
+            view["promoted"] = promoted
+        return view
+
+    def reference_unpin(self, job: str, run: str, speaker: Any) -> dict[str, Any]:
+        corpus, _group, _spans, _gaps, _ref = self._draw_unit(job, run, 0)
+        pins_path, _ = self._reference_files(corpus)
+        with self._lock:
+            data = self._read_json(pins_path)
+            (data.get(corpus.name) or {}).pop(str(speaker), None)
+            if not data.get(corpus.name):
+                data.pop(corpus.name, None)
+            self._write_json(pins_path, data)
+        for bank in self._speaker_banks(corpus):
+            bank.reference_overrides = {str(k): float(v) for k, v in (data.get(corpus.name) or {}).items()}
+            self._load_library(corpus, bank)
+        return self.references_view(job, run)
+
+    def _set_bookmark(self, corpus: Path, speaker: str, at: float, on: bool, note: str = "") -> None:
+        _, marks_path = self._reference_files(corpus)
+        with self._lock:
+            data = self._read_json(marks_path)
+            mine = [m for m in (data.setdefault(corpus.name, {}).get(speaker) or []) if isinstance(m, dict) and abs(float(m.get("start", -1)) - at) >= 0.06]
+            if on:
+                mine.append({"start": at, "note": note[:300], "at": datetime.now(timezone.utc).isoformat(timespec="seconds")})
+            if mine:
+                data[corpus.name][speaker] = sorted(mine, key=lambda m: float(m["start"]))
+            else:
+                data[corpus.name].pop(speaker, None)
+            if not data[corpus.name]:
+                data.pop(corpus.name, None)
+            self._write_json(marks_path, data)
+
+    def reference_bookmark(self, job: str, run: str, speaker: Any, start: Any, on: Any = True, note: str = "") -> dict[str, Any]:
+        """Keep a clip on the speaker's shortlist (or take it off): a place to collect the clips worth comparing, pinned or not."""
+        corpus, at = self._candidate_start(job, run, str(speaker), start)
+        self._set_bookmark(corpus, str(speaker), at, on is not False, note)
+        return self.references_view(job, run)
+
+    # -- finding a speaker's voice in a YouTube video: the audio is downloaded, listened to, and the best clips of the speaker's voice are bookmarked ----------------------------------
+    FIND_CLIPS = 3
+
+    def _find_state(self, job: str) -> dict[str, Any] | None:
+        return dict(self.__dict__.get("_finds", {}).get(job[:8]) or {}) or None
+
+    def reference_find(self, job: str, run: str, speaker: Any, url: Any) -> dict[str, Any]:
+        """Start the search (it takes minutes: the video's audio is downloaded, then recognised): one at a time, its progress is in the view's ``finding``."""
+        speaker, link = str(speaker), str(url or "").strip()
+        corpus, _at = self._candidate_start(job, run, speaker, self._first_clip_start(job, run, speaker))
+        from .x_ingestion import is_x_url
+        from .youtube_ingestion import is_youtube_url
+
+        if not link or not (is_youtube_url(link) or is_x_url(link)):
+            raise ConsoleError(400, "paste the link of a YouTube video or of an X post with a video")
+        with self._lock:
+            finds = self.__dict__.setdefault("_finds", {})
+            if any(f.get("state") == "running" for f in finds.values()):
+                raise ConsoleError(409, "a search is already running")
+            finds[job[:8]] = {"state": "running", "stage": "starting", "speaker": speaker, "url": link, "clips": [], "started": time.time(), "cancel": False}
+        voice = self._run_voice(job, run)
+        threading.Thread(target=self._find_make, args=(job, voice, corpus, speaker, link), daemon=True).start()
+        return {"finding": self._find_state(job)}
+
+    def reference_find_stop(self, job: str, run: str) -> dict[str, Any]:
+        """Stop the search of this job: it is let go at once (a new one may start) and its thread ends at its next step, keeping nothing.  A recognition already sent to the service is let finish and thrown away."""
+        with self._lock:
+            state = self.__dict__.get("_finds", {}).get(job[:8])
+            if state is not None and state.get("state") == "running":
+                state.update({"cancel": True, "state": "error", "stage": "stopped"})
+        return self.references_view(job, run)
+
+    def _first_clip_start(self, job: str, run: str, speaker: str) -> float:
+        corpus, _g, _s, _gaps, _r = self._draw_unit(job, run, 0)
+        bank = self._omni_with(self._run_voice(job, run)).bank_for(corpus)
+        mine = [c for c in bank._candidates if c["speaker"] == speaker]
+        if not mine:
+            raise ConsoleError(400, "this speaker has no clean clip in the job to know their voice by")
+        return float(mine[0]["start"])
+
+    def _find_make(self, job: str, voice: Any, corpus: Path, speaker: str, link: str) -> None:
+        state = self._finds[job[:8]]
+
+        def say(text: str) -> None:
+            if not state["cancel"]:
+                state["stage"] = text
+                print(f"[reference search {job[:8]} {speaker} +{time.time() - state['started']:.0f}s] {text}", file=sys.stderr, flush=True)          # the journal says where a long search is
+
+        try:
+            bank = self._omni_with(voice).bank_for(corpus)
+            cookies = ""
+            try:
+                from .config import load_settings
+
+                cookies = load_settings().youtube_cookies_file
+            except Exception:                                                                                           # noqa: BLE001 - no cookies is a valid setting
+                pass
+            found = reference_library.find_references(link, corpus, speaker, bank, count=self.FIND_CLIPS, work_dir=self.work_dir, progress=say, cookies_file=cookies or None,
+                                                      aligner=getattr(bank, "aligner", None), stop=lambda: bool(state["cancel"]))
+            if state["cancel"]:
+                return
+            for clip in found:
+                self._set_bookmark(corpus, speaker, round(float(clip["start"]), 2), True, f"{clip.get('title') or 'YouTube'} - voice match {float(clip.get('match') or 0):.2f}")
+            state.update({"state": "done", "stage": f"kept {len(found)} clip(s) and bookmarked them", "clips": [round(float(c["start"]), 2) for c in found]})
+        except reference_library.LibraryError as exc:
+            if not state["cancel"]:
+                state.update({"state": "error", "stage": str(exc)})
+        except Exception as exc:                                                                                        # noqa: BLE001 - shown to the listener, logged for us
+            print(f"reference search failed: {exc!r}", file=sys.stderr, flush=True)
+            if not state["cancel"]:
+                state.update({"state": "error", "stage": f"the search failed: {str(exc)[:200]}"})
 
     def draw_revoke(self, job: str, run: str, unit: Any, span: Any) -> dict[str, Any]:
         corpus, _group, spans, _gaps, _ref = self._draw_unit(job, run, unit)
@@ -1466,6 +1780,20 @@ class Console:
                 return reply(200, self.draw_commit(str(data.get("job")), str(data.get("run")), data.get("unit"), data.get("span"), data.get("retake"), str(data.get("note") or "")[:300]))
             if method == "POST" and path == "/api/draw-revoke":
                 return reply(200, self.draw_revoke(str(data.get("job")), str(data.get("run")), data.get("unit"), data.get("span")))
+            if method == "GET" and path == "/api/references":
+                return reply(200, self.references_view(query.get("job", ""), query.get("run", "")))
+            if method == "POST" and path == "/api/reference-hear":
+                return reply(200, self.reference_hear(str(data.get("job")), data.get("start"), data.get("end")))
+            if method == "POST" and path == "/api/reference-pin":
+                return reply(200, self.reference_pin(str(data.get("job")), str(data.get("run")), data.get("speaker"), data.get("start")))
+            if method == "POST" and path == "/api/reference-unpin":
+                return reply(200, self.reference_unpin(str(data.get("job")), str(data.get("run")), data.get("speaker")))
+            if method == "POST" and path == "/api/reference-find":
+                return reply(200, self.reference_find(str(data.get("job")), str(data.get("run")), data.get("speaker"), data.get("url")))
+            if method == "POST" and path == "/api/reference-find-stop":
+                return reply(200, self.reference_find_stop(str(data.get("job")), str(data.get("run"))))
+            if method == "POST" and path == "/api/reference-bookmark":
+                return reply(200, self.reference_bookmark(str(data.get("job")), str(data.get("run")), data.get("speaker"), data.get("start"), data.get("on"), str(data.get("note") or "")))
             if method == "GET" and path == "/api/book":
                 return reply(200, self.book_view())
             if method == "POST" and path == "/api/book/revoke":

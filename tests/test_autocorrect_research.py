@@ -654,28 +654,7 @@ def test_anonymous_witness_designations_are_not_research_candidates() -> None:
     assert any("Andrea Johnson" in item for item in raw)
 
 
-def test_builds_madlanga_commission_research_profile() -> None:
-    profile = build_research_profile(
-        transcript={"complete_text": "The Madlanga Commission heard Advocate Andrea Johnson."},
-        source_metadata={
-            "youtube_source": {
-                "title": "Madlanga Commission Day 146 | Andrea Johnson",
-                "channel": "SABC News",
-            }
-        },
-        local_context={
-            "entity_bindings": {"entities_found_global": ["case_or_inquiry_madlanga_commission"]},
-            "context_providers": [],
-        },
-    )
-    assert profile["name"] == "madlanga_commission"
-    assert "criminaljusticecommission.org.za" in profile["official_domains"]
-    assert "madlangacommission.co.za" in profile["trusted_index_domains"]
-    assert profile["hearing_clues"]["day_numbers"] == ["146"]
-    assert "never research or reveal" in profile["anonymous_witness_policy"]
-
-
-def test_accepts_one_official_madlanga_commission_source() -> None:
+def test_accepts_one_official_source() -> None:
     item = {
         **correction(),
         "raw_text": "Padayashi",
@@ -693,90 +672,6 @@ def test_accepts_one_official_madlanga_commission_source() -> None:
     )
     assert len(accepted) == 1
     assert rejected == []
-
-
-def test_madlanga_profile_and_local_context_reach_research_agent(tmp_path: Path) -> None:
-    job_root = tmp_path / "working" / "jobs" / "job-madlanga"
-    (job_root / "analysis").mkdir(parents=True)
-    (job_root / "input").mkdir(parents=True)
-    (job_root / "input" / "youtube_source.json").write_text(
-        '{"title":"Madlanga Commission Day 146 | Andrea Johnson","channel":"SABC News","video_id":"abc"}',
-        encoding="utf-8",
-    )
-    (job_root / "analysis" / "domain_classification.json").write_text(
-        '{"primary_domain":"commission","evidence":["Madlanga Commission"]}',
-        encoding="utf-8",
-    )
-    (job_root / "analysis" / "context.json").write_text(
-        '{"providers":[{"provider_name":"commission-master-case",'
-        '"confidence":0.9,"matched_entities":["Andrea Johnson"],'
-        '"relevant_facts":[{"title":"IDAC evidence",'
-        '"people":["Andrea Johnson","Dumisani Khumalo"],'
-        '"supporting_documents":["DAY 146.pdf"]}]}]}',
-        encoding="utf-8",
-    )
-    provider = Provider()
-    job = SimpleNamespace(
-        job_id="job-madlanga",
-        source_filename="Madlanga Commission Day 146.mp4",
-        local_source_path="/tmp/source.mp4",
-        source_language="en-ZA",
-    )
-
-    run_name_research_autocorrection(
-        job_root=job_root,
-        job=job,
-        transcript=transcript(),
-        provider=provider,
-        entity_provider=EntityProvider(),
-    )
-
-    payload = provider.last_request.payload
-    assert payload["research_profile"]["name"] == "madlanga_commission"
-    assert payload["research_profile"]["hearing_clues"]["day_numbers"] == ["146"]
-    assert payload["local_context"]["context_providers"][0]["provider_name"] == "commission-master-case"
-    assert payload["requirements"]["preserve_anonymous_witness_designations"] is True
-    assert payload["requirements"]["perform_entity_specific_web_search_for_every_supplied_entity"] is True
-    assert payload["requirements"]["preserve_non_african_source_language_pronunciation"] is True
-
-
-def test_new_job_reads_candidate_matched_master_case_before_context_exists(tmp_path: Path, monkeypatch) -> None:
-    job_root = tmp_path / "working" / "jobs" / "job-madlanga-new"
-    (job_root / "analysis").mkdir(parents=True)
-    (job_root / "input").mkdir(parents=True)
-    (job_root / "input" / "youtube_source.json").write_text(
-        '{"title":"Madlanga Commission | Khumalo charges","channel":"SABC News","video_id":"abc"}',
-        encoding="utf-8",
-    )
-    master_case = tmp_path / "master_case_state.json"
-    master_case.write_text(
-        '{"people":[{"name":"Kaizer Kganyago",'
-        '"role":"NPA spokesperson",'
-        '"matter":"charges against Khumalo were withdrawn"}]}',
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("COMMISSION_MASTER_CASE_PATH", str(master_case))
-    provider = Provider()
-    job = SimpleNamespace(
-        job_id="job-madlanga-new",
-        source_filename="Madlanga Commission Khumalo charges.mp4",
-        local_source_path="/tmp/source.mp4",
-        source_language="en-ZA",
-    )
-
-    run_name_research_autocorrection(
-        job_root=job_root,
-        job=job,
-        transcript=transcript(),
-        provider=provider,
-        entity_provider=EntityProvider(),
-    )
-
-    master_context = provider.last_request.payload["local_context"]["commission_master_case"]
-    assert master_context["status"] == "loaded"
-    assert any(
-        "Kganyago" in item["name"] or "Kganyago" in item["excerpt"] for item in master_context["candidate_matches"]
-    )
 
 
 def test_exact_registry_name_is_sent_for_pronunciation_research(tmp_path: Path) -> None:

@@ -115,3 +115,77 @@ def test_a_real_interjection_after_a_finished_sentence_keeps_its_speaker():
     result = reconcile(words, turns)
     speakers = _speakers(result, {"welcome.", "Thank", "you.", "Now"})
     assert speakers["Thank"] != speakers["welcome."]
+
+
+def _spoken(items):
+    """(text, start, end, speaker) -> word dicts as the reconcile step has them."""
+    return [{"text": t, "start": a, "end": z, "speaker": s, "overlap": False, "word_id": f"w{i}"} for i, (t, a, z, s) in enumerate(items)]
+
+
+def test_the_end_of_a_question_goes_back_to_the_speaker_who_began_it_when_the_diarizer_gave_it_to_the_one_who_cut_in():
+    from mathula_tv.transcript_merge import repair_contextual_speaker_turns
+
+    words = _spoken([
+        ("the", 169.7, 169.9, "H"), ("EFF", 170.0, 170.3, "H"), ("in", 170.4, 170.6, "H"), ("Tswane,", 171.8, 172.1, "H"), ("that", 172.2, 172.3, "H"),
+        ("is?", 172.34, 172.44, "G"), ("Well,", 172.46, 172.6, "G"), ("the", 172.7, 172.8, "G"), ("EFF", 172.9, 173.2, "G"), ("will", 174.0, 174.2, "G"), ("answer", 174.6, 174.8, "G"),
+        ("to", 190.46, 190.6, "G"), ("you", 190.66, 190.74, "H"), ("is...", 190.76, 190.9, "H"), ("Do", 190.78, 190.9, "H"), ("you", 190.9, 191.0, "H"), ("think", 191.0, 191.1, "H"),
+        ("strong", 192.0, 192.4, "H"), ("in", 192.6, 192.8, "H"), ("Swane?", 192.96, 193.3, "G"), ("The", 194.2, 194.4, "G"), ("coalition", 194.7, 195.1, "G"),
+    ])
+    repairs = repair_contextual_speaker_turns(words)
+    who = [w["speaker"] for w in words]
+    assert who[5] == "H" and who[6] == "G"                                # "is?": the question's last word is the host's; "Well," the answer is still the guest's
+    assert who[12] == "G" and who[13] == "G" and who[14] == "H"           # "you is...": the guest's sentence ends there; the host's question begins at "Do"
+    assert who[19] == "H" and who[20] == "G"                              # "Swane?" is the host's; "The" the guest's
+    assert {r["reason"] for r in repairs} == {"sentence_finished_by_the_speaker_who_began_it"}
+
+
+def test_a_short_answer_after_a_sentence_that_ended_is_not_moved():
+    from mathula_tv.transcript_merge import repair_contextual_speaker_turns
+
+    words = _spoken([("Do", 1.0, 1.1, "H"), ("you", 1.1, 1.2, "H"), ("agree?", 1.2, 1.6, "H"), ("Yes.", 1.7, 2.0, "G"), ("We", 2.1, 2.2, "G"), ("do", 2.2, 2.3, "G")])
+    assert repair_contextual_speaker_turns(words) == [] and words[3]["speaker"] == "G"
+
+
+def test_a_caption_turn_mark_moves_the_first_word_of_an_answer_to_the_speaker_who_gives_it():
+    from mathula_tv.transcript_merge import repair_contextual_speaker_turns
+
+    words = _spoken([("now", 126.0, 126.2, "H"), ("anymore?", 127.5, 128.5, "H"), ("it's", 128.68, 129.9, "H"), ("going", 130.04, 130.3, "G"), ("to", 130.3, 130.4, "G"), ("be", 130.4, 130.5, "G"),
+                     ("very", 130.5, 130.7, "G"), ("difficult", 130.7, 131.1, "G")])
+    marks = [{"time": 130.0, "text": "it s going to be very difficult"}]
+    repairs = repair_contextual_speaker_turns(words, marks)
+    assert [w["speaker"] for w in words] == ["H", "H", "G", "G", "G", "G", "G", "G"]
+    assert repairs[0]["reason"] == "youtube_caption_marks_the_turn_here" and words[2]["speaker_assignment_method"] == "contextual_caption_turn_mark_repair"
+
+
+def test_a_caption_turn_mark_moves_a_word_that_opens_the_next_turn_back_from_the_speaker_before():
+    from mathula_tv.transcript_merge import repair_contextual_speaker_turns
+
+    words = _spoken([("seats", 306.0, 306.4, "G"), ("they", 306.5, 306.7, "G"), ("got.", 307.0, 307.4, "G"), ("yes", 309.9, 310.1, "G"), ("Samkele", 310.28, 310.9, "H"), ("I'll", 311.0, 311.2, "H"),
+                     ("try", 311.2, 311.5, "H"), ("and", 311.5, 311.6, "H")])
+    repair_contextual_speaker_turns(words, [{"time": 310.16, "text": "yes s i ll try and stay"}])
+    assert [w["speaker"] for w in words] == ["G", "G", "G", "H", "H", "H", "H", "H"]
+
+
+def test_a_caption_turn_mark_changes_nothing_where_the_diarizer_already_has_the_turn_or_finds_no_change():
+    from mathula_tv.transcript_merge import repair_contextual_speaker_turns
+
+    already = _spoken([("end.", 98.0, 98.4, "H"), ("just", 99.3, 99.5, "G"), ("speak", 99.5, 99.8, "G"), ("to", 99.8, 99.9, "G"), ("me", 99.9, 100.0, "G")])
+    assert repair_contextual_speaker_turns(already, [{"time": 100.48, "text": "skella just speak to me"}]) == [] and [w["speaker"] for w in already] == ["H", "G", "G", "G", "G"]
+    none = _spoken([("so", 50.0, 50.2, "G"), ("it's", 50.5, 50.7, "G"), ("going", 50.8, 51.0, "G"), ("to", 51.0, 51.1, "G"), ("be", 51.1, 51.2, "G")])
+    notes: list[str] = []
+    assert repair_contextual_speaker_turns(none, [{"time": 51.0, "text": "it s going to be"}], notes) == [] and len(notes) == 1 and "where the diarizer finds none" in notes[0]
+
+
+def test_the_caption_marks_are_read_with_the_words_that_follow_them(tmp_path):
+    import json
+
+    from mathula_tv import youtube_captions
+
+    folder = tmp_path / "input" / "youtube_captions"
+    folder.mkdir(parents=True)
+    events = [{"tStartMs": 98240, "dDurationMs": 2000, "segs": [{"utf8": "over the next few days."}]},
+              {"tStartMs": 100479, "dDurationMs": 2000, "segs": [{"utf8": ">> Skella, just speak to me about what"}]},
+              {"tStartMs": 130000, "dDurationMs": 2000, "segs": [{"utf8": "Anymore?"}, {"utf8": " >> It's going", "tOffsetMs": 500}]}]
+    (folder / "x.en-orig.json3").write_text(json.dumps({"events": events}), encoding="utf-8")
+    assert youtube_captions.turn_marks(tmp_path) == [{"time": 100.479, "text": "skella just speak to me about"}, {"time": 130.5, "text": "it s going"}]
+    assert youtube_captions.turn_marks(tmp_path / "nowhere") == []

@@ -1,4 +1,13 @@
+import pytest
+
 from mathula_tv import comma_check as cc
+
+
+@pytest.fixture(autouse=True)
+def _held_pauses_machinery_on(monkeypatch, request):
+    """The production default copies no held pause of the speaker's (COPY_HELD_PAUSES False, user 2026-12-04); these tests exercise the machinery itself."""
+    if "default" not in request.node.name:
+        monkeypatch.setattr(cc, "COPY_HELD_PAUSES", True)
 
 
 def _words(*spec):
@@ -160,23 +169,20 @@ STALL = _words(("I", 0.0, 0.2), ("never", 0.2, 0.5), ("did", 0.5, 0.7), ("and", 
 ZULU_STALL = "Angikwenzanga kodwa ngakho kuze kube yilapho siba naleyo ngxoxo."
 
 
-def test_a_word_the_speaker_dragged_out_is_a_hold_even_though_no_silence_follows_it():
+def test_a_word_the_speaker_dragged_out_is_detected_but_is_not_a_pause_the_dub_copies():
     assert cc.stretch_hold(STALL[3]) > 0.9                                     # "and" said in 1.4 s: about a second beyond the 0.45 s a syllable needs
-    assert cc.hold_after(STALL, 3) == cc.stretch_hold(STALL[3])               # no gap after it, the hold is the whole pause
+    assert cc.hold_after(STALL, 3) == 0.0                                      # a stall is the speaker's struggle to deliver the speech, not phrasing: the dub does not copy it (user, 2026-12-04)
     assert cc.stretch_hold(STALL[4]) == 0.0 and cc.stretch_hold(STALL[12]) == 0.0      # ordinary words, and a slow long one ("conversation", 0.7 s for 4 syllables)
     assert cc.hold_after(STALL, len(STALL) - 1) is None
 
 
-def test_the_held_pause_check_reports_a_stall_inside_a_word_and_a_pause_marker_answers_it():
-    found = cc.comma_check(ZULU_STALL, STALL, 0, 4700)
-    said = " ".join((found or {}).get("pauses_the_speaker_held_that_the_dub_does_not", []))
-    assert "never did and" in said and "~pause" in said
-    assert cc.comma_check("Angikwenzanga kodwa ~pause1000 ngakho kuze kube yilapho siba naleyo ngxoxo.", STALL, 0, 4700) is None
+def test_a_stall_inside_a_word_is_not_reported_as_a_held_pause():
+    assert cc.comma_check(ZULU_STALL, STALL, 0, 4700) is None
 
 
-def test_the_english_is_shown_with_the_stall_marked_after_the_word_it_was_on():
+def test_the_english_is_shown_without_a_mark_after_a_stalled_word():
     shown = cc.phrased("I never did and so you know until we can have that conversation", STALL, 0, 4700)
-    assert "and |" in shown and "so you know" in shown
+    assert "and |" not in (shown or "") and "so you know" in (shown or "")
 
 
 def test_a_fast_run_of_words_has_no_hold():
@@ -184,16 +190,20 @@ def test_a_fast_run_of_words_has_no_hold():
     assert all(cc.stretch_hold(w) == 0.0 for w in quick)
 
 
-def test_a_hold_at_a_sentence_boundary_is_covered_by_the_join_the_render_makes_there_but_not_inside_a_sentence_or_beyond_its_cap():
+def test_a_real_silence_inside_a_sentence_is_still_a_held_pause_but_a_stall_is_not():
+    silent = [dict(w) for w in STALL]
+    silent[3] = {**silent[3], "end": 0.9}                                                      # "and" said at its own speed ...
+    for i in range(4, len(silent)):
+        silent[i] = {**silent[i], "start": silent[i]["start"] - 0.5, "end": silent[i]["end"] - 0.5}
+    gap = cc.comma_check(ZULU_STALL, [{**w, "start": w["start"] + (1.5 if i >= 4 else 0.0), "end": w["end"] + (1.5 if i >= 4 else 0.0)} for i, w in enumerate(silent)], 0, 6200, lambda e, z: [(1, 0), (12, len(z) - 1)])
+    assert gap and "~pause" in " ".join(gap["pauses_the_speaker_held_that_the_dub_does_not"])      # 1.5 s of real silence is phrasing the speaker took: still reported
+
+
+def test_by_default_the_speakers_held_pauses_are_not_reported_so_the_agent_never_copies_them():
+    assert cc.COPY_HELD_PAUSES is False
     two_sentences = "Angikwenzanga lutho nakancane kodwa. Ngakho kuze kube yilapho siba naleyo ngxoxo."
-    last = len(two_sentences.split()) - 1
-    aligner = lambda english, zulu: [(1, 0), (12, last)]                                  # "never" is Angikwenzanga, "conversation" is ngxoxo: what word_alignment finds from the corpus
-    assert cc.comma_check(two_sentences, STALL, 0, 4700, aligner) is None                       # the stall (0.95 s) sits at the full stop: the join puts the speaker's hold between the two sentences
-    inside = cc.comma_check(ZULU_STALL, STALL, 0, 4700, lambda e, z: [(1, 0), (12, len(z) - 1)])                # one sentence: no join there, only a ~pause marker can hold it
-    assert inside and "never did and" in " ".join(inside["pauses_the_speaker_held_that_the_dub_does_not"])
-    long_stall = [dict(w) for w in STALL]
-    long_stall[3] = {**long_stall[3], "end": 3.6}
-    for i in range(4, len(long_stall)):
-        long_stall[i] = {**long_stall[i], "start": long_stall[i]["start"] + 1.5, "end": long_stall[i]["end"] + 1.5}
-    far = cc.comma_check(two_sentences, long_stall, 0, 6200, aligner)                           # a 2.5 s hold: the join gives at most 0.9 s, so the rest needs a marker
-    assert far and "~pause" in " ".join(far["pauses_the_speaker_held_that_the_dub_does_not"])
+    long_gap = [dict(w) for w in STALL]
+    for i in range(4, len(long_gap)):
+        long_gap[i] = {**long_gap[i], "start": long_gap[i]["start"] + 1.5, "end": long_gap[i]["end"] + 1.5}
+    assert cc.comma_check("Angikwenzanga kodwa ngakho kuze kube yilapho siba naleyo ngxoxo.", long_gap, 0, 6200) is None
+    assert cc.comma_check(two_sentences, long_gap, 0, 6200) is None

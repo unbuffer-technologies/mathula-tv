@@ -60,6 +60,9 @@ WORD_EDGES_S = 0.15          # onset and release of a word, on top of its syllab
 MIN_STRETCH_HOLD_S = 0.4     # a word runs longer than that by at least this much before the excess counts as a hold (below it, a slow word)
 
 
+COPY_HELD_PAUSES = False      # the speaker's held pauses (0.8 s or more) are NOT copied into the dub: a thinking pause or a stall inside a clause was heard as the dub breaking (job fa2398a8 0:54 and 2:35, user 2026-12-04); the render's own join keeps the speaker's pause between sentences, a comma and a full stop do the rest
+
+
 def stretch_hold(word: Mapping[str, Any]) -> float:
     """How long the speaker HELD on a word beyond saying it: the word's timed length minus a generous time for its syllables, 0.0 when under MIN_STRETCH_HOLD_S.  The recogniser
     times a drawn-out "and" or a word that is followed by a silence as one long word, with no gap after it (job 105f8a7b: "and" 9.02-10.42 s, then "so" at 10.42; 26 words of 0.8 s or more
@@ -73,9 +76,10 @@ def stretch_hold(word: Mapping[str, Any]) -> float:
 
 
 def hold_after(inside: list[dict[str, Any]], index: int) -> float | None:
-    """The silence after word ``index`` plus the hold on the word itself; None after the last word of the window (the window's own edge says nothing)."""
-    gap = _gap_after(inside, index)
-    return None if gap is None else gap + stretch_hold(inside[index])
+    """The silence after word ``index``; None after the last word of the window (the window's own edge says nothing).  A stall ON the word (``stretch_hold``: a drawn-out "and", "such", "um") is
+    NOT a pause the dub makes: the speaker's stalling, hesitating, stuttering and repeating are cleaned out, the dub keeps only the timbre and not the struggle to deliver the speech (user,
+    2026-12-04, after the 0.8 s ~pause830 that copied the stall on "such" and broke a clause at 0:54 of job fa2398a8)."""
+    return _gap_after(inside, index)
 
 
 def phrased(english: str, words: list[dict[str, Any]], start_ms: int, end_ms: int) -> str | None:
@@ -97,7 +101,7 @@ def phrased(english: str, words: list[dict[str, Any]], start_ms: int, end_ms: in
     for k in range(len(inside) - 1):
         if k in mapped:
             last = mapped[k]
-        gap = float(inside[k + 1]["start"]) - float(inside[k]["end"]) + stretch_hold(inside[k])          # a held word counts as the pause it is (hold_after)
+        gap = float(inside[k + 1]["start"]) - float(inside[k]["end"])          # silence only: a stall on a word is not a pause to copy (hold_after)
         if gap >= REAL_PAUSE_S and last >= 0 and last not in marks:
             marks[last] = f"|{gap:.1f}s|"          # the pause and how long it was: a ~pause marker in the Zulu is sized from it
     if not marks:
@@ -351,7 +355,7 @@ def comma_check(text: str, words: list[dict[str, Any]], start_ms: int, end_ms: i
     inside = _window(words, start_ms, end_ms)
     if not inside:
         return None
-    held = held_pauses(text, inside, aligner)
+    held = held_pauses(text, inside, aligner) if COPY_HELD_PAUSES else []
     text = re.sub(r"~pause\d+", " ", text)
     tokens = _TOKEN.findall(text)
     commas = [i for i, token in enumerate(tokens) if token == ","]

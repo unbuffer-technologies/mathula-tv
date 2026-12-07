@@ -3,11 +3,10 @@ from mathula_tv.domain_classifier import classify
 
 
 @pytest.mark.parametrize(("text","expected"), [
-    ("The witness testified at the Madlanga Commission hearing", "commission"),
     ("The party launched its campaign in Parliament", "politics"),
     ("Ward 12 candidates prepare for the municipal election", "local_elections"),
     ("Heavy rain caused traffic and a school closure", "general_news"),
-    ("At the Commission, a party discussed a municipal election", "mixed"),
+    ("The party discussed a municipal election in Parliament", "mixed"),
 ])
 def test_domains(text, expected): assert classify(text)["primary_domain"] == expected
 

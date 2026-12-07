@@ -103,13 +103,10 @@ def test_resolve_windows_safe_path_rejects_stale_posix_override():
     assert any(issubclass(w.category, RuntimeWarning) for w in caught)
 
 
-def test_load_settings_commission_default_is_windows_safe(monkeypatch, tmp_path):
-    monkeypatch.delenv("COMMISSION_MASTER_CASE_PATH", raising=False)
+def test_load_settings_politics_default_is_windows_safe(monkeypatch, tmp_path):
     monkeypatch.delenv("POLITICS_CONTEXT_PATH", raising=False)
     monkeypatch.delenv("MATHULA_TV_WORK_DIR", raising=False)
     monkeypatch.setattr("mathula_tv.config.os.name", "nt")
     settings = load_settings(tmp_path)
-    assert str(settings.commission_master_case_path).startswith(str(settings.work_dir))
     assert str(settings.politics_context_path).startswith(str(settings.work_dir))
-    assert "home" not in settings.commission_master_case_path.parts
     assert "home" not in settings.politics_context_path.parts

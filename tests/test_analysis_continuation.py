@@ -133,7 +133,7 @@ def test_domain_classification_and_context_rebuilt_from_corrected_transcript(tmp
     job_dir=app.jobs.job_dir(job.job_id)
     
     # Write corrected transcript with specific content
-    corrected_transcript={"schema_version":"transcript-v1","segments":[{"speaker":"SPEAKER_00","start":0,"end":1,"source_text":"Madlanga Commission hearing"}],"warnings":[]}
+    corrected_transcript={"schema_version":"transcript-v1","segments":[{"speaker":"SPEAKER_00","start":0,"end":1,"source_text":"Parliament debated the municipal election"}],"warnings":[]}
     atomic_write_json(job_dir/"analysis/transcript_en.json",corrected_transcript)
     
     atomic_write_json(job_dir/"analysis/azure_diarization.json",normalize(RAW))
@@ -146,7 +146,7 @@ def test_domain_classification_and_context_rebuilt_from_corrected_transcript(tmp
     
     # Verify classification contains content from corrected transcript
     # Domain classifier lowercases text, so check evidence field
-    assert "madlanga" in json.dumps(classification).lower() or "commission" in json.dumps(classification).lower()
+    assert "parliament" in json.dumps(classification).lower() or "election" in json.dumps(classification).lower()
 
 
 def test_azure_transcription_not_rerun_when_completed(tmp_path):

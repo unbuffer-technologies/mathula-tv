@@ -918,7 +918,7 @@ def _apply_source_specific_identity_expansion(
         # that extends that same root, allowing normal isiZulu prefixes and
         # suffixes around the root to remain untouched.
         # Configuration order is editorial preference order.  The reviewed
-        # Madlanga profile intentionally lists ``Khomishini kaMadlanga`` first.
+        # profile for an institution intentionally lists its preferred form first.
         shortest_specific = specific_forms[0]
         expansions: list[tuple[str, str, str]] = []
         for generic in generic_forms:

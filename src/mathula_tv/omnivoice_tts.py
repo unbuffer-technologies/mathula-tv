@@ -32,6 +32,7 @@ import soundfile as sf
 
 from . import omnivoice_duration as od
 from . import abbreviations
+from . import reference_library
 
 CLIP_MIN_S = 3.0
 CLIP_MAX_S = 9.0
@@ -39,6 +40,8 @@ NAME_SIMILARITY = 0.8        # how alike (spelt as the voice would say them) a n
 NAME_SIMILARITY_ONE_WORD = 0.85
 NAME_SIMILARITY_LONG = 0.65          # a long name (NAME_LONG_LETTERS letters or more) said alone: an unrelated word is almost never this alike to it, and the recogniser's guesses at a long place name are far from it ("Likuhuli" and "Iguruleni" for Ekurhuleni: 0.67, 0.74)
 NAME_LONG_LETTERS = 8
+ABSORBED_MAX_WORDS = 3               # a name the recogniser heard as this many words or fewer is restored over them (restore)
+ABSORBED_SOUND_MIN = 0.40            # and the words, run together, sound at least this much like the corrected name (a guard against a correction that is not a respelling)
 SOURCE_CLARITY_MIN = 0.10            # a name the aligner hears in the speaker's own saying at less than this (mean confidence of its letters) is not primed from it: the speaker mumbled it ("nineteen ninety four" 0.04, the five of "engu-five" 0.04-0.07, the clear ones 0.2-0.8), and a primer is copied as it is; the dictionary's respelling says it instead
 NAME_TOKEN_MIN = 0.4                 # in a name of several words, each word must be heard in the word of the source it is laid against: "Omphile Maotwe EFF" matched "Mpile Maudwe is" at 0.83 as a whole and its last word, EFF, matched "is" at 0.00 (prod-y1 0:10: the primer was the name and the English word "is", labelled EFF)
 NAME_SKELETON_MIN = 0.6              # a name that passes only by the lowered bars must also share this much of its consonants with the word heard
@@ -194,9 +197,12 @@ class ReferenceBank:
         self.min_clarity = SOURCE_CLARITY_MIN              # 0 keeps every name the speaker says
         self.aligner: Any = None                          # (text, mono audio, rate) -> timed words with letters (source_align.shared_aligner): where a name the speaker says falls in their audio, from its spelling
         self.known_names: list[list[str]] = []          # the job's own names (its pronunciation research): "Canny" alone is the start of "Canny Maphanga"
+        self.listed_names: set[str] = set()              # the names the ENGLISH phase listed (glossary do_not_translate, context ledger, pronunciation research), each word as a sound key: when there are any, a capitalised word of the Zulu text is a name only if it is one of them (or a word the job restored in the source)
         self._candidates = self._build(words, speaker_of_raw)
         self._pace = self._speaker_pace(self._candidates, words, speaker_of_raw)
         self._tone: tuple[np.ndarray, float] | None = None
+        self.library_folder: Path | None = None
+        self.external: list[dict[str, Any]] = []          # clips of the speaker's voice fetched from another recording (reference_library): never chosen on their own, only when pinned
 
     @staticmethod
     def _speaker_pace(candidates: Sequence[Mapping[str, Any]], words: Sequence[Mapping[str, Any]] = (), speaker_of_raw: Mapping[str, str] | None = None) -> dict[str, float]:
@@ -250,13 +256,25 @@ class ReferenceBank:
         if audio is None:
             raise FileNotFoundError(f"no source audio found for corpus {root.name} under {jobs}")
         bank = cls(transcript.get("words") or [], speaker_of_raw, audio, cache_dir=root / "omnivoice_refs")
+        bank.external, bank.library_folder = reference_library.load(root), reference_library.library_dir(root)
         try:
             research = json.loads((root / "pronunciation_research.json").read_text(encoding="utf-8"))
             for entry in research.get("accepted_corrections") or []:
                 tokens = [t for t in re.split(r"\s+", str(entry.get("canonical_text") or "")) if len(t) >= 3 and t[0].isupper()]
                 if len(tokens) > 1 and str(entry.get("entity_type") or "") == "person":
                     bank.known_names.append(tokens)
+                bank.list_names([entry.get("canonical_text"), *(entry.get("aliases") or [])])
         except (OSError, ValueError):
+            pass
+        try:
+            glossary = json.loads((root / "native_dub" / "zulu_terminology_glossary.json").read_text(encoding="utf-8"))
+            bank.list_names((glossary.get("zulu_terminology_glossary") or {}).get("do_not_translate") or [])
+        except (OSError, ValueError, AttributeError):
+            pass
+        try:
+            ledger = json.loads((root / "native_dub" / "context_ledger.json").read_text(encoding="utf-8"))
+            bank.list_names([e.get("name") for e in (ledger.get("context_ledger") or {}).get("entities") or [] if isinstance(e, dict)])
+        except (OSError, ValueError, AttributeError):
             pass
         try:
             restored = json.loads((root / "native_dub" / "pass1_restored_transcript.json").read_text(encoding="utf-8"))
@@ -264,6 +282,27 @@ class ReferenceBank:
         except (OSError, ValueError):
             pass
         return bank
+
+    def absorbed_between(self, speaker_id: str, start_s: float, end_s: float) -> bool:
+        """Whether the speaker says, in this window, a name the recogniser heard as two words that pass 1 corrected (see restore): the unit's primers depend on it."""
+        return any(w.get("absorbed") and start_s - 0.05 <= float(w.get("start") or 0.0) <= end_s + 0.05
+                   and self.speaker_of_raw.get(str(w.get("raw_speaker")), str(w.get("raw_speaker"))) == speaker_id for w in self.words)
+
+    def list_names(self, names: Iterable[Any]) -> None:
+        """Put names the English phase listed (any spelling of a person, place or party: "Herman Mashaba", "Democratic Alliance (DA)") on the list the Zulu text is held to: each word of three letters or more, as a sound key."""
+        for name in names:
+            for word in re.findall(r"[A-Za-z][A-Za-z'’-]{2,}", str(name or "")):
+                key = self._sound_key(word)
+                if len(key) >= 3:
+                    self.listed_names.add(key)
+
+    def _is_listed(self, token: str, restored_keys: set[str]) -> bool:
+        """Whether a capitalised word of the Zulu text is one of the names the English phase listed, or a word the job restored in the source (a name it corrected), spelt as the dub spells it (0.85 alike, NAME_SIMILARITY_ONE_WORD:
+        "Esikhundleni" is only 0.73 like "Ekurhuleni" and is a Zulu word, not that place).  With no list at all every capitalised word stays a candidate, as before."""
+        if not self.listed_names:
+            return True
+        key = self._sound_key(token)
+        return any(SequenceMatcher(None, key, other).ratio() >= NAME_SIMILARITY_ONE_WORD for other in (self.listed_names | restored_keys))
 
     @staticmethod
     def _trim_to_segment(inside: list[Any], heard: list[str], tokens: Any) -> list[Any]:
@@ -303,6 +342,11 @@ class ReferenceBank:
                     for offset in range(i2 - i1):
                         inside[i1 + offset]["restored"] = kept[j1 + offset][1]
                         count += 1
+                elif tag == "replace" and j2 - j1 == 1 and 2 <= i2 - i1 <= ABSORBED_MAX_WORDS and kept[j1][1][:1].isupper()                         and SequenceMatcher(None, self._sound_key("".join(heard[i1:i2])), self._sound_key(kept[j1][1])).ratio() >= ABSORBED_SOUND_MIN:
+                    inside[i1]["restored"] = kept[j1][1]          # one name the recogniser heard as two words ("bronco spread" for Bronkhorstspruit, which pass 1 corrected): the first word carries the name, the others are part of it and say nothing of their own
+                    for offset in range(1, i2 - i1):
+                        inside[i1 + offset]["absorbed"] = True
+                    count += 1
         # a name the recogniser misheard that the job corrected in one place is the same name wherever it spelt it that way again (prod-s1: "Iguruleni" was restored to Ekurhuleni in the first unit and left as
         # heard in the second speaker's, 0.74 alike to Ekurhuleni, under the bar for one word, so the second speaker's Ekurhuleni was never primed)
         respelt: dict[str, set[str]] = {}
@@ -321,7 +365,7 @@ class ReferenceBank:
     @staticmethod
     def _said(word: Mapping[str, Any]) -> str:
         """What the speaker said in this word, as the job restored it, else as the recogniser heard it."""
-        return str(word.get("restored") or word["text"])
+        return "" if word.get("absorbed") else str(word.get("restored") or word["text"])
 
     @staticmethod
     def _build(words: Sequence[Mapping[str, Any]], speaker_of_raw: Mapping[str, str]) -> list[dict[str, Any]]:
@@ -450,10 +494,12 @@ class ReferenceBank:
             return []
         found: list[dict[str, Any]] = []
         runs = []
+        restored_keys = {self._sound_key(w["restored"]) for w in self.words if w.get("restored") and str(w["restored"])[:1].isupper()} if self.listed_names else set()
         for run in self.dub_name_runs(text):                 # a word the listener decided is not copied from the speaker splits the run: the others are still names
             part: list[str] = []
             for token in run:
-                if token.casefold() in self.not_primed:
+                unlisted = bool(self.listed_names) and token[:1].isupper() and not is_acronym(token) and token.lower() not in NUMBER_WORDS and not self._is_listed(token, restored_keys)          # the English phase did not list it: a Zulu word that begins a sentence, not a name
+                if token.casefold() in self.not_primed or unlisted:
                     if part:
                         runs.append(part)
                     part = []
@@ -485,6 +531,8 @@ class ReferenceBank:
                             window = words[j: j + n]
                             if any(window[k + 1][0] != window[k][0] + 1 for k in range(n - 1)):
                                 continue
+                            if window[0][1].get("absorbed") or (j + n < len(words) and words[j + n][1].get("absorbed") and words[j + n][0] == window[-1][0] + 1):
+                                continue                                                  # a name heard as two words is matched whole, never by its first word alone or from its second
                             inside = None
                             counted = [numeral_words(self._said(w)) if figure else self._said(w) for _, w in window]
                             if n > length and length > 1:
@@ -499,6 +547,8 @@ class ReferenceBank:
                     needed = NAME_SIMILARITY if length > 1 else (NAME_SIMILARITY_LONG if len(key) >= NAME_LONG_LETTERS else NAME_SIMILARITY_ONE_WORD)
                     if figure:
                         needed = max(needed, NUMBER_SIMILARITY)
+                    if length == 1 and best_at is not None and all(w.get("restored") for _, w in best_at):
+                        needed = max(needed, NAME_SIMILARITY_ONE_WORD)         # the lowered bar is for the recogniser's far-off GUESSES; a word the job has corrected is a clean spelling of the name, and a dub word only 0.73 like it is another word (job b0656945: the sentence's first word "Esikhundleni" took the speaker's "Ekurhuleni" and the dub said "Ekurhuleni")
                     if best_at is None or best < needed or (length == 1 and len(key) < 4 and not tokens[0].isupper()):
                         continue
                     if length == 1 and best < NAME_SIMILARITY_ONE_WORD and SequenceMatcher(None, self._skeleton(key), self._skeleton(self._sound_key(best_counted))).ratio() < NAME_SKELETON_MIN:
@@ -548,7 +598,7 @@ class ReferenceBank:
             return None
         key = self._sound_key(" ".join(match["tokens"]))
         n = int(match["last"]) - int(match["first"]) + 1
-        needed = NAME_SIMILARITY if len(match["tokens"]) > 1 else (NAME_SIMILARITY_LONG if len(key) >= NAME_LONG_LETTERS else NAME_SIMILARITY_ONE_WORD)
+        needed = NAME_SIMILARITY if len(match["tokens"]) > 1 else NAME_SIMILARITY_ONE_WORD          # a saying borrowed from elsewhere is a corrected or spelt-alike word (below): a clean spelling, held to the strict bar
         words = [(i, w) for i, w in enumerate(self.words) if not w.get("overlap") and self.speaker_of_raw.get(str(w.get("raw_speaker")), str(w.get("raw_speaker"))) == speaker_id]
         best: tuple[float, tuple[int, int]] | None = None
         for j in range(0, len(words) - n + 1):
@@ -736,7 +786,7 @@ class ReferenceBank:
         audio = np.concatenate([part for piece in pieces for part in (piece, gap)] + [head])
         return Reference(wav=wav_bytes(audio, rate), text=" ".join(texts + [base.text]), seconds=len(audio) / rate, start_s=base.start_s, end_s=base.end_s, speaker=base.speaker)
 
-    def ranked(self, speaker_id: str, start_ms: int, end_ms: int, per_unit: bool | None = None) -> list[dict[str, Any]]:
+    def ranked(self, speaker_id: str, start_ms: int, end_ms: int, per_unit: bool | None = None, first: float | None = None) -> list[dict[str, Any]]:
         """The clips to clone for a unit, best first.  The person talking in the unit's window is who is cloned (a merged label cannot give the wrong voice: the speaker of the best clip inside the window, else the
         unit's own label), and the clip is that person's BEST clip anywhere in the job, so they have one voice and one pace in every turn.  The unit's own window used to decide the clip, and every turn had its
         own reference and its own pace: the second speaker's 3.7 s turn held only a 3.6 s clip at 3.57 words/s (their usual is 2.75) and came out at 21 characters a second against 14 in their other turns (prod-s1).
@@ -751,13 +801,22 @@ class ReferenceBank:
             mine = sorted((c for c in self._candidates if c["speaker"] == talking), key=lambda c: self._unit_key(talking, c, start, end, here))
         else:
             mine = sorted((c for c in self._candidates if c["speaker"] == talking), key=lambda c: self._rank_key(talking, c))
+        pinned = self.reference_overrides.get(talking)
+        library = next((e for e in self.external if pinned is not None and abs(float(e["start"]) - pinned) < 0.06 and e.get("speaker") == talking), None)
+        if library is not None:                                                    # the listener pinned a clip fetched from another recording of this speaker's voice
+            mine = [library] + mine
         middle = (start + end) / 2.0
         others = sorted((c for c in self._candidates if c["speaker"] != talking), key=lambda c: (abs((c["start"] + c["end"]) / 2.0 - middle) + (0.0 if c["speaker"] == speaker_id else 25.0), -self._score(c)))
+        wanted = next((c for c in [*self._candidates, *self.external] if first is not None and abs(float(c["start"]) - float(first)) < 0.06), None)
+        if wanted is not None:                                                     # the agent chose this clip for the unit's window (unit_references.json): it comes first, the rest follow in their order
+            return [wanted] + [c for c in mine + others if c is not wanted]
         return mine + others
 
     def _quality(self, c: Mapping[str, Any]) -> dict[str, Any] | None:
         """The measures of a candidate clip (reference_quality.measure: pauses, steadiness, noise, clipping, and the forced aligner's fidelity: how well it hears the clip's own transcript), kept on disk
         beside the clips; None when there is no aligner to measure fidelity with."""
+        if c.get("external"):
+            return c.get("quality")                           # measured when the clip was fetched
         if self.aligner is None:
             return None
         key = f"{float(c['start']):.2f}-{float(c['end']):.2f}"
@@ -848,8 +907,10 @@ class ReferenceBank:
 
     def _rank_key(self, speaker_id: str, c: Mapping[str, Any]) -> tuple[Any, ...]:
         """How a speaker's clips are put in order (smallest first), every clip in the one list: the clip the listener chose; then the old score's order (_score, best first), except for a speaker whose best-liked
-        clip is quicker than REFERENCE_PACE_CEILING: for them the SLOWEST clip first, by letters a second.  The voice copies its reference's pace, and nothing is pinned per unit any more, so the reference sets the speaking pace of the whole dub.  A clip's pace is its transcript's letters over its seconds, so it is only believed where the transcript is what is said: a clip the aligner hears under
-        REFERENCE_TRUST of the speaker's best comes after the believed ones (the second speaker's slowest 'clip', 5.1 letters a second, was a mis-heard line at fidelity 0.55).  Nothing is dropped."""
+        clip is quicker than REFERENCE_PACE_CEILING: for them the clips that are not too quick come first, in the old score's order, and the ones that are too quick come after them, slowest first.  The voice copies its reference's pace
+        AND its pauses, and nothing is pinned per unit any more, so the reference sets the speaking pace of the whole dub.  A clip's pace is its transcript's letters over its seconds, so it is only believed where the transcript is what is said: a clip the aligner hears under
+        REFERENCE_TRUST of the speaker's best comes after the believed ones (the second speaker's slowest 'clip', 5.1 letters a second, was a mis-heard line at fidelity 0.55).  Nothing is dropped.
+        Job b0656945: the SLOWEST clip first picked the speaker's most hesitant one (8.3 letters a second, four pauses, fluency 0.38: the pauses are what made it slow; the speaker says 12.8 letters a second between them), and the dub dragged."""
         chosen = self.reference_overrides.get(speaker_id)
         if chosen is not None and abs(float(c["start"]) - chosen) < 0.06:
             return (-2, 0.0, 0.0, 0.0, c["start"])
@@ -858,7 +919,10 @@ class ReferenceBank:
             return (0, 0.0, 0.0, -self._score(c), c["start"])
         fidelity = self._fidelity(c)
         believed = 0 if fidelity >= self.REFERENCE_TRUST * best else 1
-        return (believed, round(self._letters_a_second(c), 1), -fidelity, -self._score(c), c["start"])
+        pace = round(self._letters_a_second(c), 1)
+        if pace <= self.REFERENCE_PACE_CEILING:                          # a clip that is not too quick is chosen as any speaker's is: the old score (clear, FLUENT, the speaker's usual pace)
+            return (believed, 0, 0.0, -self._score(c), c["start"])
+        return (believed, 1, pace, -fidelity, -self._score(c), c["start"])        # only the clips that ARE too quick are put slowest first, after those that are not
 
     PAUSE_CLIPS = 40                      # the longest clips of the speaker, looked at for their pauses
     PAUSE_MIN_RUNS = 8                    # fewer pauses than this say nothing about the speaker
@@ -937,6 +1001,8 @@ class ReferenceBank:
         return (new_start, new_end) if new_end - new_start <= CLIP_MAX_S + 0.3 else (start, end)
 
     def as_reference(self, chosen: Mapping[str, Any]) -> Reference:
+        if chosen.get("external"):                                                  # cut and snapped when it was fetched, from another recording: its times are not times of this job's audio
+            return Reference(wav=self._clip(chosen["start"], chosen["end"]), text=chosen["text"], seconds=float(chosen["end"]) - float(chosen["start"]), start_s=float(chosen["start"]), end_s=float(chosen["end"]), speaker=chosen["speaker"])
         start, end = self.snap(chosen["start"], chosen["end"], float(chosen.get("prev_end", chosen["start"] - 0.3)), float(chosen.get("next_start", chosen["end"] + 0.3)))
         return Reference(wav=self._clip(start, end), text=chosen["text"], seconds=end - start, start_s=start, end_s=end, speaker=chosen["speaker"])
 
@@ -945,7 +1011,21 @@ class ReferenceBank:
         return Reference(wav=self._clip(chosen["start"], chosen["end"]), text=chosen["text"], seconds=chosen["end"] - chosen["start"],
                          start_s=chosen["start"], end_s=chosen["end"], speaker=chosen["speaker"])
 
+    def reference_at(self, clip_start: float) -> Reference:
+        """The clip that starts at this second, one of the job's own or one fetched from another recording of the speaker (the way ``pick`` makes it), else LookupError."""
+        found = next((c for c in [*self._candidates, *self.external] if abs(float(c["start"]) - float(clip_start)) < 0.06), None)
+        if found is None:
+            raise LookupError(f"no reference clip starts at {clip_start}")
+        return Reference(wav=self._clip(found["start"], found["end"]), text=found["text"], seconds=found["end"] - found["start"],
+                         start_s=found["start"], end_s=found["end"], speaker=found["speaker"])
+
     def _clip(self, start: float, end: float) -> bytes:
+        if start >= reference_library.EXTERNAL_BASE:
+            found = next((e for e in self.external if abs(float(e["start"]) - start) < 0.06), None)
+            data = reference_library.clip_bytes(self.library_folder, found) if found is not None and self.library_folder is not None else None
+            if data is None:
+                raise LookupError(f"the library clip at {start:.0f} s is not on disk")
+            return data
         cached = self.cache_dir / f"{int(start * 1000)}_{int(end * 1000)}.wav" if self.cache_dir else None
         if cached is not None and cached.is_file():
             return cached.read_bytes()
@@ -1588,6 +1668,15 @@ def pick_take(scores: Sequence[Mapping[str, Any]]) -> int:
         return min(range(len(scores)), key=lambda t: scores[t]["score"])
     stretched = stretched_draws(scores)
     kept = [t for t in range(len(scores)) if not stretched[t]] or list(range(len(scores)))          # a draw that said a name far longer than the others is set aside (stretched_draws)
+    holes = [sum(1 for kind, _ in (scores[t].get("defects") or []) if kind == "hole_in_word") for t in kept]
+    kept = [t for t, n in zip(kept, holes) if n == min(holes)]          # a silence of 0.15 s or more inside a word is not enunciation but a break in the speech (job 91448aa3 1:04, "ezidingekayo."): the draws with the fewest are the only ones left to choose from, before the join marks below (a few ms of exact zeros, of unknown audibility) are looked at
+    settled = [t for t in kept if not scores[t].get("later")]
+    kept = settled or kept          # a repair take that did not mend a span is not used for it: the span stays as the first takes made it (a clean span is not changed by a take made for another)
+    clean = [t for t in kept if not any(kind == "splice_gap" for kind, _ in scores[t].get("defects") or [])]
+    kept = clean or kept
+    paused = [t for t in kept if not scores[t].get("lost_pause")]
+    kept = paused or kept          # a draw whose mix could not end a name into the pause the host makes after it (the primed track ran the name into the next word) is set aside: the comma's pause is gone and the next words run on, a join artifact and not enunciation
+    # a draw whose name mix cut a word short and left exact zeros (draw_defects splice_gap) is set aside too: a join artifact, not a matter of enunciation (job 498abe36 0:47, "esihlanganisa | i-ActionSA")
     if all(scores[t].get("clarity") is not None for t in kept):
         return max(kept, key=lambda t: (float(scores[t]["clarity"]), float(scores[t].get("name_s") or 0.0), -float(scores[t]["score"])))
     return max(kept, key=lambda t: (float(scores[t].get("name_s") or 0.0), -float(scores[t]["score"])))
@@ -1824,6 +1913,8 @@ MIX_MIN_FADE_S = 0.03          # the shortest cross-fade, in a silence too short
 MIX_EXTEND_WORDS = 2           # a stretch with no quiet pair beside it takes the next word too, at most this many times a side
 MIX_ONSET_S = 0.04             # where the next word has no room beside the name, a join is made this far into it, past its first sound
 MIX_PAUSE_KEEP_S = 0.04        # a pause is shortened to this at the least
+MIX_PAUSE_JOIN_DB = -8.0       # the primed track must be at least this far under its speech where the name's tail is faded out, or the name is still sounding there and the pairing of quiet points is used
+MIX_HOST_PAUSE_S = 0.15        # the host pausing this long after a name (the comma of "e-Tshwane, nakwezinye") is the sentence's own pause: the name ends into it and it is kept whole, with the next word after it the host's own (job 498abe36 live-6 0:12: the join was made inside the next word, from a primed track that ran the name into it, and the pause was gone)
 MIX_MIN_ENV_CORR = 0.4         # a join with speech in both tracks whose loudness shapes agree less than this is not the same moment of the words (prod-y8 unit 2, after i-ActionSA: 0.20, and the listener heard "izalwa" for yazalwa); every other join of that job was 0.54-0.98
 MIX_SPEECH_AT_JOIN = 0.25      # the level at a join, against the track's speech level, from which there is speech there to compare (a join in a pause has nothing to disagree about)
 
@@ -2102,6 +2193,35 @@ def mix_word_run(part: np.ndarray, rate: int, times: Sequence[Mapping[str, Any] 
                 return (best[1], best[2], best[3])
         return None
 
+    def pause_join() -> tuple[int, int, int] | None:
+        """The comma belongs to the next word: where the host pauses after the name, the primed name's tail is faded into the start of that pause and the pause and the next word are the host's own.  (Pairing the pause
+        with a closure inside the next word of a primed track that ran the name straight into it kept none of the pause and gave the next words their primed speed.)  The primed point is the first quiet one after the
+        name's edge, short of the next word; None where the host does not pause, or the primed track has no quiet point there (the pairing of quiet points is then used)."""
+        if (float(wa["start"]) - h_n1) < MIX_HOST_PAUSE_S:
+            return None
+        fade = int(MIX_MIN_FADE_S * rate)
+        half_fade = fade / 2 / rate
+        hop = int(0.005 * rate)
+
+        def level_at(audio: np.ndarray, speech: float, at: int) -> float:
+            return 20.0 * np.log10(max(float(np.sqrt(np.mean(audio[at: at + hop].astype(np.float64) ** 2))) / max(speech, 1e-9), 1e-5))
+
+        at, end = int((h_n1 + MIX_NAME_MARGIN_S + half_fade) * rate), min(int((float(wa["start"]) - MIX_NAME_MARGIN_S) * rate), len(part) - hop)
+        c_h = None
+        while at <= end:                                                     # the host's pause: from the start of its quiet, so the pause after the join is the host's own, whole
+            if level_at(part, h_speech, at) <= MIX_VALLEY_DB:
+                c_h = at + hop // 2
+                break
+            at += hop
+        if c_h is None:
+            return None
+        s_from = s_n1 + MIX_NAME_MARGIN_S + half_fade                        # the primed name's tail fades out here, in whatever quiet the primed track has after it (a pause, or the dip before the next word it ran the name into), short of the next word's first sound
+        s_to = max(s_from + 0.02, min(float(sa["start"]) + 0.01, s_n1 + 0.12))
+        c_s = _quietest(snippet, rate, s_from, s_to)
+        if c_s / rate - half_fade < s_n1 + MIX_NAME_MARGIN_S or level_at(snippet, s_speech, max(0, c_s - hop // 2)) > MIX_PAUSE_JOIN_DB:
+            return None
+        return (c_h, c_s, fade)
+
     def weak(found: tuple[int, int, int] | None) -> bool:
         """A pair of quiet points that exists but is not the same moment of the words: speech in both tracks there, and their loudness shapes disagree.  It is treated as no pair, so the next word is taken and the join made after it."""
         if not found:
@@ -2109,7 +2229,10 @@ def mix_word_run(part: np.ndarray, rate: int, times: Sequence[Mapping[str, Any] 
         probe = sync_join(part, found[0], snippet, found[1], rate, found[2])
         return min(float(probe["level_host"]), float(probe["level_snippet"])) >= MIX_SPEECH_AT_JOIN and float(probe["env_corr"]) < MIX_MIN_ENV_CORR
 
-    found_before, found_after = join_between("before"), join_between("after")
+    found_before = join_between("before")
+    paused = pause_join()
+    found_after = paused or join_between("after")
+    host_pause_s = float(wa["start"]) - h_n1
     if (found_after is None or weak(found_after)) and extend > 0 and last + 2 < len(times) and s_last + 2 < len(snippet_times) and times[last + 2] and snippet_times[s_last + 2]:          # the host's word index and the primed sentence's are different counts (the host carries the lead sentences): each is checked against its own list
         return mix_word_run(part, rate, times, first, last + 1, snippet, snippet_times, s_first, s_last + 1, opens_sentence, sync, notes, extend - 1)          # no quiet pair after the name (the voice ran it into the next word): the next word is taken too, and the join is made after it
     if found_before is None and not opens_sentence and extend > 0 and first >= 2 and s_first >= 2 and times[first - 2] and snippet_times[s_first - 2]:
@@ -2168,7 +2291,7 @@ def mix_word_run(part: np.ndarray, rate: int, times: Sequence[Mapping[str, Any] 
         else:
             moved.append({**t, "start": float(t["start"]) + delta, "end": float(t["end"]) + delta})
     if notes is not None:
-        notes.append({"words": [first, last], "synced": sync, "longer_ms": round(1000.0 * asked / rate), "pauses_out_ms": round(1000.0 * squeezed / rate), "joins": [{"side": j["side"], "level_host": j["level_host"], "level_snippet": j["level_snippet"], "env_corr": j["env_corr"], "wave_corr": j["wave_corr"],
+        notes.append({"words": [first, last], "synced": sync, "host_pause_s": round(host_pause_s, 3), "pause_joined": bool(paused), "longer_ms": round(1000.0 * asked / rate), "pauses_out_ms": round(1000.0 * squeezed / rate), "joins": [{"side": j["side"], "level_host": j["level_host"], "level_snippet": j["level_snippet"], "env_corr": j["env_corr"], "wave_corr": j["wave_corr"],
                                                                          "lag_ms": round(1000.0 * int(j["lag"]) / rate, 1), "applied": bool(sync and j["applied"]),
                                                                          "host_s": round((c_hl if j["side"] == "before" else c_hr) / rate, 3), "primed_s": round((c_sl if j["side"] == "before" else c_sr) / rate, 3),
                                                                          "fade_ms": round(1000.0 * (wl if j["side"] == "before" else wr) / rate)} for j in joins]})
@@ -2332,6 +2455,12 @@ class OmniVoiceTTSBackend:
                 self._banks[key].reference_overrides = {str(k): float(v) for k, v in chosen.items()}
             except (OSError, ValueError, IndexError, TypeError):
                 pass
+            if (os.environ.get("OMNIVOICE_AUTO_PIN") or "1").strip().lower() not in {"0", "false", "no", "off"}:
+                try:                                       # a speaker who is a saved person (recognised by voice) is pinned to that person's preferred clip, once, unless the listener pinned one (reference_library.auto_pin)
+                    for made in reference_library.auto_pin(Path(job_root), self._banks[key]):
+                        print(f"[reference] {made['speaker']} is {made['person']} (voice match {made['score']}): " + (f"pinned their preferred clip {made['clip']}" if made.get("clip") else "no preferred clip saved"), flush=True)
+                except Exception as exc:                   # noqa: BLE001 - recognising a person is an improvement, never a reason a job cannot open
+                    print(f"[reference] no automatic pin: {str(exc)[:160]}", flush=True)
             try:                                           # the listener's ear: words said from the dictionary, not copied from the speaker (work/primer_exclusions.json: {"words": {"eff": {"reason": ...}}})
                 path = Path(job_root).parents[2] / "primer_exclusions.json"
                 self._banks[key].not_primed = frozenset(str(w).casefold() for w in (json.loads(path.read_text(encoding="utf-8")).get("words") or {}))
@@ -2356,9 +2485,75 @@ class OmniVoiceTTSBackend:
         except Exception:                      # noqa: BLE001 - a primer is an improvement, never a reason a unit cannot be spoken
             return [None] * len(spans)
 
+    UNIT_REFERENCES = "unit_references.json"
+
+    @classmethod
+    def unit_references_path(cls, job_root: Path | str) -> Path:
+        return Path(job_root).parents[2] / cls.UNIT_REFERENCES
+
+    def _unit_reference_ranges(self, job_root: Path | str | None, speaker_id: str) -> list[dict[str, Any]]:
+        """The windows of this speaker for which the agent chose a reference clip (work/unit_references.json: {corpus id: {speaker: [{from_ms, to_ms, clip_start}]}}), read again when the file changes."""
+        if job_root is None:
+            return []
+        try:
+            path = self.unit_references_path(job_root)
+            info = path.stat()
+            stamp = (info.st_mtime_ns, info.st_size)
+        except (OSError, IndexError):
+            return []
+        cache = self.__dict__.setdefault("_unit_reference_cache", {})
+        if cache.get(str(path), (None, None))[0] != stamp:
+            try:
+                cache[str(path)] = (stamp, json.loads(path.read_text(encoding="utf-8")))
+            except (OSError, ValueError):
+                cache[str(path)] = (stamp, {})
+        data = cache[str(path)][1]
+        return [r for r in ((data.get(Path(job_root).name) or {}).get(str(speaker_id)) or []) if isinstance(r, dict)]
+
+    def unit_reference_start(self, group: Mapping[str, Any], job_root: Path | str | None) -> float | None:
+        """The clip (its start second) the agent chose for the window this group lies in, or None: the group is inside a chosen window when its middle is."""
+        start = int(group.get("start_ms") or 0)
+        end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
+        middle = (start + end) / 2.0
+        for r in self._unit_reference_ranges(job_root, str(group.get("speaker_id") or "")):
+            try:
+                if float(r["from_ms"]) <= middle <= float(r["to_ms"]):
+                    return float(r["clip_start"])
+            except (KeyError, TypeError, ValueError):
+                continue
+        return None
+
+    def set_unit_reference(self, job_root: Path | str, speaker_id: str, from_ms: int, to_ms: int, clip_start: float | None) -> None:
+        """Choose (clip_start) or clear (None) the reference clip of one speaker for a window: an earlier choice that overlaps the window is replaced."""
+        path = self.unit_references_path(job_root)
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+        mine = data.setdefault(Path(job_root).name, {}).setdefault(str(speaker_id), [])
+        mine[:] = [r for r in mine if not (float(r["from_ms"]) < to_ms and from_ms < float(r["to_ms"]))]
+        if clip_start is not None:
+            mine.append({"from_ms": int(from_ms), "to_ms": int(to_ms), "clip_start": round(float(clip_start), 2)})
+            mine.sort(key=lambda r: r["from_ms"])
+        if not mine:
+            data[Path(job_root).name].pop(str(speaker_id), None)
+        if not data.get(Path(job_root).name):
+            data.pop(Path(job_root).name, None)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(data, indent=1), encoding="utf-8")
+        temp.replace(path)
+        self.__dict__.setdefault("_unit_reference_cache", {}).pop(str(path), None)          # read again, whatever the file's timestamp says
+
     def reference_for(self, group: Mapping[str, Any], job_root: Path | str | None) -> Reference:
         start = int(group.get("start_ms") or 0)
         end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
+        chosen = self.unit_reference_start(group, job_root)
+        if chosen is not None:                                  # the agent's choice for this window: a clip of the speaker whose pace suits the turn
+            try:
+                return self.bank_for(job_root).reference_at(chosen)
+            except LookupError:
+                pass
         return self.bank_for(job_root).pick(str(group.get("speaker_id") or ""), start, end)
 
     def plan(self, group: Mapping[str, Any], voice_info: Mapping[str, Any], job_root: Path | str | None) -> tuple[list[str], list[int]]:
@@ -2483,7 +2678,7 @@ class OmniVoiceTTSBackend:
 
         bank = self.bank_for(job_root)
         ranked = bank.ranked(str(group.get("speaker_id") or ""), int(group.get("start_ms") or 0),
-                             int(group.get("source_end_ms") or (int(group.get("start_ms") or 0) + int(group.get("source_span_ms") or 0))))
+                             int(group.get("source_end_ms") or (int(group.get("start_ms") or 0) + int(group.get("source_span_ms") or 0))), first=self.unit_reference_start(group, job_root))
         unit_speed = self.unit_speed(group, job_root)
         clip_edges = (float(ranked[0]["start"]), float(ranked[0]["end"]))          # a draw the listener committed belongs to the clip as the Studio names it (the clip's own edges), not to where this render snaps them to the quiet: the lookup by the snapped edges missed by 0.06 s and no commit ever applied
         tone, delta = bank.room_tone()
@@ -2501,6 +2696,7 @@ class OmniVoiceTTSBackend:
         take_count = [0]                                                 # which take this is: every take is a draw of its own, and the same one every time
         join_notes: list[dict[str, Any]] = []
         pin_notes: list[dict[str, Any]] = []
+        lost_pauses: list[tuple[int, int]] = []          # (take, span) where the host paused after a name and the mix could not end the name into that pause: the pause is gone and the next words run on (job 498abe36 live-6 0:12)
         first_pass: dict[Any, Any] = {}                                    # the unprimed pass of the cluster, made by the first draw and shared by the others
         raw_notes: list[dict[str, Any]] = []                              # the primed sentences the names were cut from, exactly as the voice made them (the studio plays them)
 
@@ -2648,6 +2844,8 @@ class OmniVoiceTTSBackend:
                                 if out is not None:
                                     (audio_now, times_now), swapped = out, swapped + 1
                             redone += swapped
+                            if any(float(n.get("host_pause_s") or 0.0) >= MIX_HOST_PAUSE_S and not n.get("pause_joined") for n in mix_notes) and (take_no, index) not in lost_pauses:
+                                lost_pauses.append((take_no, index))
                             pin_notes.append({"span": index, "sentence": text_s[:40], "lead": bool(before), "follow": bool(after), "names_swapped": swapped, "mix": mix_notes})
                         if redone:
                             parts[index], words_by_span[index] = audio_now, times_now
@@ -2747,7 +2945,9 @@ class OmniVoiceTTSBackend:
                     before = next((w for w in reversed(word_times[n_lead:-n_follow]) if w), None)
                     if after and before:                                           # the span's last word is cut off at the quiet after it; the word the model said after it goes
                         end_word, start_next = float(before["end"]) - shift, float(after["start"]) - shift          # the aligner's edges: where to look, not where the sound is
-                        by, real = "words", vt.locate_tail(core, rate, float(before["start"]) - shift, start_next)
+                        from .speech_density import text_syllables
+
+                        by, real = "words", vt.locate_tail(core, rate, float(before["start"]) - shift, start_next, last_word_syllables=text_syllables(str(sent_words[index][len(sent_words[index]) - n_follow - 1]) if len(sent_words[index]) > n_follow else ""))
                         if real:                                                       # the sound's own end and the next word's own onset, from the signal
                             by, end_word, start_next = "signal", real["speech_end_s"], real["next_onset_s"]
                         low, high = min(end_word, start_next) - 0.03, max(end_word, start_next) + 0.03
@@ -2830,6 +3030,7 @@ class OmniVoiceTTSBackend:
             for index, scored in enumerate(scores):                          # how long the voice said the names of each span in this take (the primed sentences the names come from)
                 scored["names"] = [n for note in raw_notes if note["span"] == index and note["take"] == take_no for n in note.get("names") or []]
                 scored["name_s"] = round(sum(float(n["s"]) for n in scored["names"]), 3)
+                scored["lost_pause"] = (take_no, index) in lost_pauses
                 scored["clarity"] = round(sum(float(n["clarity"]) for n in scored["names"]) / len(scored["names"]), 3) if scored["names"] and all(n.get("clarity") is not None for n in scored["names"]) else None
             notes.append(info)
             return cores, scores, rate, float(answer.get("gpu_s") or 0.0)
@@ -2865,19 +3066,26 @@ class OmniVoiceTTSBackend:
             wanted_takes = max(wanted_takes, vt.MAX_TAKES)          # draws are made by hand: the Studio asks for all of them, a run makes one (and the later take the listener committed, if any)
         for _ in range(wanted_takes):
             takes.append(take(reference))
-        if self.repair_defects and len(takes) == 1:
-            mine_to_repair = [i for i in range(len(spans)) if pinned[i] is None and primers[i] is None and not (retakes is not None and i in retakes) and not dr.retake_for(marked, spans[i], *clip_edges)]          # spans the listener has not chosen a draw for, with no name in them
-            fewest = {i: len(takes[0][1][i].get("defects") or []) for i in mine_to_repair}
-            while len(takes) < vt.MAX_TAKES and any(fewest[i] > 0 for i in mine_to_repair):          # a hole inside a word, a dragged-out word: another take of the unit, at most MAX_TAKES in all, never a loop
+        if self.repair_defects:
+            def hitches(scored: Mapping[str, Any], i: int) -> int:
+                """The marks against a take of span i that the ear hears as a break: a silence inside a word, and (in a span with no name in it: the ear picks the saying of a name) a word dragged out."""
+                kinds = ("hole_in_word",) if primers[i] is not None else ("hole_in_word", "stretched_word")
+                return sum(1 for kind, _ in (scored.get("defects") or []) if kind in kinds)
+
+            mine_to_repair = [i for i in range(len(spans)) if pinned[i] is None and not (retakes is not None and i in retakes) and not dr.retake_for(marked, spans[i], *clip_edges)]          # spans the listener has not chosen a draw for
+            fewest = {i: min(hitches(t[1][i], i) for t in takes) for i in mine_to_repair}
+            limit = vt.MAX_TAKES if len(takes) == 1 else len(takes) + vt.REPAIR_EXTRA_TAKES          # a unit that already has its draws (it carries names) gets a few more, never more than that: the first pass of the unit is shared by those draws, so a break in a word of a span that carries no name was in every one of them (job 91448aa3 u3)
+            while len(takes) < limit and any(fewest[i] > 0 for i in mine_to_repair):          # a hole inside a word, a dragged-out word: another take of the unit that speaks it all again, a bounded number of times, never a loop
                 host_fresh.add(take_count[0])
                 takes.append(take(reference))
                 for i in range(len(spans)):
                     mine = takes[-1][1][i]
-                    count = len(mine.get("defects") or [])
+                    count = hitches(mine, i)
                     if i in fewest and fewest[i] > 0 and count < fewest[i]:
                         fewest[i] = count                                                       # this take is better for this span: it can be picked
                     else:
                         mine["score"] = round(float(mine["score"]) + 1000.0, 3)                 # the span stays as it was: it had no defect, or this take is no better
+                        mine["later"] = True
         audio, rate, starts, picks, kept, cores = build(takes)
         if raw_out is not None:
             for i in range(len(spans)):

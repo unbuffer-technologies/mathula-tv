@@ -983,40 +983,45 @@ def test_a_created_loanword_nobody_writes_is_not_remembered_and_not_offered_agai
     attestation._cache.clear()
 
 
-def test_a_measurement_says_how_many_characters_to_add_or_cut_to_fill_the_window_at_the_rate_that_text_measured():
-    from mathula_tv.dub_workbench import length_gap, spoken_chars
+def test_a_measurement_says_how_many_syllables_to_cut_or_add_at_the_rate_that_text_measured_and_keeps_the_units_breath():
+    from mathula_tv.dub_workbench import ADD_NOTE, length_gap, spoken_chars
 
     assert spoken_chars("Sawubona ~ baba [pause]") == len("Sawubona  baba ")
-    text = "a" * 100
-    from mathula_tv.dub_workbench import ADD_NOTE
-
-    assert length_gap(text, {"measured_ms": 7300, "window_ms": 10000}) == {"chars": 100, "add_about_chars": 35, "add_note": ADD_NOTE}   # 27% short: 100 x (10 / 7.3 - 1) = 37 -> 35
-    assert length_gap(text, {"measured_ms": 12000, "window_ms": 10000}) == {"chars": 100, "cut_about_chars": 15}          # past the window: 100 x (1 - 10 / 12) = 17 -> 15
-    assert length_gap(text, {"measured_ms": 9700, "window_ms": 10000}) == {"chars": 100}                                  # within 6%: no advice
+    text = "ba " * 25                                                    # 75 characters spoken, 25 syllables
+    short = length_gap(text, {"measured_ms": 7300, "window_ms": 10000})   # 2.7 s short, a breath of 1.0 s: room for 1.7 s at 292 ms a syllable = 6 syllables
+    assert short["syllables"] == 25 and short["add_about_syllables"] == 6 and short["add_note"] == ADD_NOTE and "cut_about_syllables" not in short
+    cut = length_gap(text, {"measured_ms": 12000, "window_ms": 10000})   # 2 s past the window at 480 ms a syllable: about 4, to the nearest 2
+    assert cut["cut_about_syllables"] == 4 and "add_about_syllables" not in cut
+    inside = length_gap(text, {"measured_ms": 9700, "window_ms": 10000})  # 300 ms short: inside the breath
+    assert inside["shortfall_ms"] == 300 and "leave_short" in inside and "add_about_syllables" not in inside and "cut_about_syllables" not in inside
     assert length_gap("", {"measured_ms": 1, "window_ms": 1}) == {} and length_gap(text, {}) == {}
+    assert short["syllable_budget"]["budget_about"] == 35 and short["syllables_per_s"] == 3.4
 
 
-def test_a_short_stock_line_that_leaves_under_half_a_second_is_told_to_stay_short_not_given_characters_to_add():
-    from mathula_tv.dub_workbench import LEAVE_SHORT_NOTE, length_gap
+def test_a_short_stock_line_inside_its_breath_is_told_to_stay_short_and_a_unit_at_its_budget_is_given_nothing_to_add():
+    from mathula_tv.dub_workbench import AT_BUDGET_NOTE, LEAVE_SHORT_NOTE, length_gap
 
     # prod-74 u02: "Sanibonani." measured 825 of 1120 ms (26% short) and was told "add_about_chars: 5"; it became "Sanibonani ntambama."
     gap = length_gap("Sanibonani.", {"measured_ms": 825, "window_ms": 1120})
-    assert gap == {"chars": 11, "shortfall_ms": 295, "leave_short": LEAVE_SHORT_NOTE}
-    assert "add_about_chars" not in gap
-    # the same relative gap on a long unit is still advice to add (a real shortfall), just 450 ms is the line
-    assert "add_about_chars" in length_gap("a" * 60, {"measured_ms": 3000, "window_ms": 3600})
-    # the boundary: 450 ms short leaves it be, 451 does not
-    assert "leave_short" in length_gap("a" * 20, {"measured_ms": 1000, "window_ms": 1450})
-    assert "add_about_chars" in length_gap("a" * 20, {"measured_ms": 1000, "window_ms": 1451})
-    # a cut is never affected
-    assert length_gap("a" * 20, {"measured_ms": 1500, "window_ms": 1000}) == {"chars": 20, "cut_about_chars": 5}      # 20 x (1 - 1000 / 1500) = 6.7 -> 5
-
+    assert gap["shortfall_ms"] == 295 and gap["leave_short"] == LEAVE_SHORT_NOTE
+    assert "add_about_syllables" not in gap
+    # a unit more than its breath short, with room in the budget, is still given a number to add
+    assert "add_about_syllables" in length_gap("uku " * 20, {"measured_ms": 12000, "window_ms": 20000})      # 40 syllables, 6.5 s of room beyond the breath, a budget of 70
+    # the breath is a tenth of the window, 0.3 to 1.5 s
+    assert "leave_short" in length_gap("ba " * 20, {"measured_ms": 9000, "window_ms": 10000})        # 1.0 s short of 10 s: its breath
+    # a unit already holding its budget gets nothing to add however short it is
+    full = length_gap("ba " * 50, {"measured_ms": 9000, "window_ms": 20000})                            # 50 syllables against a budget of 70: room for 20
+    assert "add_about_syllables" in full
+    dense = length_gap("ba " * 110, {"measured_ms": 9000, "window_ms": 20000})
+    assert "add_about_syllables" not in dense and dense["leave_short"] == AT_BUDGET_NOTE and dense["syllable_budget"]["reading"].startswith("packed")
+    # a cut is never affected by the breath
+    assert length_gap("ba " * 20, {"measured_ms": 1500, "window_ms": 1000})["cut_about_syllables"] == 8      # 20 syllables, 500 ms past at 75 ms a syllable: 7, to the nearest 2
 
 def test_the_agent_prompt_forbids_padding_to_fill_a_window_and_asks_for_comprehension_and_fluidity():
     from mathula_tv import dub_agent
 
     prompt = dub_agent._SYSTEM_PROMPT_TEMPLATE
-    assert "Never add a word" in prompt and "leave_short" in prompt
+    assert "Never add a word" in prompt and "leave_short" in prompt and "syllable_budget_about" in prompt and "Broadcast brevity" in prompt and "Syllable density" in prompt
     assert "Comprehension and fluidity" in prompt
     assert "ntambama" not in prompt        # a rule for the failure (padding), not for one word it showed up in
     assert "Length by grammar" in prompt and "measure_tts_batch" in prompt

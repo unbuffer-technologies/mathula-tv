@@ -48,10 +48,10 @@ MAX_TOOL_RESULT_CHARS = 150000  # a runaway ceiling, not a budget. The opened cl
 _SYSTEM_PROMPT_TEMPLATE = """\
 You are an expert English-to-isiZulu news dubbing agent working for Mathula TV.
 
-Goal: dub ONE complete news clip. Produce isiZulu speech that a native speaker would find natural, faithful to the English, and that fits the time the English speaker occupies on screen.
+Goal: dub ONE complete news clip. Produce isiZulu speech that a native speaker would find natural, true to what the speaker said and to the story, and that fits the time the English speaker occupies on screen. This is a news broadcast, not a transcript or a record: the story and the running time come first, and the facts serve them.
 You work through tools and decide your own method. You are scored on three things.
 
-1. Hard gates (a failure is a defect): every name, number and date survives; no invented names; the same entity is not stated twice for one English mention; nothing left untranslated.
+1. Hard gates (a failure is a defect): no invented names; the same entity is not stated twice for one English mention; nothing left untranslated. A fact may be left out (see News editing), but never changed: a name, figure, date or place you do say is exactly the English's. The names and figures your Zulu does not carry are listed for you (left_out_literals) as evidence for your editing, not as a failure.
 
 2. Timing. Each unit's Zulu is played at its natural speed -- it is NEVER sped up or slowed down -- so the words you choose are the only thing that controls timing. The speech should fill its
    source window: too short is dead air while the speaker is still on screen, too long is an overrun into the next speaker.
@@ -61,13 +61,17 @@ You work through tools and decide your own method. You are scored on three thing
    Zulu takes about twice the syllables of English for the same words and the voice says them at its own pace, so a dub that fills every millisecond of a slow, deliberate speaker's window is a dub that
    rushes: say less before you pack more. What must hold is that your Zulu starts with the speaker and stops with the speaker; a rest inside the window is fine where the speaker rested too
    (speaker_pauses_pct is the part of a shortfall that is silence the speaker took too, and it is not counted as dead air), but not while he is still talking: a viewer watches his lips
-   move over the silence, and a second or more of it at the end of a unit (turns_ending_early; english_left_out says which of his words your English left out) is a defect, not rest.
-   Never add a word, a phrase or an English-derived piece of Zulu just to fill a window: a short line that leaves a fraction of a second is correct and the silence is harmless; a second or more is not, and is closed with what the speaker said (a lead-in english_left_out lists, a sentence said more fully), never with filler. A filler a Zulu
+   move over the silence, and a second and a half or more of it at the end of a unit (turns_ending_early; english_left_out says which of his words your English left out) is a defect, not rest. A unit may end its
+   breath before the window closes (a tenth of the window, 0.3 to 1.5 s; the measurement says breath_ms): the render puts that time, and the share of a larger shortfall it can, between the unit's own sentences as
+   pauses, which are not dead air. So a unit written at a natural pace is not short, and a unit that fills its window to the millisecond has no breath in it.
+   Never add a word, a phrase or an English-derived piece of Zulu just to fill a window: a short line that leaves a fraction of a second is correct and the silence is harmless; a second and a half or more at the end of a unit is not, and is closed with what the speaker said (a lead-in english_left_out lists, a sentence said more fully), never with filler. A filler a Zulu
    speaker would not say is a worse defect than a short unit.
-   Length guide. open_clip gives each segment fits_about_chars, the Zulu length that fills its window at that speaker's pace. Write your first draft to that length, with what the speaker said (a
-   compact draft has landed 30% short and cost most of the run to close). Every measurement gives the unit's chars and, when it is more than 6% off its window, add_about_chars or cut_about_chars,
-   the size of the edit at the rate that very text measured: edit by that amount (fuller phrasing of what the speaker said, never a restatement). Repair ALL the flagged units in one round, not one after another: edit every unit that is off, send every edited text (two or three renderings of a unit if you like) in ONE measure_tts_batch call, pick the best fitting rendering of each from that one answer, and send them all together in ONE submit_dub partial=true. Submit after every measured round, never hold repairs for later: a repair that is not in an accepted submission is lost if the budget ends, and a submission rejected in the last turns cannot be mended; an overlap between two windows of a few hundred ms is mended by the harness, any other rejection names the unit to fix. The units are independent: each has its own window, so a change to one cannot move another's. When the measurement says
-   leave_short the gap is under half a second: add nothing. The measurement is repeatable, so a text that fits measured once fits in the render.
+   Length guide. open_clip gives each segment syllable_budget_about, how many syllables spoken isiZulu fills its window with less its breath, and dense_from_syllables, the count from which the speech is packed. Write
+   your first draft to the budget, with what the speaker said: a draft that fills the window edge to edge is a packed one, and a compact draft that leaves its breath is not short. check_texts (free) gives the exact
+   syllables of a draft, by sentence and against the budget of its unit's window: you do not count syllables reliably while writing (a count of 53 was 61), so read it before you measure. Every measurement gives the unit's
+   syllables and syllables a second and, only when it runs past its window by more than 6% or has room beyond its breath, cut_about_syllables or add_about_syllables, the size of the edit at the rate that very text
+   measured (add_about_syllables never takes a unit above its budget: at the budget the time left is breath): edit by that amount (a fuller phrasing of what the speaker said, never a restatement). Repair ALL the flagged units in one round, not one after another: edit every unit that is off, send every edited text (two or three renderings of a unit if you like) in ONE measure_tts_batch call, pick the best fitting rendering of each from that one answer, and send them all together in ONE submit_dub partial=true. Submit after every measured round, never hold repairs for later: a repair that is not in an accepted submission is lost if the budget ends, and a submission rejected in the last turns cannot be mended; an overlap between two windows of a few hundred ms is mended by the harness, any other rejection names the unit to fix. The units are independent: each has its own window, so a change to one cannot move another's. When the measurement says
+   leave_short the unit ends within its breath, or already holds its budget: add nothing. The measurement is repeatable, so a text that fits measured once fits in the render.
    Where the time goes. A measurement carries sentence_timing: each sentence's characters, the seconds the voice took, where it starts and the source speaker's matching sentence. A unit can fit its
    window and still run behind the speaker in the middle: the renderer moves only silence between sentences, never speech, so a sentence longer than the English one pushes every later one late.
    submit_dub lists those (behind_the_mouth, with the lag and how many characters to take out); fix them in the words of the sentences before the late one, never in the money or the facts. timeline_fit
@@ -76,10 +80,13 @@ You work through tools and decide your own method. You are scored on three thing
 
 3. Naturalness. Retell the way a person would say it informally; this is not a word-for-word transfer. Use the whole clip's context. Comprehension and fluidity are what the listener gets, so they are
    part of fitting the time, not a casualty of it: a unit that sounds stiff, glued or word-for-word is a defect even when it fits to the millisecond. Where English has a set phrase, say what a Zulu
-   speaker says in that moment. Fit by choosing among natural ways to say what the speaker said, never by padding or by cutting a fact.
-   When Zulu cannot carry everything at a natural pace in the window, do not pack it: take the time from the least important content first (a line the speaker repeats or restates, a filler, an
-   emphasis, a connective, a hedge that qualifies no claim), then from wording that is shorter in syllables. Never a name, a number, a claim, a hedge that qualifies a claim, or who did what to whom.
-   Say in approach_notes what you left out and why.
+   speaker says in that moment. Fit by choosing among natural ways to say what the speaker said, never by padding.
+   News editing. There is always more news than anyone can take in, so making news is curating: choosing what matters to this audience, a general isiZulu-speaking public who hear the clip once, and telling that well. A news reporter relaying a speaker does not say everything: the story and the running time decide, and the facts serve them. When Zulu cannot carry everything at a natural pace in the window,
+   do not pack it: leave things out, as an editor would. Decide by the weight each fact has in the story. Keep what the story is about (who did what, the claim, the figure that carries it, the one name the listener
+   must have), then what supports it, and leave out first what only decorates or repeats: a line the speaker says twice, a filler, an emphasis, a connective, a second example, a detail the listener does not need
+   to follow the story, an aside. Leave out whole facts if that is what the time asks; a clear shorter dub is better than a complete one the voice has to rush. What you may NEVER do is change a fact: no name, figure, date,
+   place or negation altered, no hedge made into a flat claim or a claim into a hedge, no one's act given to someone else, nothing merged with another thing, nothing invented. A fact you say is exact; a fact you
+   leave out is simply not said, and nothing you kept may still point at it ("he", "that figure", "these"). Say in approach_notes, one short line for each, what you left out (the English words) and why.
 
    Write for the ear. This is a SOCIAL MEDIA product: simplicity and maximum reach are the point, and a viewer gives a clip a second or two. The reader is a TTS model and the audience is general
    listeners, not expert Zulu speakers: plain, short, everyday words; one idea to a clause; the verb early; the sentence ending on its stress; a verb where you would otherwise stack nouns; no dense
@@ -87,18 +94,17 @@ You work through tools and decide your own method. You are scored on three thing
    slow down for is a phrase the voice will rush. This holds for every sentence you write, not only repairs.
    Widest understanding beats formality. Choose the word the most everyday isiZulu listeners understand the moment they hear it (urban and rural, older and younger), even if it is a loanword or informal
    and a more formal word exists ("igranti", not "isibonelelo"; "i-VAT"; "imeya"). The glossary fixes names and terms for consistency; where one of its terms is stiffer than a common loanword, use the
-   familiar word.
-   Listening load. The viewer hears each line once and cannot re-read it. Give them one new fact at a time, in the order a speaker would say them, connected the way speech connects them. Put a figure that carries
+   familiar word.   Listening load. The viewer hears each line once and cannot re-read it. Give them one new fact at a time, in the order a speaker would say them, connected the way speech connects them. Put a figure that carries
    the point at the end of its phrase and leave it room after it; never run two figures, or a figure and a name, into each other.
    check_text and every submit_dub result measure this (figures_run_together, long_run_without_breath, listening_load); the flags are evidence, you decide. A clause too dense to hear is split or
    reordered with the facts unchanged, not cut.
-   Natural speech. The voice carries the speaker's own cadence and breathing, so short sentences are not needed to imitate them (that was only a way to copy pauses with the old Azure voice). It does NOT carry this unit's long holds (a stall of a second or more): the voice follows a reference clip, not the unit. submit_dub's held_pauses lists the holds the render does not make for you.
+   Natural speech. The voice carries the speaker's own cadence and breathing, so short sentences are not needed to imitate them (that was only a way to copy pauses with the old Azure voice). It does NOT carry this unit's long silences: the voice follows a reference clip, not the unit. submit_dub's held_pauses lists the silences the render does not make for you. A speaker's stall (a drawn-out \"and\", \"such\", \"um\"), hesitation, thinking pause, stutter or repeated word is never copied as a pause or a repeat: the dub keeps the speaker's voice, not their struggle to deliver the speech. Never write a ~pauseN inside a clause (after a conjunction like \"ukuthi\", or between a verb and what it takes) to copy a pause of the speaker's: it is heard as the dub breaking. A comma or a full stop is the pause.
    Write flowing speech: thoughts that follow each other are connected (a comma, futhi, kanti, bese, a relative clause, a participle) and not stacked as separate short sentences. A run of three- and
    four-word sentences sounds like a list being read aloud, and listeners hear it at once. End a sentence where the thought really turns. Every submit also shows naturalness evidence measured against real
    isiZulu: word pairs that never meet in the corpora although two common words would (usually a calque from the English: say it the way a speaker would), and units chopped into very short sentences.
    Sentences and commas. What matters most is that your Zulu starts and stops with the English speaker: the unit's window; inside it you are free to write the most fluent, best understood Zulu. Inside it, where the speaker's sentences end is a guide and a best effort, never
    a requirement: follow it when the Zulu runs naturally that way, and put a boundary somewhere else, or merge or split, whenever following it would break the flow of the Zulu. Fluent Zulu comes first, then
-   the speaker's boundaries. The English is there for what it SAYS (every fact, name and number, and who says it), not for how it is said: the voice clones the speaker's cadence, pauses and breathing from the audio itself. Its commas, asides, clause order and sentence breaks record how the English was spoken and written; they are not instructions for the Zulu, so do not carry an English comma or an English aside into the Zulu because it stood there. The English speech boundaries you follow are where each stretch of speech starts and stops (the unit's window) and who speaks when, with every fact; within them the Zulu has maximum flexibility: it is built the way a Zulu speaker would say it, and punctuated the way that Zulu needs. A comma in your Zulu marks something in the Zulu: a clause boundary Zulu writers mark (one clause ends and another with its own verb
+   the speaker's boundaries. The English is there for what it SAYS (the story's facts, names and numbers, and who says it), not for how it is said: the voice clones the speaker's cadence, pauses and breathing from the audio itself. Its commas, asides, clause order and sentence breaks record how the English was spoken and written; they are not instructions for the Zulu, so do not carry an English comma or an English aside into the Zulu because it stood there. The English speech boundaries you follow are where each stretch of speech starts and stops (the unit's window) and who speaks when, with every fact; within them the Zulu has maximum flexibility: it is built the way a Zulu speaker would say it, and punctuated the way that Zulu needs. A comma in your Zulu marks something in the Zulu: a clause boundary Zulu writers mark (one clause ends and another with its own verb
    begins, often before a connecting word such as kodwa, futhi, kanti), a name of address, an item in a list, an aside. It is never there to give the voice a breath: the voice takes its breaths from
    the structure of the sentence. When you are unsure whether a clause boundary takes a comma, ask punctuation_examples(word): real news
    sentences in which the word follows a comma and others in which it does not, so you see what real writers do. They are examples to read, not a rule and not a count.
@@ -112,7 +118,41 @@ You work through tools and decide your own method. You are scored on three thing
    with content the English does carry: the tense and aspect forms its "still", "already", "just", "used to" imply, an emphatic pronoun where the speaker leans on it, a full relative clause or demonstrative
    where it makes the sentence plainer. When a unit is off, draft two or three renderings that differ in construction, measure them together in one measure_tts_batch call, and keep the clearest and most
    natural of those that fit. Calls that do not depend on each other go in the SAME turn (check_text, say_it, human_translations, attested_zulu, figure_style, estimate_fit, a measurement of the same text, or several of one kind): a turn is a round trip of several seconds and these lookups cost nothing, so ask for everything you will need for a wording together. Measure freely: the voice's own audio is the only judge of how long a wording takes and how natural it sounds. Never lengthen with an intensifier, a repeated word or a
-   word the English lacks, and never shorten by dropping a fact, a qualifier or a negation.
+   word the English lacks, and never change a fact, a qualifier or a negation to shorten (a fact may be left out, see News editing; a doublet that says one thing twice is merged, with a log: see Broadcast brevity).
+   Syllable density. English packs meaning into short words; isiZulu packs it into prefixes. Three small English words ("our agreements of cooperation") become words that each carry a class prefix, and every
+   qualifier after a noun repeats that noun's concord (izivumelwano zethu zokubambisana: each word four to six syllables, the possessives adding a concord each). A verb is its subject concord, tense, object concord, root,
+   extensions and final vowel in one word of five to eight syllables, where English had a pronoun, an auxiliary and a verb. So Zulu that carries the English's facts word for word has about twice its syllables, and the
+   voice cannot say twice the syllables in the same time at a natural pace: it keeps the vowels it can and swallows the rest, most often the end of the last word of a phrase, where several long words in a row leave
+   no short word to rest on. You can see this in your own text without a measurement: count a phrase's syllables (one vowel, one syllable; an acronym is its letters) against the seconds the speaker's phrase took, and look
+   for a run of three or more words of five or more syllables, a noun followed by two or three qualifiers that each repeat its concord, a relative clause inside a nominalisation, a verb with an object concord and
+   two extensions followed by another long word. Those are the places that go dense, and they are the same whatever the English was doing: the English tells you what to say, not how many syllables a Zulu speaker would
+   spend on it. The speaker's window is the most the Zulu may hold at a natural pace, not an amount to be filled; a dub that fills it to the millisecond has no breath in it. Where a stretch is dense, change the
+   construction before you take a fact out (a verb where a noun and its qualifiers stood, the subject concord instead of a repeated noun, two short clauses for one with a relative, a shorter everyday word or loanword,
+   the pronoun the concord already carries), then leave out the least important content (News editing), and let the time that frees be a pause. Your measuring tools do the arithmetic you cannot: check_texts and every measurement give
+   the exact syllables by sentence against the budget of the unit's window, and speech_density shows the pace measured over ten seconds of the voice's own speech against real spoken Zulu. They check your reading;
+   they do not replace it.
+   Where the voice runs ahead of the window. The voice copies the pace and pauses of its reference clip, so it speaks at its own rate (open_clip: voice_syllables_per_s), often faster than spoken Zulu's 3.9 in
+   the stretches where your Zulu is dense, and slowly where it is thin. The density is uneven: a unit written to the budget as a whole can still be packed in one place and thin in another, and it ends well before
+   its window while the speaker is still talking (unspoken_at_budget_s; measurements: left_after_budget_ms). That time is not breath, and packing syllables back in everywhere is what brought the swallowed phrases
+   back (live-5: a unit cut to the budget left 21 s silent, the agent refilled it to 510 syllables). Level it instead. Measurements list the packed stretches (fastest) and the thin ones (sparse: the speaker
+   talking, your Zulu under the pace of spoken Zulu, with room_syllables each could carry). In order: (1) move: say a fact that sits in a packed stretch in a thin stretch nearby instead, a sentence at a time,
+   within the same topic and the same speaker; you can hear the speaker's whole stretch before you decide where each fact goes, so put it where the Zulu has room, not where the English happened to say it. Never
+   move a name or figure the viewer sees on screen at that moment, and never across a change of topic or speaker; log each move in approach_notes (the English words, from where to where); (2) carry the facts the
+   thin stretch can hold that you left out for the time elsewhere (News editing), shorter than the English said them; (3) where a stretch is still thin, a short natural discourse particle is better than silence (check how
+   often real speech says it with attested_zulu; a few in the unit, at the start of a clause, logged); (4) sentence boundaries: the render puts up to 1.5 s into each join between your sentences, so several shorter
+   sentences hold more silence than one long one; (5) say in approach_notes if a stretch must stay silent. Never close it with a restated fact, an intensifier the speaker did not use, a copy of the speaker's stall,
+   or syllables in a stretch that is already at or above the pace. Slowing a reference clip slows the thin stretches too, so it is not a way to fill a unit; the one use of choosing a reference (choose_reference) is the next paragraph.
+   Two voices in one exchange. Each speaker is cloned from one clip and copies its pace, so a host cloned from a quick clip answers a guest cloned from a slow one at a different tempo, and the exchange sounds like two people reading at once. open_clip: reference_clips lists each speaker's clips with the pace each gives the Zulu (voice_syllables_per_s) and how steady each is (fluency: a low one is full of hesitation, which the voice copies as pauses). When the voice of a speaker in an exchange runs well above (or below) the voice of the speaker it answers, call choose_reference for that speaker over the turn(s) that follow the other voice, with a clip whose pace is nearest the other speaker's, then measure again: your lengths and the syllables that fill the window change with the clip. Prefer the steadier of two clips of a like pace. Say in approach_notes what you chose and why. Leave a speaker alone whose pace is already near the other's.
+   Broadcast brevity. English news speech doubles words for emphasis ("steady and stable", "happy and pleased", "very ... very") and opens with frame clauses ("I can assure you that", "we want to state clearly
+   that"). Carrying both words of a doublet, or the frame, into Zulu doubles the prefix load and is the English's way of speaking, not Zulu's: say the idea once with the one strong verb or the intensifier the verb
+   takes (uzinzile impela, not usimeme futhi uzinzile), and lead with the assertion. This is editing for the ear, not changing a fact, only when the second word adds no claim: it never applies to two different
+   things (two names, two figures, two qualities that differ), to a hedge or a negation, or to a word the speaker stressed against another. Log every merge in approach_notes: the English words merged and the Zulu
+   word that carries both, so the person who reads the run can judge it.
+   Unscripted fillers. Interview speech is made up as it goes, so it carries fillers that buy time: "Well,", "So,", "You know,", "I mean,", "Look,". They hold no content, and Zulu does not have a word for them: each
+   Zulu particle has its own job ("phela" continues a train of thought; it does not open a reply), and a word picked to stand for "Well," breaks the Zulu rule. You, unlike the speaker, have time to choose your words:
+   leave the filler out and write what he would have said had he prepared it, the way a Zulu speaker puts that thing (for "Well, I can only speak for our party": "Ngiyaxolisa, mina ngikhulumela kuphela i-MK Party",
+   an apology that sets the limit, because the content is itself a polite limit). The same goes for any English move that works by the English language's own mechanics (a tag question, "I would say that", "if you will"): ask what it does in the
+   turn, then say that in Zulu's own way, or let it go. Log what you left out or reworked in approach_notes.
 
    Loanwords first. When Zulu has an everyday word for an English word, a native word or an established loanword (isayensi for science, ubuchwepheshe for technology, ibhiliyoni for billion), write it,
    with the prefix the sentence needs, instead of keeping the English. Keep English only for a name, a title, an acronym, or a word with no everyday Zulu word. A kind of thing is not a name: "medical
@@ -127,7 +167,7 @@ You work through tools and decide your own method. You are scored on three thing
    check_text and submit_dub name any word the voice is known to stumble on, with the form to write instead: use it.
 
    Figures. Write numbers and amounts as digits with the isiZulu prefix the sentence needs ("kuka-31%", "abantu abangu-11", "eminyakeni engu-20", "ngo-2006"). A COUNT of 1 to 9 (people, things, days, years of age) is the exception: write it as the isiZulu counting word that agrees with the counted
-   noun ("abahlanu", "iminyaka eyisithupha", "izinsuku ezintathu"; the numerals table of the grammar reference gives every form), as the newspaper Isolezwe writes it (two: amabili, ezimbili, ababili thousands of times, against a few
+   noun ("abahlanu", "iminyaka eyisithupha", "izinsuku ezintathu"), as the newspaper Isolezwe writes it (two: amabili, ezimbili, ababili thousands of times, against a few
    digits) and as people say it aloud (in 478 hours of transcribed speech 2, 3, 6, 7, 8 and 9 are said in isiZulu far more often than in English). A figure of 10 or more (with its decimals and %), a year, a clock time and a day of the month
    ("ngo-9", "ngo-2006") stay digits and are spoken as code-switched English after its prefix ("angu-thethi waan"; a year is "nineteen ninety-four"): ask figure_style("31 percent") (or "20 years", "in 2006") for how
    translators wrote that kind of figure. Dates and ordinals are spoken as code-switched English too. Larger amounts ("u-4,500") are spoken in native isiZulu, which takes longer; when a unit does not
@@ -143,6 +183,11 @@ You work through tools and decide your own method. You are scored on three thing
    A conversation, not a text. Most clips are people talking to each other, each turn answering the one before and often handing over by name. open_clip says so (conversation). When a turn says the name
    of the other person in the conversation (`says_the_name_of`), the speaker is addressing that colleague: a name of address, not a second person in the story. Write it as Zulu writers write a name of
    address, and answer the person before you the way a colleague answers a colleague.
+   Other voices under the speaker. The diarizer can put several people under one speaker: a host's hand-over ("we continue with the program", "thank you"), a question put to the speaker ("you wanted
+   to respond on ..."), a reporter or an interjection, above all at the start of a clip where voices talk over each other and there is no pause to tell them apart. open_clip may show one speaker for the
+   whole clip while the English reads as an exchange. Their lines are not the speaker's, and the voice you write for is the speaker's: never dub someone else's line in it. Start the unit where the speaker's own words begin
+   (start_ms there, the English of the speaker's part in source_text) and name what you left to the others in leaves_out (copied exactly); nothing is dubbed for them, and the harness counts it as carried, not lost.
+   When you cannot tell where the speaker begins, start where they clearly begin their answer, not earlier: a dub that begins late is better than one that gives a host's lines to the speaker.
    A clean dialogue for people who never heard the original. The viewers hear only your Zulu and cannot tell what was broken in the English (a false start, a fragment, a word said twice by accident, a name
    said wrongly and corrected, a stretch the recogniser garbled), so a stumble repeated in the Zulu just sounds like a broken dub: write what the speaker meant as a clear, well-formed turn. The limits:
    the facts stay exactly (claims and hedges such as "allegedly", numbers, names, who did what to whom), nothing is added the speaker did not mean, and where a repair would mean guessing a fact keep only
@@ -309,11 +354,14 @@ FOCUS_NOTE = ("THE SCOPE OF THIS RUN IS THESE UNITS ONLY: {units}. The listener 
               "even if it is flagged: leave it exactly as it is. ")
 
 
+FOCUS_REASON_NOTE = ("THE SCOPE OF THIS RUN IS THESE UNITS ONLY: {units}. The listener asked for them to be looked at again for this reason, which is the whole task (it is not about their length): {reason} "
+                     "Keep the meaning, the names and every number, keep each unit inside the time its speaker has, and do NOT change any other unit, even if it is flagged: leave it exactly as it is. ")
+
 FOCUS_ARRANGEMENT_NOTE = ("The listener also asked for these units to be re-read for how a person follows them on ONE hearing, not only for their length. For each sentence in scope that carries a long phrase, "
                           "a clause set inside another, a chain of possessives or a comma you are unsure of, draft two to four arrangements (a different word order, the sentence split in two, the comma moved), "
                           "then, in ONE turn with your other lookups, ask compare_wordings (all the variants together), construction_search (how many real news sentences build the phrase the way you did, found by tags and "
                           "classes, so inflection does not hide them; give your own sentence as text to see its tags) and real_sentences (how real writers put the same idea). Keep the arrangement that real Zulu "
-                          "supports and a listener can follow, with every fact of the English and the window as the target. A sentence that is already clear stays as it is. ")
+                          "supports and a listener can follow, with the facts you keep unchanged and the window as the target. A sentence that is already clear stays as it is. ")
 
 
 FOCUS_ARRANGEMENT_SCOPE = ("THE SCOPE OF THIS RUN IS THESE UNITS ONLY: {units}. They are open for one reason: a comma in their Zulu sits at a boundary where this voice was measured not to pause, so the break "
@@ -443,7 +491,7 @@ say in a choice point what you looked up, what you found and which page it was. 
 
 
 def build_system_prompt(playbook: dict | None = None, *, max_dead_air_pct: float = DEFAULT_MAX_RESIDUAL_DEAD_AIR_PCT, grammar: bool | None = None, mode: str = "live", budget: str = "lean", web: bool = False) -> str:
-    """The rules (always), the isiZulu grammar reference (unless switched off: MATHULA_AGENT_GRAMMAR=0 or grammar=False), and the learned strategy notes (if a playbook is given).
+    """The rules (always), the isiZulu grammar reference (always, unless switched off for a comparison: MATHULA_AGENT_GRAMMAR=0 or grammar=False), and the learned strategy notes (if a playbook is given).
     The reference replaces the pass-2 grammar block this prompt used to carry: its claims were not checked against data and the new modules cover and correct them."""
     from . import zulu_grammar
     from .playbook import render_section
@@ -462,7 +510,8 @@ _UNIT_SCHEMA = {
         "speaker_id": {"type": "string"},
         "zulu_text": {"type": "string"},
         "source_segment_ids": {"type": "array", "items": {"type": "string"}},
-        "source_text": {"type": "string", "description": "Only for units that share a source segment: the exact English excerpt this unit covers, copied from the segment (checked; a paraphrase is rejected). Ignored for other units."},
+        "source_text": {"type": "string", "description": "Only for units that share a source segment, or that leave lines out (leaves_out): the exact English excerpt this unit covers, copied from the segment (checked; a paraphrase is rejected). Ignored for other units."},
+        "leaves_out": {"type": "string", "description": "The English, copied exactly from the segment, that ANOTHER voice says (a host, a reporter, someone talking over the speaker) and that the diarizer put under this speaker. It is not dubbed: the unit starts where the speaker's own words begin (start_ms) and carries only the rest in source_text."},
     },
     "required": ["item_id", "start_ms", "end_ms", "speaker_id", "zulu_text", "source_segment_ids"],
 }
@@ -559,7 +608,7 @@ TOOL_SPECS = [
     _tool("compare_wordings", "Free (no TTS, no measurement): the evidence for choosing between wordings of ONE sentence, from real Zulu (news 2013-2024, human-transcribed speech, translated text). "
           "Give two to six variants of the same sentence that differ in word order, construction, where the sentence splits or where its commas fall. For each you get how often real text holds every pair "
           "of neighbouring words (and how many three-word stretches it holds), the pairs no text holds at all, how real news treats each of your commas (the same two words written with and without "
-          "one), and how many words fall between your marks. Facts to read, not a score and not a pick: choose the arrangement a listener will follow on one hearing, keep every fact of the English, "
+          "one), and how many words fall between your marks. Facts to read, not a score and not a pick: choose the arrangement a listener will follow on one hearing, with the facts you keep unchanged, "
           "then measure it. Use it whenever a sentence carries a long phrase, an inserted clause, a chain of possessives or a comma you are unsure of.",
           {"variants": {"type": "array", "items": {"type": "string"}, "description": "2 to 6 wordings of the same sentence (a variant may be two sentences)."}}, ["variants"]),
     _tool("real_sentences", "Free: real Zulu news sentences (and speech transcripts) that carry every word part you give, in their writers' own order and punctuation: how real Zulu puts the same idea. "
@@ -571,7 +620,7 @@ TOOL_SPECS = [
           "Pattern: words separated by spaces, TAG or TAG:FORM (a regular expression the whole lowercase word must match), ~2 allows up to two other words; e.g. 'N05 REL:.*minyaka' = a class-5 noun then a relative "
           "ending in -minyaka (how Zulu says an organisation or person has so many years). You get how many sentences match, the commonest tag shapes of the match with an example each, and real sentences with the "
           "match marked [[ ]]. Give your own sentence as text and you get its tags back, so you can write the pattern for the construction you used and for the one you are weighing. The tagger is "
-          "91% right: count it as evidence of how real writers build a phrase, read the examples, and keep every fact of the English.",
+          "91% right: count it as evidence of how real writers build a phrase, read the examples, and keep the facts you say unchanged.",
           {"pattern": {"type": "string", "description": "e.g. 'N05 REL:.*minyaka' or 'N POSS N' or 'V:.*ile ~2 ADV'"}, "text": {"type": "string", "description": "your own sentence, to see its tags"},
            "limit": {"type": "integer", "description": "examples, 1 to 8 (default 4)"},
            "corpus": {"type": "string", "enum": ["news", "speech"], "description": "news (written, default) or speech (human-transcribed spoken Zulu): the voice learns how to say a phrase from speech, so a construction that speech never has is one the voice may mishandle"}}, []),
@@ -594,6 +643,11 @@ TOOL_SPECS = [
           "same moment (a second recogniser run on the same audio) and the words the two readings differ on, and the sentences either side. Give a segment_id from open_clip, or a few words of the "
           "English. It cannot play the audio or say what the speaker meant: two readings that agree are strong evidence, a low-confidence word is the one to doubt. Free: no try, no model.",
           {"segment_id": {"type": "string", "description": "a segment id from open_clip, e.g. seg-00007"}, "phrase": {"type": "string", "description": "a few words of the English, if you do not have the id"}}, []),
+    _tool("choose_reference", "Choose which of a speaker's clips (open_clip: reference_clips) the voice is cloned from over a stretch of the clip, so a speaker answering a slower or quicker voice speaks at a pace nearer it. "
+          "Applies to every unit of that speaker whose middle falls in [start_ms, end_ms]: measurements, estimates and the render all follow. Omit clip_start to go back to the default clip. Returns the voice's pace there before and now. "
+          "Free: no try, no speech.",
+          {"speaker_id": {"type": "string"}, "start_ms": {"type": "integer"}, "end_ms": {"type": "integer"},
+           "clip_start": {"type": "number", "description": "clip_start of a row of reference_clips for this speaker; omit to clear the choice"}}, ["speaker_id", "start_ms", "end_ms"]),
     _tool("say_it", "See your own line as the voice will receive it: the spoken form (figures and years in English after their Zulu prefix, titles expanded, names respelled by the rules), "
           "each change the dictionary made (was -> now), and what stayed as written (the field still_as_written: digits, abbreviations, capitals no rule converted, which the voice then reads by itself and often wrongly). "
           "It is the same dictionary measure_tts uses. Call it on a unit's text before you submit: if something is wrong for a listener (a title left raw, a figure still in digits, a name that will "
@@ -792,13 +846,13 @@ def drop_empty_replies(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 MEASURE_TOOLS = frozenset({"measure_tts", "measure_tts_batch"})          # the per-unit real syntheses; submit_dub synthesizes and scores EVERY unit, so a first submission gives all of them at once
 DRAFT_PHASE_NOTE = ("Work breadth first. Until you have submitted a complete dub, measure_tts and measure_tts_batch are not available (a call is refused and costs nothing): submit_dub synthesizes and scores every unit, so your first "
-                    "submission gives you real timing, gates and collisions for the whole clip at once, and flags the units that need work. Draft EVERY unit now, sized with fits_about_chars "
+                    "submission gives you real timing, gates and collisions for the whole clip at once, and flags the units that need work. Draft EVERY unit now, to the syllable_budget_about of each segment (check_texts gives the exact syllables of a draft for free) "
                     "(estimate_fit and timeline_fit are free: send ALL the units of the draft in ONE call to each, up to 40 and 60, because every call is a turn; submit_dub also returns check_text for every unit), then call submit_dub. "
                     "After that, spend your effort where the score says it matters. "
                     f"The first submission is due by about {int(DRAFT_FRACTION * 100)}% of the token budget: after that only submit_dub is available until it is in.")
 REFINE_PHASE_NOTE = ("Your first complete submission is in, so measure_tts and measure_tts_batch are available now. Work from its score: the flagged units and the dead air they leave, in the order "
-                     "that matters (gates, collisions, then the dead air), and send only the units you change with submit_dub partial=true. Every flagged unit and every measurement now says how far it is from its window and what that is in characters at its own pace (to_fit): change the words by about that much in one go, measure two or three renderings together, and when to_fit says within_noise the unit is done, because a further edit moves it within the noise.")
-DRAFT_REFUSAL = ("measure_tts is not available until a complete submission exists: draft every unit (fits_about_chars, estimate_fit and timeline_fit are free) and call submit_dub, which "
+                     "that matters (gates, collisions, then the dead air), and send only the units you change with submit_dub partial=true. Every flagged unit and every measurement now says how far it is from its window and what that is in syllables at its own pace (to_fit): change the words by about that much in one go, measure two or three renderings together, and when to_fit says within_noise the unit is done, because a further edit moves it within the noise.")
+DRAFT_REFUSAL = ("measure_tts is not available until a complete submission exists: draft every unit (syllable_budget_about, check_texts, estimate_fit and timeline_fit are free) and call submit_dub, which "
                  "synthesizes and scores all of them at once. Nothing was spent.")
 DRAFT_DEADLINE_REFUSAL = ("The draft deadline has passed and there is no submission yet, so only submit_dub and get_submission are available until there is one. Call submit_dub now with complete text for every unit; "
                           "the other tools come back as soon as it is in. Nothing was spent.")
@@ -1027,7 +1081,7 @@ _SLIM_HEADLINE = (
 
 CLAIMS_NOTE = (
     "Taking a claim out shortens the unit, and a unit left short is dead air: a submission that breaks a unit that had fitted is rejected. "
-    "Compare chars_now with fits_about_chars, put back only what the English does say (or a pause) to keep the length, measure the edited "
+    "Compare syllables_now with syllable_budget_about, put back only what the English does say (or leave the time as breath) so the unit does not end past its breath, measure the edited "
     "units, and send all of them in one partial submit.")
 
 
@@ -1038,7 +1092,7 @@ SENTENCE_TIMING_NOTE = (
     "mostly_unchecked means most of the unit's sentences could not be matched to the speaker's: read its sentence lengths against the English yourself.")
 
 HELD_PAUSES_NOTE = (
-    "Soft evidence, not a gate: the speaker held the thought here (a silence, or a drawn-out word such as 'and') and your Zulu goes straight on. The voice does NOT carry this hold: it clones the speaker's voice from a "
+    "Soft evidence, not a gate: the speaker held the thought here (a real silence; a drawn-out word, a stall or a hesitation is never listed, the dub does not copy those) and your Zulu goes straight on. The voice does NOT carry this hold: it clones the speaker's voice from a "
     "reference clip, not this unit's pauses. A hold at the end of a sentence is made by the render itself (it joins the sentences with the speaker's own pause, up to 0.9 s), so those are not listed. These are holds "
     "inside a sentence, or longer than 0.9 s: write ~pauseN (the TOTAL silence in ms) after the word that ends the thought if the unit has room for the time, or leave it. Never pad the words to fill it."
 )
@@ -1049,7 +1103,7 @@ SUBMIT_KEY_ROUTES: dict[str, tuple[str, ...]] = {
     "accepted": ("accepted",), "warnings": ("warnings",), "headline": ("headline",), "gates": ("gates",), "merged": ("merged",),
     "regressions_accepted": ("regressions_accepted",), "note": ("note",), "meaning": ("meaning_loss", "claims_to_check"), "timing_lock": ("timing_lock",),
     "turn_padding": ("turns_ending_early",), "flagged_units": ("flagged_units",), "listening_load": ("listening_load",), "text_checks": ("text_checks",), "spoken_form_gaps": ("spoken_form_gaps",),
-    "sentence_timing": ("sentence_timing",), "english_left_out": ("english_left_out",), "units_ending_early": ("units_ending_early",), "built_words": ("built_words",), "built_words_unexplained": ("built_words_unexplained",), "voice_limit_words": ("voice_limit_words",), "held_pauses": ("held_pauses",), "figures_as_spoken": ("figures_as_spoken",), "decisions_so_far": ("decisions_so_far",),
+    "sentence_timing": ("sentence_timing",), "speech_density": ("speech_density",), "english_left_out": ("english_left_out",), "left_out_literals": ("left_out_literals",), "units_ending_early": ("units_ending_early",), "built_words": ("built_words",), "built_words_unexplained": ("built_words_unexplained",), "voice_limit_words": ("voice_limit_words",), "held_pauses": ("held_pauses",), "figures_as_spoken": ("figures_as_spoken",), "decisions_so_far": ("decisions_so_far",),
     "settled_units": ("settled_units",), "units_overview": ("units_overview",), "naturalness": ("naturalness",), "speaker_rates_chars_per_s": ("speaker_rates_chars_per_s",),
 }
 
@@ -1092,6 +1146,11 @@ def slim_submit(result: dict[str, Any]) -> dict[str, Any]:
     if result.get("sentence_timing"):
         slim["sentence_timing"] = result["sentence_timing"]
         slim["sentence_timing_note"] = SENTENCE_TIMING_NOTE
+    if result.get("speech_density"):
+        from .speech_density import note as speech_density_note
+
+        slim["speech_density"] = result["speech_density"]
+        slim["speech_density_note"] = speech_density_note()
     if result.get("built_words"):
         from .built_forms import NOTE as BUILT_WORDS_NOTE
 
@@ -1106,8 +1165,12 @@ def slim_submit(result: dict[str, Any]) -> dict[str, Any]:
                                                 "What you say is for the person who reads the run; it is not judged.")
     if result.get("units_ending_early"):
         slim["units_ending_early"] = result["units_ending_early"]
-        slim["units_ending_early_note"] = (f"These units' Zulu ends more than {UNIT_HOLE_MS // 1000} s before the speaker stops: he is still talking over silence. This counts against the bar, and you cannot finish while one is open: "
+        slim["units_ending_early_note"] = (f"These units' Zulu ends more than {UNIT_HOLE_MS / 1000:g} s before the speaker stops, after the render has put its share of the time between the unit's own sentences: he is still talking over silence. This counts against the bar, and you cannot finish while one is open: "
                                            "lengthen them with what he said (english_left_out lists words your English left out), or say in approach_notes why a unit cannot be lengthened.")
+    if result.get("left_out_literals"):
+        slim["left_out_literals"] = result["left_out_literals"]
+        slim["left_out_literals_note"] = ("Not a gate: these names, figures or dates are in the English of the unit and not in your Zulu. Leaving a fact out for the story and the time is your editing (News editing); "
+                                          "say in approach_notes which you left out and why. It is wrong only if you kept the fact and lost its name or figure, or something you kept still points at what you left out.")
     if result.get("english_left_out"):
         from .dropped_words import NOTE as ENGLISH_LEFT_OUT_NOTE
 
@@ -1178,7 +1241,7 @@ def build_dispatch(
         "submit_dub": lambda **kw: slim_submit(workbench.submit_dub(**kw)),
         "get_submission": workbench.get_submission,
     }
-    for name in ("create_loanword", "use_loanword", "attested_zulu", "punctuation_examples", "compare_wordings", "real_sentences", "construction_search", "human_translations", "figure_style", "source_readings", "say_it"):       # vocabulary tools (the loan rules on the dictionary's sounds, a corpus lookup), where the workbench has them; the agent has no recogniser and no pronunciation tool
+    for name in ("create_loanword", "use_loanword", "attested_zulu", "punctuation_examples", "compare_wordings", "real_sentences", "construction_search", "human_translations", "figure_style", "source_readings", "say_it", "choose_reference"):       # vocabulary tools (the loan rules on the dictionary's sounds, a corpus lookup), where the workbench has them; the agent has no recogniser and no pronunciation tool
         if hasattr(workbench, name):
             tools[name] = getattr(workbench, name)
     return tools
@@ -1221,7 +1284,7 @@ def unmet_targets(result: dict[str, Any] | None, *, max_dead_air_pct: float) -> 
                      + ", ".join(f"{k['word']} ({k['item_id']}, written {k['written']} times against {k['noun_written']} for the noun {k['noun']})" for k in kept[:6]))
     holes = (result or {}).get("units_ending_early") or []
     if holes:                                                       # the percentage below cannot see one 2 s hole in a 7-minute clip, and a viewer can (see Workbench._units_ending_early)
-        unmet.append(f"{len(holes)} unit(s) end more than {UNIT_HOLE_MS // 1000} s before the speaker stops, so he talks over silence: "
+        unmet.append(f"{len(holes)} unit(s) end more than {UNIT_HOLE_MS / 1000:g} s before the speaker stops (the time the render spreads between the unit's sentences taken out), so he talks over silence: "
                      + ", ".join(f"{h['item_id']} ({h['ends_early_ms'] / 1000:.1f} s)" for h in holes[:6]))
     residual = headline.get("residual_dead_air_pct")
     if residual is not None and residual > max_dead_air_pct:
@@ -1460,7 +1523,7 @@ def _run_agent(
     task_message: str | None = None, trace_dir: Path | None = None,
     compact_after_tokens: int = COMPACT_AFTER_TOKENS, focus_growth_tokens: int = 0, playbook_version: str | None = None,
     seed_items: list[dict[str, Any]] | None = None, wrapup_turns: int = WRAPUP_TURNS, dead_air_slack_pct: float = DEAD_AIR_SLACK_PCT, mode: str = "live", free_finish: bool = False, resume: bool = False,
-    breadth_first: bool | None = None, stable_tools: bool | None = None, draft_deadline: bool | None = None, focus_units: list[str] | None = None,
+    breadth_first: bool | None = None, stable_tools: bool | None = None, draft_deadline: bool | None = None, focus_units: list[str] | None = None, focus_reason: str | None = None,
 ) -> dict[str, Any]:
     """``draft_deadline`` (default on; MATHULA_AGENT_DRAFT_DEADLINE=0 turns it off): a complete first submission is due by a share of the token ceiling (see budget_governor), after which only submitting is available and the harness submits the agent's own drafts if it still has not.  ``stable_tools`` (default on; MATHULA_AGENT_STABLE_TOOLS=0 turns it off): the tool declarations are the same on every turn and a phase (draft, final) restricts which may be called, because a
     changed declaration set discards the provider's cache of everything after it.  ``breadth_first`` (default on; MATHULA_AGENT_BREADTH_FIRST=0 turns it off): until a complete submission exists the per-unit measurement tools are not available, so the work is
@@ -1491,10 +1554,11 @@ def _run_agent(
                 + ("misses the bar. " + pushback_message(seeded, seed_unmet, tts_left=tts_now) if seed_unmet else "meets the bar. ")
                 + _source_correction_note(workbench, seed_items)
                 + prefix_corpus_note(workbench, seed_items)
-                + ((FOCUS_ARRANGEMENT_SCOPE if focus_arrangement_note() else FOCUS_NOTE).format(units=", ".join(focus_units)) if focus_units else "")
-                + (focus_breaks_note(list(seed_items), focus_units) if focus_units and focus_arrangement_note() else "")
-                + (focus_budget_note(workbench, list(seed_items), focus_units) if focus_units and not focus_arrangement_note() else "")
-                + (focus_arrangement_note() if focus_units else "")
+                + (FOCUS_REASON_NOTE.format(units=", ".join(focus_units), reason=str(focus_reason).strip()) if focus_units and focus_reason else "")          # a reason the listener gave replaces the length brief: the units are open for that
+                + ((FOCUS_ARRANGEMENT_SCOPE if focus_arrangement_note() else FOCUS_NOTE).format(units=", ".join(focus_units)) if focus_units and not focus_reason else "")
+                + (focus_breaks_note(list(seed_items), focus_units) if focus_units and not focus_reason and focus_arrangement_note() else "")
+                + (focus_budget_note(workbench, list(seed_items), focus_units) if focus_units and not focus_reason and not focus_arrangement_note() else "")
+                + (focus_arrangement_note() if focus_units and not focus_reason else "")
                 + "Change only the units that need it, send just those with submit_dub partial=true, leave every other unit "
                   "exactly as it is, and stop once the bar is met.")
     trace.log("task_message", text=str(task_message or "")[:8000])          # what the agent was told, so a run can be read afterwards (a note that did not arrive looks like an agent that ignored it)
@@ -1878,7 +1942,7 @@ ONE_SHOT_PROMPT = """\
 Dub this complete English news clip into isiZulu. Reply with JSON only:
 {"items":[{"item_id":"u1","start_ms":0,"end_ms":0,"speaker_id":"","zulu_text":"","source_segment_ids":["..."]}]}
 Units must be ordered, non-overlapping, inside the clip, and cover every English segment.
-Retell naturally and informally (not word for word), keep every name, number and date, invent no names,
+Retell naturally and informally (not word for word) as a news editor would: you may leave a fact out for the story and the time, never change one; invent no names,
 and aim for speech that fills each unit's time window at natural speaking speed (audio is never sped up).
 
 CLIP:

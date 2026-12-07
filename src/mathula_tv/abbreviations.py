@@ -16,7 +16,7 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable
 
-from .pronunciation import _ZU_FUSED_HONORIFIC, _ZU_HONORIFIC_EXPANSIONS, _zulu_native_honorific_tts
+from .pronunciation import _ZU_FUSED_HONORIFIC, _ZU_HONORIFIC_EXPANSIONS, ZU_GLUED_PREFIX, _english_cardinal_word, _zulu_native_honorific_tts
 
 # said before a name, spoken as the word they stand for; the capital after them is what tells a title from a word
 TITLES_BY_CAPITAL = {"dr": "Doctor", "prof": "Professor", "adv": "Advocate", "mr": "Mister", "mrs": "Missus", "ms": "Miss", "mnr": "Meneer", "mev": "Mevrou", "cllr": "Councillor"}
@@ -24,7 +24,7 @@ TITLES_BY_CAPITAL = {"dr": "Doctor", "prof": "Professor", "adv": "Advocate", "mr
 TITLES_WITH_STOP = {"hon": "Honourable", "rev": "Reverend", "gen": "General", "col": "Colonel", "capt": "Captain", "lt": "Lieutenant", "maj": "Major", "sgt": "Sergeant", "jr": "Junior", "sr": "Senior"}
 UNITS = {"km/h": "kilometres per hour", "km": "kilometres", "kg": "kilograms", "cm": "centimetres", "mm": "millimetres", "ml": "millilitres"}
 
-_PREFIX = r"(?P<prefix>kwa|ngo|lika|ku|no|ne|na|ka|u|sino|nino)?"
+_PREFIX = r"(?P<prefix>" + ZU_GLUED_PREFIX + r")?"
 _BY_CAPITAL = re.compile(r"(?<![\w.])" + _PREFIX + r"(?P<abbr>" + "|".join(sorted(TITLES_BY_CAPITAL, key=len, reverse=True)) + r")(?:\.(?=\s|$)|(?=\s+(?-i:[A-Z])))", re.IGNORECASE | re.UNICODE)
 _WITH_STOP = re.compile(r"(?<![\w.])" + _PREFIX + r"(?P<abbr>" + "|".join(sorted(TITLES_WITH_STOP, key=len, reverse=True)) + r")\.(?=\s|$)", re.IGNORECASE | re.UNICODE)
 _LATIN = ((re.compile(r"(?<![\w.])e\.g\.", re.IGNORECASE), "for example"), (re.compile(r"(?<![\w.])i\.e\.", re.IGNORECASE), "that is"), (re.compile(r"(?<![\w.])etc\.", re.IGNORECASE), "et cetera."))
@@ -37,6 +37,11 @@ _FUSED_ACRONYM = re.compile(r"(?<![\w-])(?P<prefix>[a-z]{1,4})(?P<acronym>(?!KZN
 # every letter (robotic, accepted as the last resort).  So the six failing prefixes before such an acronym get the letters spelled out.  Corpus counts (web news, EFF) show it is not simply written frequency: ne-
 # (135) and kwe- (38) are common written forms and still failed.  The other prefixes (le-, be-, se-, e-) have not been heard.
 _SWALLOWED_E = re.compile(r"(?<![\w-])(?P<prefix>(?i:ku|kwa|yi|kwi|kwe|ne))-(?P<acronym>E[A-Z]+)(?![A-Za-z0-9_])")
+# A name with its figure written on it ("News24", "le-News24", "Radio702"): the voice takes the digits as part of the word and says "News24" in 0.3 s, a quarter of the time "News twenty-four" needs (job 498abe36: all
+# three of them swallowed).  The figure is written out as the English words it is said with, apart from the name; a Zulu prefix stays glued to the name.  Two digits are one number ("twenty-four"), three or four are said
+# digit by digit the way a station's frequency is ("seven oh two"); a year-like or longer figure is left to the figure rules.
+_NAME_FIGURE = re.compile(r"(?<![\w-])(?P<prefix>(?:[a-z]{1,6}-)?)(?P<name>[A-Z][a-z]{2,}(?:[A-Z][a-z]+)*)(?P<figure>\d{1,3})(?![\w])")
+_DIGIT_WORDS = ("oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine")
 _UNIT = re.compile(r"(?<=\d)\s?(?P<unit>km/h|km|kg|cm|mm|ml)(?![\w/])")
 
 
@@ -83,12 +88,35 @@ def spoken_figure(words: Iterable[str]) -> str:
     return " ".join(out)
 
 
+def name_figures(text: str) -> bool:
+    """Whether ``text`` has a name with its figure on it ("le-News24"): a unit made before the rule has the swallowed word in its audio, so the studio keys it differently and it is spoken again."""
+    return bool(_NAME_FIGURE.search(str(text or "")))
+
+
+def _figure_words(figure: str) -> str:
+    return _english_cardinal_word(int(figure)) if len(figure) <= 2 else " ".join(_DIGIT_WORDS[int(d)] for d in figure)
+
+
 def title_words() -> frozenset[str]:
     """Every title, abbreviated or written out, lower case: none of them is part of a name (omnivoice_tts.ReferenceBank.dub_name_runs)."""
     words = set(_ZU_HONORIFIC_EXPANSIONS) | set(TITLES_BY_CAPITAL) | set(TITLES_WITH_STOP)
     words |= {w.lower() for w in _ZU_HONORIFIC_EXPANSIONS.values()} | {w.lower() for w in TITLES_BY_CAPITAL.values()} | {w.lower() for w in TITLES_WITH_STOP.values()}
     words |= {"mnumzane", "umnumzane", "umnumzana", "solwazi"}
     return frozenset(words)
+
+
+OLD_PREFIXES = frozenset("kwa ngo lika ku no ne na ka u sino nino".split())          # the prefixes a title was first recognised after, before any lower-case stretch glued to its capital was
+
+
+def glued_titles(text: str) -> bool:
+    """Whether ``text`` has a title with a prefix glued on that only the general rule recognises ("onguDkt.").  A unit made before the rule has the raw title in its audio, so the studio keys such a unit
+    differently and it is spoken again; every other unit keeps its audio."""
+    for pattern in (_ZU_FUSED_HONORIFIC, _BY_CAPITAL):
+        for match in pattern.finditer(str(text or "")):
+            prefix = (match.group("prefix") or "").casefold()
+            if prefix and prefix not in OLD_PREFIXES:
+                return True
+    return False
 
 
 def _cased(word: str, like: str) -> str:
@@ -121,6 +149,7 @@ def expand(text: str) -> tuple[str, list[dict[str, str]]]:
         out = pattern.sub(lambda m, spoken=spoken: record(m.group(0), spoken), out)
     out = _FUSED_ACRONYM.sub(lambda m: record(m.group(0), m.group("prefix") + "-" + m.group("acronym")), out)
     out = _SWALLOWED_E.sub(lambda m: record(m.group(0), m.group("prefix") + "-" + "-".join(m.group("acronym"))), out)
+    out = _NAME_FIGURE.sub(lambda m: record(m.group(0), f"{m.group('prefix')}{m.group('name')} {_figure_words(m.group('figure'))}"), out)
     out = _NUMBER.sub(lambda m: record(m.group(0), "Number "), out)
     out = _UNIT.sub(lambda m: record(m.group(0), " " + UNITS[m.group("unit").lower()]), out)
     return out, changes

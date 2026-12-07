@@ -1,5 +1,6 @@
 from pathlib import Path
 import re
+import pytest
 import base64
 import io
 
@@ -53,14 +54,22 @@ def test_a_reference_is_chosen_for_fluency_and_the_speakers_usual_pace_not_for_t
     assert order[0]["gaps"] == 0 and abs(order[0]["wps"] / bank._pace["SPEAKER_00"] - 1.0) < 0.2
 
 
-def test_a_speaker_whose_best_liked_clip_is_quicker_than_the_ceiling_is_cloned_from_their_slowest_clip(tmp_path):
-    bank = _bank(tmp_path)
+def test_a_speaker_whose_best_liked_clip_is_quicker_than_the_ceiling_is_cloned_from_the_best_clip_that_is_not_too_quick_not_from_their_slowest(tmp_path):
+    """Job b0656945: 'the slowest clip first' chose the speaker's most hesitant clip (slow because of its pauses), and the dub dragged."""
+    first = _bank(tmp_path)
+    bank = ot.ReferenceBank(first.words + _sentence(40.0, 26, 0.40), {"AZURE_1": "SPEAKER_00"}, first.audio_path, cache_dir=tmp_path / "cache2")      # one more clip: fluent, a little slower than the rest
     rate = lambda c: sum(ch.isalpha() for ch in c["text"]) / max(c["end"] - c["start"], 0.1)
-    liked = min([c for c in bank._candidates if c["speaker"] == "SPEAKER_00"], key=lambda c: (-bank._score(c), c["start"]))
+    mine = [c for c in bank._candidates if c["speaker"] == "SPEAKER_00"]
+    liked = min(mine, key=lambda c: (-bank._score(c), c["start"]))
+    slowest = min(mine, key=lambda c: round(rate(c), 1))
+    assert slowest["gaps"] >= 1                                                                # the slowest clip is the hesitant one
     bank.REFERENCE_PACE_CEILING = round(rate(liked), 1) - 0.1                                  # the liked clip is just above the ceiling
-    slowest = min([c for c in bank._candidates if c["speaker"] == "SPEAKER_00"], key=lambda c: round(rate(c), 1))
+    under = [c for c in mine if round(rate(c), 1) <= bank.REFERENCE_PACE_CEILING]
+    assert len(under) >= 2 and slowest in under and any(c["gaps"] == 0 for c in under)          # the hesitant one and a fluent one are under it
     order = bank.ranked("SPEAKER_00", 0, 40000)
-    assert order[0]["start"] == slowest["start"] and len(order) == len(bank._candidates)       # the slowest first, nothing dropped
+    assert len(order) == len(bank._candidates)                                                 # nothing dropped
+    assert order[0]["start"] == min(under, key=lambda c: (-bank._score(c), c["start"]))["start"] and order[0]["start"] != slowest["start"]
+    assert order.index(liked) > order.index(slowest)                                            # a clip that is too quick still comes after the ones that are not
     bank2 = _bank(tmp_path)
     bank2.REFERENCE_PACE_CEILING = round(rate(liked), 1)                                       # at the ceiling is not above it
     assert bank2.ranked("SPEAKER_00", 0, 40000)[0]["start"] == liked["start"]
@@ -251,7 +260,7 @@ def test_room_tone_is_the_sources_quietest_non_silent_stretch_and_is_filled_unde
     path = tmp_path / "s.wav"
     sf.write(str(path), source, RATE, subtype="PCM_16")
     tone, delta = rt.find_room_tone(path)
-    assert len(tone) == RATE and 30.0 <= delta <= 60.0 and np.sqrt((tone ** 2).mean()) < 0.01
+    assert len(tone) == int(rt.SYNTH_S * rt.RATE) and rt.MIN_DELTA_DB <= delta <= 60.0 and np.sqrt((tone ** 2).mean()) < 0.01          # steady noise of the floor's colour, not a copy of it
     filled = rt.fill(RATE * 2, tone, delta, speech_db=-14.0)
     assert len(filled) == RATE * 2 and abs(20 * np.log10(np.sqrt((filled[2000:-2000] ** 2).mean())) - (-14.0 - delta)) < 1.5
     assert abs(filled[0]) < 1e-3 and np.abs(rt.fill(RATE, np.zeros(RATE, dtype=np.float32), 40.0, -14.0)).max() == 0.0      # faded in; a source with no floor gives silence, not noise
@@ -618,6 +627,23 @@ def test_a_name_the_job_already_restored_is_found_by_its_restored_spelling_not_t
     assert [m["text"] for m in found] == ["Canny"] and found[0]["source_text"] == "kenny" and found[0]["restored_text"] == "Canny"
     other = {"start_ms": 20000, "end_ms": 29900, "changed": True, "source_text": "not the same words at all", "restored_text": "Not the same words at all"}
     assert bank.restore([other]) == 0                                                              # words that do not line up one for one are left as heard
+
+
+def test_a_name_the_recogniser_heard_as_two_words_and_pass_1_corrected_is_found_whole(tmp_path):
+    # job fa2398a8: "bronco spread" for Bronkhorstspruit (pass 1 wrote it right); one heard word became one written word only, so the two-word saying was never restored and four units were not primed
+    bank = _bank(tmp_path)
+    inside = sorted((w for w in bank.words if 20.0 <= float(w["start"]) < 30.0), key=lambda w: float(w["start"]))
+    k = next(i for i, w in enumerate(inside) if w["text"] == "w5")
+    inside[k]["text"], inside[k + 1]["text"] = "bronco", "spread"
+    bank._candidates = bank._build(bank.words, {"AZURE_1": "SPEAKER_00"})
+    assert bank.name_matches("SPEAKER_00", 0.0, 40.0, "Bronkhorstspruit, sisalinde") == []                   # as heard, too far off to be the name
+    heard = " ".join(str(w["text"]) for w in inside)
+    seg = {"start_ms": 20000, "end_ms": 29900, "changed": True, "source_text": heard.lower(), "restored_text": heard.replace("bronco spread", "Bronkhorstspruit") + "."}
+    assert bank.restore([seg]) == 1
+    assert bank.absorbed_between("SPEAKER_00", 20.0, 30.0) and not bank.absorbed_between("SPEAKER_00", 0.0, 10.0)
+    found = bank.name_matches("SPEAKER_00", 0.0, 40.0, "Bronkhorstspruit, sisalinde")
+    assert [m["text"] for m in found] == ["Bronkhorstspruit"] and found[0]["source_text"] == "bronco spread"              # whole: the audio of both words, not "bronco" alone
+    assert found[0]["last"] == found[0]["first"] + 1
 
 
 def test_every_generation_is_seeded_from_what_it_says_so_the_same_unit_gives_the_same_audio_again(tmp_path):
@@ -1405,6 +1431,38 @@ def test_a_misheard_name_the_job_corrected_in_one_place_is_corrected_wherever_th
     assert [m["text"] for m in found] == ["Ekurhuleni"] and found[0]["restored_text"] == "Ekurhuleni"
 
 
+def test_a_zulu_word_that_only_begins_a_sentence_does_not_take_the_name_the_job_restored_in_the_source(tmp_path):
+    """Job b0656945: the dub's first word 'Esikhundleni' (0.73 like Ekurhuleni) took the speaker's Ekurhuleni and the dub said 'Ekurhuleni' for it."""
+    bank = _bank(tmp_path)
+    for w in bank.words:
+        if 10.0 <= float(w["start"]) < 20.0 and w["text"] == "w5":
+            w["text"], w["restored"] = "Ikuruleni", "Ekurhuleni"
+    bank._candidates = bank._build(bank.words, {"AZURE_1": "SPEAKER_00"})
+    assert bank.name_matches("SPEAKER_00", 0.0, 40.0, "Esikhundleni sokuthi bangifonela") == []                   # another word: not the name
+    found = bank.name_matches("SPEAKER_00", 0.0, 40.0, "kwase-Ekurhuleni nje")
+    assert [m["text"] for m in found] == ["Ekurhuleni"]                                                         # the name itself still is
+    for w in bank.words:
+        w.pop("restored", None)
+    bank._candidates = bank._build(bank.words, {"AZURE_1": "SPEAKER_00"})
+    assert [m["text"] for m in bank.name_matches("SPEAKER_00", 0.0, 40.0, "kwase-Ekurhuleni nje")] == ["Ekurhuleni"]     # a far-off guess of the recogniser keeps the lowered bar
+
+
+def test_only_the_names_the_english_phase_listed_are_names_in_the_zulu_text(tmp_path):
+    """The Zulu text is held to the English phase's name list: a capitalised word that is not on it is a Zulu word (a sentence's first), however much it sounds like something the speaker said."""
+    bank = _bank(tmp_path)
+    for w in bank.words:
+        if 10.0 <= float(w["start"]) < 20.0 and w["text"] == "w5":
+            w["text"] = "Iguruleni"                                                                       # a raw recogniser guess, not corrected by the job
+    bank._candidates = bank._build(bank.words, {"AZURE_1": "SPEAKER_00"})
+    assert [m["text"] for m in bank.name_matches("SPEAKER_00", 0.0, 40.0, "Ekurhuleni sokuthi bangifonela")] == ["Ekurhuleni"]       # no list: every capitalised word is a candidate, as before
+    bank.list_names(["Herman Mashaba", "Democratic Alliance (DA)", "Johannesburg"])
+    assert bank.name_matches("SPEAKER_00", 0.0, 40.0, "Ekurhuleni sokuthi bangifonela") == []                # a list, and Ekurhuleni is not on it: not a name
+    bank.list_names(["Ekurhuleni", "Tshwane"])
+    assert [m["text"] for m in bank.name_matches("SPEAKER_00", 0.0, 40.0, "kwase-Ekurhuleni nje")] == ["Ekurhuleni"]
+    assert bank.name_matches("SPEAKER_00", 0.0, 40.0, "Esikhundleni sokuthi bangifonela") == []             # a Zulu word that begins a sentence is not on the list
+    assert bank._is_listed("Mashaba", set()) and bank._is_listed("Johanesburg", set()) and not bank._is_listed("Esikhundleni", set())
+
+
 def test_a_long_name_said_alone_is_found_through_a_far_off_recogniser_guess_and_a_short_one_is_not(tmp_path):
     bank = _bank(tmp_path)
     for w in bank.words:
@@ -1926,3 +1984,129 @@ def test_a_hole_inside_a_word_in_the_first_take_makes_one_more_take_that_is_kept
     backend.repair_defects = False
     calls["n"] = 0
     assert backend.speak(GROUP, ["Okokuqala kuhle. Siyabonga baba.", "Kunjalo nje."], [150], "job")[3]["takes"] == 1
+
+
+def test_a_unit_that_already_has_its_draws_is_spoken_again_while_a_span_still_has_a_hole_in_a_word_and_never_more_than_two_more_times(tmp_path, monkeypatch):
+    """Job 91448aa3 u3: a unit that carries names makes three draws, the first pass of the unit is shared by them, so a break in a word of a span with no name was in all three and the repair (one take, only
+    for a unit with a single take) never ran: "ezidingekayo." was heard broken at 1:04."""
+    client = ScriptedClient(lambda call, ref: [_span_audio(), _span_audio()])
+    backend = _backend(tmp_path, client)
+    backend.nameless_draws = 3
+    calls = {"n": 0}
+    from mathula_tv import voice_takes as voice_takes_module
+
+    def fake(core, rate, words, span=0):
+        calls["n"] += 1
+        take = (calls["n"] - 1) // 2
+        return [{"kind": "hole_in_word", "word": "x", "span": span}] if span == 0 and take < 4 else []          # span 0 is broken in the first four takes, whole in the fifth
+    monkeypatch.setattr(voice_takes_module, "word_defects", fake)
+    audio, rate, answer, report, reference = backend.speak(GROUP, ["Okokuqala kuhle. Siyabonga baba.", "Kunjalo nje."], [150], "job", all_takes=True)
+    assert report["takes"] == 5 and report["picked"][0] == 4 and report["picked"][1] == 0          # three draws and two more; the broken span is taken from the last, the whole span stays as it was
+    calls["n"] = 0
+    monkeypatch.setattr(voice_takes_module, "word_defects", lambda core, rate, words, span=0: [{"kind": "hole_in_word", "word": "x", "span": span}] if span == 0 else [])
+    assert backend.speak(GROUP, ["Okokuqala kuhle. Siyabonga baba.", "Kunjalo nje."], [150], "job", all_takes=True)[3]["takes"] == 5          # a break that no take mends is tried twice more and then left
+
+
+def test_a_draw_with_a_hole_inside_a_word_is_not_picked_over_one_without_even_where_a_name_decides_the_choice():
+    import mathula_tv.omnivoice_tts as ot
+
+    draws = [{"name_s": 0.8, "score": 0.1, "clarity": 0.9, "defects": [("hole_in_word", "ezidingekayo.")]},
+             {"name_s": 0.8, "score": 0.1, "clarity": 0.7, "defects": []},
+             {"name_s": 0.8, "score": 0.1, "clarity": 0.8, "defects": [("hole_in_word", "a"), ("hole_in_word", "b")]}]
+    assert ot.pick_take(draws) == 1                                                                      # the clearest name had a break in a word; the take without one is used
+    assert ot.pick_take([{**d, "defects": [("hole_in_word", "x")]} for d in draws]) == 0                  # every draw has one: the choice is as before
+    assert ot.pick_take([{**draws[0], "defects": [], "later": True}, {**draws[1], "later": True}, {**draws[2], "defects": []}]) == 2          # a repair take that did not mend the span is not used for it
+
+
+def test_the_omnivoice_voice_is_given_plain_english_number_words_not_the_azure_respellings():
+    # job 498abe36 1:23: "no-twenty-thirty-wan" came out as "twenty thirty", the short last syllable lost at the end of a dragged-out word.  The respellings ("wan", "faif", "thethi") were chosen against the retired Azure voice.
+    from mathula_tv.native_dub import _native_dub_rules_only_text, _native_dub_tts_ready_text
+    from mathula_tv.pronunciation import PronunciationDictionary
+
+    assert _native_dub_rules_only_text("unyaka ka-2029 kanye no-2031.") == "unyaka ka-twenty-twenty-nine kanye no-twenty-thirty-one."
+    assert _native_dub_rules_only_text("ka-2025") == "ka-twenty-twenty-five"
+    assert _native_dub_rules_only_text("e-seat 31") == "e-seat thirty-one"
+    assert _native_dub_rules_only_text("ngo-9.05") == "ngo-nine oh-five"
+    assert _native_dub_rules_only_text("no-75") == "no-seventy-five"
+    azure = PronunciationDictionary(dictionary_version="v1", language="zu-ZA")
+    assert azure.apply("unyaka ka-2029 kanye no-2031.").tts_text == "unyaka ka-twenty-twenty-nine kanye no-twenty-thirty-wan."          # the Azure path keeps the respellings the ear chose for that voice
+    assert azure.apply("ngo-9.30").tts_text == "ngo-nayn thethi"
+
+
+def test_a_draw_whose_name_mix_left_a_splice_gap_is_not_picked_over_one_without():
+    import mathula_tv.omnivoice_tts as ot
+
+    draws = [{"name_s": 0.8, "score": 0.1, "clarity": 0.67, "defects": []},
+             {"name_s": 0.8, "score": 0.1, "clarity": 0.62, "defects": []},
+             {"name_s": 0.8, "score": 5.1, "clarity": 0.71, "defects": [("splice_gap", "esihlanganisa")]}]          # job 498abe36 span 3: the clearest name came with a word cut short
+    assert ot.pick_take(draws) == 0
+    assert ot.pick_take([{**d, "defects": [("splice_gap", "x")]} for d in draws]) == 2                           # every draw has one: the choice is as before
+    assert ot.pick_take([{**d, "defects": [("stretched_word", "x")]} for d in draws]) == 2                       # other marks do not change the choice of a name span (the ear picks those by enunciation)
+
+
+def test_a_pause_after_the_name_is_the_hosts_own_and_whole_where_the_primed_track_pauses_less():
+    """job 498abe36 live-6 0:12 ("e-Tshwane, nakwezinye"): the host pauses after the name, the primed sentence says the next word almost at once.  The comma belongs to the next word: the name's tail is faded
+    out into the start of the host's pause, and the host's pause and next word are kept whole."""
+    rate = RATE
+    host_words = [(0.1, 0.5), (0.6, 1.0), (1.45, 1.85)]                                               # a 0.45 s pause after the name
+    snippet_words = [(0.1, 0.5), (0.6, 1.05), (1.17, 1.57)]                                           # 0.12 s in the primed sentence
+    host, snippet = _spoken(rate, 2.0, host_words, 150), _spoken(rate, 1.7, snippet_words, 300)
+    joined, moved = ot.mix_word_run(host, rate, _words_at(host_words), 1, 1, snippet, _words_at(snippet_words), 1, 1, sync=False)
+    first_sound = 1.1 + int(np.argmax(np.abs(joined[int(1.1 * rate):]) > 0.05)) / rate                # the next word is heard no sooner than the host's pause allows
+    assert first_sound - 1.05 >= 0.4                                                                  # the pause after the name is the host's 0.45 s, not the primed 0.12 s
+    assert abs(_dominant(joined[-int(0.3 * rate):], rate) - 150) < 20                                  # and the next word is the host's own
+
+
+def test_a_draw_whose_mix_lost_the_hosts_pause_after_a_name_is_set_aside_unless_every_draw_did():
+    draws = [{"name_s": 0.5, "score": 1.0, "clarity": 0.90, "lost_pause": True}, {"name_s": 0.5, "score": 1.0, "clarity": 0.80, "lost_pause": False}, {"name_s": 0.5, "score": 1.0, "clarity": 0.70, "lost_pause": True}]
+    assert ot.pick_take(draws) == 1                                                                      # the clearest draw ran the name into the next word; the one with its pause is used
+    assert ot.pick_take([{**d, "lost_pause": True} for d in draws]) == 0                                  # all of them did: the clearest, as before
+
+
+def test_the_agents_choice_of_a_clip_for_a_window_is_the_reference_of_units_in_it_and_clearing_it_restores_the_default(tmp_path):
+    root = tmp_path / "work" / "experience" / "corpus" / "job1"
+    root.mkdir(parents=True)
+    bank = _bank(tmp_path)
+    cands = sorted([c for c in bank._candidates if c["speaker"] == "SPEAKER_00"], key=lambda c: c["start"])
+    backend = ot.OmniVoiceTTSBackend(ScriptedClient(lambda call, ref: [_span_audio()]), banks={str(root): bank})
+    unit = {**GROUP, "speaker_id": "SPEAKER_00", "start_ms": 21000, "source_end_ms": 25000}
+    default = backend.reference_for(unit, root).start_s
+    other = next(c for c in cands if abs(c["start"] - default) > 1.0)
+    backend.set_unit_reference(root, "SPEAKER_00", 20000, 30000, other["start"])
+    assert abs(backend.reference_for(unit, root).start_s - other["start"]) < 0.3                            # the clip chosen (its edges are snapped a little)
+    elsewhere = {**unit, "start_ms": 41000, "source_end_ms": 45000}
+    assert backend.reference_for(elsewhere, root).start_s == backend.reference_for({**elsewhere, "speaker_id": "SPEAKER_00"}, root).start_s
+    assert abs(backend.reference_for(elsewhere, root).start_s - other["start"]) > 0.3 or default == other["start"]    # outside the window nothing changes
+    spoken = backend.speak(unit, ["Sawubona baba."], [], str(root))[4]                                        # the render speaks from the chosen clip too, not only the estimates
+    assert abs(spoken.start_s - other["start"]) < 0.3
+    backend.set_unit_reference(root, "SPEAKER_00", 22000, 24000, cands[0]["start"])                            # a new choice replaces the one it overlaps
+    assert [r["clip_start"] for r in backend._unit_reference_ranges(root, "SPEAKER_00")] == [round(cands[0]["start"], 2)]
+    backend.set_unit_reference(root, "SPEAKER_00", 22000, 24000, None)
+    assert backend.reference_for(unit, root).start_s == default and not backend.unit_references_path(root).read_text().strip("{} \n")
+    with pytest.raises(LookupError):
+        bank.reference_at(12345.0)
+
+
+def test_the_agent_sees_each_speakers_clips_with_the_pace_they_give_and_a_choice_reports_the_voices_pace_before_and_now(tmp_path):
+    from types import SimpleNamespace
+
+    from mathula_tv import dub_workbench as wb
+
+    root = tmp_path / "work" / "experience" / "corpus" / "job1"
+    root.mkdir(parents=True)
+    bank = _bank(tmp_path)
+    backend = ot.OmniVoiceTTSBackend(ScriptedClient(lambda call, ref: [_span_audio()]), banks={str(root): bank})
+    paces = {}
+    stub = SimpleNamespace(tts=backend, pronunciation_root=root, segments=[{"speaker_id": "SPEAKER_00", "start_ms": 0, "end_ms": 9000}], REFERENCE_CLIPS_SHOWN=10,
+                           _segment_pace=lambda s: {"voice_syllables_per_s": paces.get("now", 5.8)})
+    stub.reference_clips = lambda speaker_id=None: wb.Workbench.reference_clips(stub, speaker_id)
+    shown = wb.Workbench.reference_clips(stub)["SPEAKER_00"]
+    assert len(shown) >= 3 and sum(1 for r in shown if r.get("default")) == 1 and all("voice_syllables_per_s" in r and "fluency" in r for r in shown)
+    other = next(r for r in shown if not r.get("default"))
+    paces["now"] = 4.9
+    done = wb.Workbench.choose_reference(stub, "SPEAKER_00", 1000, 5000, other["clip_start"])
+    assert done["voice_syllables_per_s_now"] == 4.9 and backend.unit_reference_start({"speaker_id": "SPEAKER_00", "start_ms": 2000, "source_end_ms": 4000}, root) == other["clip_start"]
+    refused = wb.Workbench.choose_reference(stub, "SPEAKER_00", 1000, 5000, 999.0)
+    assert "error" in refused and refused["clips"]                                                          # a clip that is not the speaker's is never set
+    wb.Workbench.choose_reference(stub, "SPEAKER_00", 1000, 5000)
+    assert backend.unit_reference_start({"speaker_id": "SPEAKER_00", "start_ms": 2000, "source_end_ms": 4000}, root) is None

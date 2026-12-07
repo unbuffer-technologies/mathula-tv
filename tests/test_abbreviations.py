@@ -11,6 +11,8 @@ from mathula_tv import abbreviations as ab
     ("noMnu. Adams", "noMnumzana Adams"),
     ("uNksz Khumalo", "uNkosazana Khumalo"),
     ("uDkt Matebula", "uDokotela Matebula"),
+    ("onguDkt. Xhakaza. Ngitshelwa", "onguDokotela Xhakaza. Ngitshelwa"),          # job 426b4104: "ongu-" was not a known prefix and the voice read "Dkt." as "takt"
+    ("ngoNkk. Molefe", "ngoNkosikazi Molefe"), ("sinoDkt Arthur Shopola", "sinoDokotela Arthur Shopola"), ("onguDr. Smith", "onguDoctor Smith"),
     ("Nkk Molefe", "Nkosikazi Molefe"),
     ("Dr. Smith uthe", "Doctor Smith uthe"),
     ("Dr Smith uthe", "Doctor Smith uthe"),
@@ -41,10 +43,15 @@ def test_an_abbreviation_with_a_spoken_form_is_written_out(written, spoken):
 
 @pytest.mark.parametrize("text", [
     "Gen Z abantu", "Rev uthe", "Dr uthe", "Mnu uthe", "umnumzane omkhulu", "Doctor Smith", "Mnumzana Mashaba", "isikhathi sesikhathi", "Sihlangene namaqembu ezepolitiki.",
-    "ngo-2026 kwakhona", "i-ANC iyavuma", "amakhilomitha angu-20", "Main St. Helena", "ngifuna ukuthi ma. kuthi", "kg", "ml",
+    "ngo-2026 kwakhona", "onguDokotela Xhakaza", "isiDkt", "umdkt uthe", "i-ANC iyavuma", "amakhilomitha angu-20", "Main St. Helena", "ngifuna ukuthi ma. kuthi", "kg", "ml",
 ])
 def test_an_ordinary_word_or_a_word_already_written_out_is_left_alone(text):
     assert ab.expand(text) == (text, [])
+
+
+def test_only_a_title_with_a_newly_recognised_prefix_changes_what_a_unit_is_keyed_by():
+    assert ab.glued_titles("onguDkt. Xhakaza uthe") and ab.glued_titles("onguDr. Smith")
+    assert not ab.glued_titles("ngoDr. Smith") and not ab.glued_titles("uDkt Matebula") and not ab.glued_titles("noMnu. Adams") and not ab.glued_titles("Dr. Smith uthe") and not ab.glued_titles("ngo-2026 kwakhona")
 
 
 def test_the_change_is_listed_and_expanding_twice_changes_nothing_more():
@@ -162,3 +169,17 @@ def test_the_prefixes_and_acronyms_that_were_heard_fine_are_left_alone():
     for text in ("i-EFF", "we-EFF", "ye-EFF", "ku-ANC", "ama-MMC", "ku-Eskom"):
         assert ab.expand(text)[0] == text
     assert ab.expand("kuEFF")[0] == "ku-E-F-F"          # glued: hyphenated first, then spelled
+
+
+def test_a_name_with_its_figure_is_written_out_so_the_voice_does_not_swallow_it() -> None:
+    from mathula_tv import abbreviations as ab
+
+    assert ab.expand("kwephephandaba le-News24 izolo")[0] == "kwephephandaba le-News twenty-four izolo"
+    assert ab.expand("I-ejensi ye-News24 ibukeka")[0] == "I-ejensi ye-News twenty-four ibukeka"
+    assert ab.expand("News24")[0] == "News twenty-four"
+    assert ab.expand("Radio702 ithe")[0] == "Radio seven oh two ithe"
+    assert ab.expand("Section79")[0] == "Section seventy-nine" and ab.expand("kwa-2006")[0] == "kwa-2006"      # a figure with a prefix and no name is the figure rules' business
+    assert ab.expand("uCyril ukhulile; i-A4 iphepha")[0] == "uCyril ukhulile; i-A4 iphepha"                       # a capital and a digit is not a name with a figure
+    assert ab.name_figures("le-News24") and not ab.name_figures("ka-twenty-twenty-nine")
+    once = ab.expand("le-News24")[0]
+    assert ab.expand(once)[0] == once                                                                                # idempotent

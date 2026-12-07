@@ -18,7 +18,6 @@ class Settings:
     work_dir: Path
     gcs_bucket: str
     gcs_prefix: str
-    commission_master_case_path: Path
     politics_context_path: Path
     azure_speech_endpoint: str
     azure_speech_region: str
@@ -228,11 +227,6 @@ def load_settings(project_root: Path | None = None) -> Settings:
     if load_dotenv:
         load_dotenv(root / ".env", override=False)
     work = _resolve_work_dir(root, os.getenv("MATHULA_TV_WORK_DIR"))
-    commission_default = (
-        Path("/home/mokgethwa/commission-ai/working/case_state/master_case_state.json")
-        if os.name != "nt"
-        else work / "context/commission_master_case_state.json"
-    )
     voices = tuple(
         item.strip()
         for item in os.getenv("MATHULA_TV_AZURE_TTS_VOICES", "zu-ZA-ThandoNeural,zu-ZA-ThembaNeural").split(",")
@@ -242,9 +236,6 @@ def load_settings(project_root: Path | None = None) -> Settings:
         work_dir=work,
         gcs_bucket=os.getenv("MATHULA_TV_GCS_BUCKET", ""),
         gcs_prefix=os.getenv("MATHULA_TV_GCS_PREFIX", "mathula-tv").strip("/"),
-        commission_master_case_path=_resolve_windows_safe_path(
-            commission_default, os.getenv("COMMISSION_MASTER_CASE_PATH")
-        ),
         politics_context_path=_resolve_windows_safe_path(
             work / "context/politics_context.json", os.getenv("POLITICS_CONTEXT_PATH")
         ),

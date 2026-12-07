@@ -15,12 +15,14 @@ import soundfile as sf
 RATE = 24000
 TONE_S = 1.0                 # the length of the sample of floor that is looped
 FRAME_S = 0.05
-MIN_DELTA_DB = 30.0          # the floor is at least this far under the speech (a noisier source is not copied hiss for hiss)
+MIN_DELTA_DB = 40.0          # the floor is at least this far under the speech (a noisier source is not copied hiss for hiss; 2c3d4824's floor was a murmur 30 dB under, heard as a mumble coming and going)
 MAX_DELTA_DB = 60.0          # and never so far under that it is just zero again
 FADE_S = 0.03
 STEADY_WINDOWS_S = (1.0, 0.6, 0.4)   # a steady stretch this long is looped; a source that is never steady for a whole second may still have a steady 0.6 s (the flat floor after a breath)
 STEADY_DB = 6.0              # the floor must be steady: no frame of it more than this far from the quietest frame of the same second (a breath, a click or a word's tail is not a floor)
-VERSION = 3                  # 1 took the quietest second whatever it held: on the Mbalula clip it began with 0.15 s of breath-like hiss that every join then repeated (a breath after every sentence)
+SYNTH_S = 4.0                # the floor is rebuilt as steady noise this long: a copy of the source's second repeats every second, and if it holds a murmur the murmur repeats too
+SMOOTH_HZ = 120.0            # the source's spectrum is smoothed over this width, so a voice's harmonics and a hum's lines are lost and only the colour of the room remains
+VERSION = 4  # 4 rebuilds the floor as noise of the source's colour (2c3d4824: a looped 0.6 s of background murmur was heard as a mumble in every gap);                  # 1 took the quietest second whatever it held: on the Mbalula clip it began with 0.15 s of breath-like hiss that every join then repeated (a breath after every sentence)
 
 
 def _resample(mono: np.ndarray, rate: int) -> np.ndarray:
@@ -65,9 +67,34 @@ def find_room_tone(audio_path: Path | str) -> tuple[np.ndarray, float]:
         best = int(np.argmin(np.where(ok, means, np.inf)))
     means = np.convolve(db, np.ones(window) / window, mode="valid")
     tone = mono[best * frame: best * frame + window * frame].copy()
-    tone -= float(tone.mean())
+    tone = steady_floor(tone - float(tone.mean()))
     delta = float(np.clip(speech - float(means[best]), MIN_DELTA_DB, MAX_DELTA_DB))
     return tone, delta
+
+
+def steady_floor(tone: np.ndarray) -> np.ndarray:
+    """Steady noise (SYNTH_S long) with the colour of ``tone``: its spectrum averaged over short frames and smoothed over SMOOTH_HZ, with random phase.  What a floor is for is that the dub never drops to
+    digital zero; a copy of the source's own stretch is also whatever happened in it (chatter in the next room, a cough), and looped it is heard as a mumble that comes and goes with every gap.  The same
+    tone always gives the same noise.  A silent tone stays silent."""
+    tone = np.asarray(tone, dtype=np.float64)
+    if len(tone) < 256 or not np.any(tone):
+        return tone.astype(np.float32)
+    size = 512
+    hop = size // 2
+    window = np.hanning(size)
+    frames = [tone[i: i + size] * window for i in range(0, len(tone) - size + 1, hop)] or [np.pad(tone, (0, max(0, size - len(tone))))[:size] * window]
+    power = np.mean([np.abs(np.fft.rfft(f)) ** 2 for f in frames], axis=0)
+    width = max(1, int(round(SMOOTH_HZ / (RATE / size))))
+    power = np.convolve(np.pad(power, (width, width), mode="edge"), np.ones(2 * width + 1) / (2 * width + 1), mode="valid")
+    length = int(SYNTH_S * RATE)
+    freqs = np.fft.rfftfreq(length, 1.0 / RATE)
+    amplitude = np.sqrt(np.interp(freqs, np.fft.rfftfreq(size, 1.0 / RATE), power))
+    rng = np.random.default_rng(int(np.abs(tone).sum() * 1e6) % (2 ** 32))
+    spectrum = amplitude * np.exp(2j * np.pi * rng.random(len(freqs)))
+    spectrum[0] = 0.0
+    out = np.fft.irfft(spectrum, n=length)
+    out -= out.mean()
+    return (out / (np.sqrt((out ** 2).mean()) + 1e-12) * np.sqrt((tone ** 2).mean())).astype(np.float32)
 
 
 def tile(tone: np.ndarray, length: int) -> np.ndarray:

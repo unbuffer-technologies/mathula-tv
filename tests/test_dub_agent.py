@@ -78,6 +78,9 @@ class StubWorkbench:
     def say_it(self, text, speaker_id="SPEAKER_00"):
         return {"spoken": text, "changes": [], "still_as_written": []}
 
+    def choose_reference(self, speaker_id, start_ms, end_ms, clip_start=None):
+        return {"speaker_id": speaker_id, "clip_start": clip_start}
+
     def source_readings(self, segment_id="", phrase=""):
         return {"segments": [], "note": "stub"}
 
@@ -1170,7 +1173,9 @@ def test_every_key_the_workbench_puts_in_a_submit_result_has_a_route_to_the_agen
             "flagged_units": [{"item_id": "u1", "gates": [], "flags": ["x"]}], "listening_load": [{"item_id": "u1"}], "text_checks": [{"item_id": "u1", "ok": True, "problems": [{"flag": "english_leakage"}]}], "spoken_form_gaps": [{"item_id": "u1"}],
             "voice_limit_words": [{"item_id": "u1"}], "held_pauses": [{"item_id": "u1", "points": ["x"]}], "figures_as_spoken": [{"item_id": "u1"}], "decisions_so_far": [{"english": "a"}], "settled_units": ["u2"], "units_overview": ["u1 1ch 0"],
             "naturalness": [{"item_id": "u1"}], "speaker_rates_chars_per_s": {"A": 12.0}, "sentence_timing": [{"unit": "u1", "behind_the_mouth": [{"sentence": 2}]}],
-            "english_left_out": [{"item_id": "u1", "ends_early_s": 2.0, "english_leaves_out_s": 1.8, "stretches": [{"said": "Now what they need,", "seconds": 1.24, "at": "the end of the unit"}]}],
+            "speech_density": [{"unit": "u1", "unit_per_s": 5.4, "times_reference": 1.38, "fastest": [{"at_s": 0.0, "to_s": 14.0, "per_s": 6.0, "times_reference": 1.54}]}],
+            "left_out_literals": [{"unit": "u1", "left_out": ["24 x1: the English says it 1 time, your Zulu has it 0 times"]}],
+                "english_left_out": [{"item_id": "u1", "ends_early_s": 2.0, "english_leaves_out_s": 1.8, "stretches": [{"said": "Now what they need,", "seconds": 1.24, "at": "the end of the unit"}]}],
             "units_ending_early": [{"item_id": "u1", "ends_early_ms": 2000}], "built_words": [{"item_id": "u1", "words": ["“useyiphini” is the noun “iphini”"]}], "built_words_unexplained": [{"item_id": "u1", "word": "useyiphini", "written": 7, "noun": "iphini", "noun_written": 2033}]}
     assert set(full) == set(SUBMIT_KEY_ROUTES)
     slim = slim_submit(full)
@@ -1592,18 +1597,19 @@ def test_a_unit_that_ends_more_than_a_second_early_is_an_unmet_target_and_the_pu
               "units_ending_early": [{"item_id": "u-10", "ends_early_ms": 2306}, {"item_id": "u-13", "ends_early_ms": 2008}],
               "english_left_out": [{"item_id": "u-10", "ends_early_s": 2.3, "english_leaves_out_s": 1.2, "stretches": [{"said": "Now what they need,", "seconds": 1.24, "at": "the end of the unit"}]}]}
     unmet = unmet_targets(result, max_dead_air_pct=2.0)
-    assert len(unmet) == 1 and "2 unit(s) end more than 1 s before the speaker stops" in unmet[0] and "u-10 (2.3 s)" in unmet[0]
+    assert len(unmet) == 1 and "2 unit(s) end more than 1.5 s before the speaker stops" in unmet[0] and "u-10 (2.3 s)" in unmet[0]
     text = pushback_message(result, unmet, tts_left=10)
     assert "u-10 ends 2.3 s early" in text and "\"Now what they need,\" 1.24 s" in text and "u-13 ends 2.0 s early" in text and "none of his words" in text
     assert slim_submit({"accepted": True, "headline": {}, **{k: result[k] for k in ("units_ending_early", "english_left_out")}})["units_ending_early_note"]
     assert not unmet_targets({**result, "units_ending_early": []}, max_dead_air_pct=2.0)
 
 
-def test_the_workbench_lists_only_units_ending_more_than_a_second_early_longest_first():
+def test_the_workbench_lists_only_units_ending_more_than_a_second_and_a_half_early_after_the_spread_longest_first():
     from mathula_tv.dub_workbench import Workbench
 
-    card = {"groups": [{"group_id": "a", "shortfall_ms": 1000}, {"group_id": "b", "shortfall_ms": 2306}, {"group_id": "c", "shortfall_ms": 1001}, {"group_id": "d", "shortfall_ms": 0}]}
-    assert Workbench.__new__(Workbench)._units_ending_early(card) == [{"item_id": "b", "ends_early_ms": 2306}, {"item_id": "c", "ends_early_ms": 1001}]
+    card = {"groups": [{"group_id": "a", "shortfall_ms": 1500}, {"group_id": "b", "shortfall_ms": 2306}, {"group_id": "c", "shortfall_ms": 1501}, {"group_id": "d", "shortfall_ms": 0},
+                       {"group_id": "e", "shortfall_ms": 6000, "spread_pause_ms": 4200}, {"group_id": "f", "shortfall_ms": 6000, "spread_pause_ms": 3000}]}
+    assert Workbench.__new__(Workbench)._units_ending_early(card) == [{"item_id": "f", "ends_early_ms": 3000}, {"item_id": "b", "ends_early_ms": 2306}, {"item_id": "e", "ends_early_ms": 1800}, {"item_id": "c", "ends_early_ms": 1501}]
 
 
 def test_a_rare_built_word_kept_without_a_reason_is_an_unmet_target_and_the_pushback_says_how_to_close_it():

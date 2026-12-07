@@ -24,7 +24,6 @@ def mock_settings():
         work_dir=Path("/tmp/work"),
         gcs_bucket="test-bucket",
         gcs_prefix="test-prefix",
-        commission_master_case_path=Path("/tmp/commission.json"),
         politics_context_path=Path("/tmp/politics.json"),
         azure_speech_endpoint="https://test.endpoint",
         azure_speech_region="eastus",

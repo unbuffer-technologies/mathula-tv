@@ -138,6 +138,7 @@ def test_a_held_pause_in_the_text_becomes_silence_between_two_spans_and_the_free
 def test_the_agent_estimates_with_the_omnivoice_formula_and_sees_it_beside_a_real_measurement():
     from types import SimpleNamespace
 
+    from mathula_tv import omnivoice_calibration as cal
     from mathula_tv.dub_workbench import Workbench
 
     bench = object.__new__(Workbench)
@@ -145,45 +146,47 @@ def test_the_agent_estimates_with_the_omnivoice_formula_and_sees_it_beside_a_rea
     bench.voices = {"SPEAKER_00": {"selected_voice": "zu-ZA-ThembaNeural", "base_prosody": {}}}
     bench.segments = []
     bench.pronunciation_root = None
-    out = bench.estimate_fit([{"text": "Sawubona", "start_ms": 0, "end_ms": 4100, "speaker_id": "SPEAKER_00"},
+    corrected = cal.PRIOR_SLOPE * 4.0 + cal.PRIOR_OFFSET_S                                      # no ledger yet: the formula's 4.0 s, corrected by the prior line
+    out = bench.estimate_fit([{"text": "Sawubona", "start_ms": 0, "end_ms": 3600, "speaker_id": "SPEAKER_00"},
                               {"text": "Sawubona", "start_ms": 0, "end_ms": 6000, "speaker_id": "SPEAKER_00"}])
     near, far = out["results"]
-    assert near["estimated_ms"] == 4000 and near["band_pct"] == Workbench.OMNIVOICE_BAND_PCT and "worth a measurement" in near["reading"]
-    assert far["estimated_gap_pct"] < -30 and "short of" in far["reading"]
+    assert near["estimated_ms"] == round(corrected * 1000) and "worth a measurement" in near["reading"]
+    assert near["band_pct"] == round(cal.BAND_SHORT_PRIOR_S * 1000 / 3600 * 100, 1)                # a unit under five seconds: the band is in seconds, as a percent of its window
+    assert far["band_pct"] == cal.BAND_LONG_PRIOR_PCT and far["estimated_gap_pct"] < -30 and "short of" in far["reading"]
     measured = {"measured_ms": 4200}
     bench._show_omnivoice_estimate("Sawubona", "SPEAKER_00", 0, 4100, measured)
-    assert measured["estimated_ms"] == 4000 and measured["estimate_off_pct"] == -4.8
+    assert measured["estimated_ms"] == round(corrected * 1000) and measured["uncorrected_estimate_ms"] == 4000
+    assert measured["estimate_off_pct"] == round((round(corrected * 1000) - 4200) / 4200 * 100, 1)
     assert bench._learn_duration("Sawubona", None, {"measured_ms": 4200}) is None               # the Azure-fitted model is left alone when the voice is OmniVoice
 
 
-def test_the_estimate_band_is_learned_from_real_pairs_and_the_constant_is_only_the_prior(tmp_path):
+def test_the_estimate_band_is_learned_from_real_pairs_after_the_correction_and_the_constants_are_only_the_prior(tmp_path):
+    from mathula_tv import omnivoice_calibration as cal
     from mathula_tv.dub_workbench import Workbench
 
     bench = object.__new__(Workbench)
     bench.store = SimpleNamespace(root=tmp_path / "experience")
-    prior = Workbench.OMNIVOICE_BAND_PCT
-    assert bench._omnivoice_band_pct() == prior                                            # no pairs recorded yet
-    for i in range(10):
-        bench._record_estimate_pair(1000 + i, 1000)
-    assert bench._omnivoice_band_pct() == prior                                            # ten pairs are not enough to trust
-    for i in range(20):
-        bench._record_estimate_pair(1000 + (i % 10) * 5, 1000)                             # errors of 0 to 4.5 %
-    assert bench._omnivoice_band_pct() == 4.0                                              # the 90th percentile of what was seen, not the prior
-    for _ in range(10):
-        bench._record_estimate_pair(1200, 1000)                                            # a run of 20 % misses: the band follows the estimator
-    assert bench._omnivoice_band_pct() == 20.0
+    assert bench._omnivoice_band_pct() == cal.BAND_LONG_PRIOR_PCT                          # no pairs recorded yet
+    for i in range(30):                                                                    # raw estimates that the prior line turns into measurements to within 0-4.5%
+        measured = 20000 + i * 100
+        bench._record_estimate_pair(int((measured * (1 + (i % 10) * 0.005) + 450) / cal.PRIOR_SLOPE), measured)
+    bench.__dict__.pop("_calibration_cache", None)
+    learned = bench._omnivoice_band_pct()
+    assert cal.BAND_LONG_FLOOR_PCT <= learned < 8.0 and learned != cal.BAND_LONG_PRIOR_PCT   # learned from the pairs, not the prior
+    assert bench._omnivoice_band_pct(2000) == round(cal.BAND_SHORT_PRIOR_S * 1000 / 2000 * 100, 1)   # no unit under five seconds seen yet: the seconds prior
 
 
-def test_every_real_omnivoice_measurement_is_recorded_beside_the_estimate_that_was_made_for_it(tmp_path):
+def test_every_real_omnivoice_measurement_is_recorded_beside_the_raw_estimate_that_was_made_for_it(tmp_path):
     from mathula_tv.dub_workbench import Workbench
 
     bench = object.__new__(Workbench)
     bench.store = SimpleNamespace(root=tmp_path / "experience")
-    bench._omnivoice_ms = lambda *a: 4000
+    bench.episode = {"clip_id": "498abe36"}
+    bench._omnivoice_raw_ms = lambda *a: 4000
     result = {"measured_ms": 4200}
     bench._show_omnivoice_estimate("Sawubona", "SPEAKER_00", 0, 4100, result)
     pairs = [json.loads(line) for line in (tmp_path / "omnivoice_estimates.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert pairs == [{"estimated_ms": 4000, "measured_ms": 4200}] and result["estimate_off_pct"] == -4.8
+    assert pairs == [{"estimated_ms": 4000, "measured_ms": 4200, "job": "498abe36", "window_ms": 4100, "chars": 8, "speaker": "SPEAKER_00"}]
 
 
 def test_the_backend_needs_a_url_and_the_provider_switch_picks_it(monkeypatch):

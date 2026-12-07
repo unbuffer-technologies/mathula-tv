@@ -236,7 +236,7 @@ def test_confirmed_translation_pitfalls_includes_the_ngabe_counterfactual_constr
 
 
 def test_confirmed_translation_pitfalls_includes_the_multi_pronoun_attribution_case():
-    assert any("Witness G" in entry and "concords" in entry for entry in CONFIRMED_TRANSLATION_PITFALLS)
+    assert any("second officer" in entry and "concords" in entry for entry in CONFIRMED_TRANSLATION_PITFALLS)
 
 
 def test_confirmed_translation_pitfalls_multi_pronoun_case_gives_a_concrete_repeat_noun_fix():

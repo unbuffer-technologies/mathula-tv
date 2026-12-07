@@ -134,3 +134,30 @@ def test_the_provider_switch_chooses_the_cloud_backend(monkeypatch):
     monkeypatch.setenv("STT_URL", "https://stt.example")
     chosen = create_speech_backend(SimpleNamespace(azure_speech_max_speakers=6))
     assert isinstance(chosen, CloudSTTBackend) and chosen.max_speakers == 6
+
+
+def test_an_interjection_in_overlapped_speech_goes_to_the_speaker_who_cut_in() -> None:
+    # S_A holds the floor 0-20 s; S_B cuts in at 10.2 s and speaks to 11.6 s while the diarizer's turn for S_A runs on (job 498abe36: "Do you think the coalition remains strong in Tshwane?")
+    turns = [{"speaker": "A", "start": 0.0, "end": 20.0}, {"speaker": "B", "start": 10.2, "end": 11.6}]
+    words = [{"start": 9.0, "end": 9.4}, {"start": 10.25, "end": 10.45}, {"start": 10.5, "end": 10.8}, {"start": 11.0, "end": 11.5}, {"start": 12.0, "end": 12.4}]
+    assert merge.assign_speakers(words, turns) == [1, 2, 2, 2, 1]                                     # the floor-holder is speaker 1 (first to speak); the words of the cut-in are speaker 2's, and the floor comes back after it
+
+
+def test_a_speakers_pieces_closer_than_half_a_second_are_one_run_so_a_piece_is_not_a_cut_in() -> None:
+    # A's turn is cut in two by the diarizer (0-9.6, 9.8-20) while B talks over it from 5 s.  B is the later onset, so B owns the overlap; A's second piece (9.8 s) must not count as a new onset that takes it back.
+    turns = [{"speaker": "A", "start": 0.0, "end": 9.6}, {"speaker": "A", "start": 9.8, "end": 20.0}, {"speaker": "B", "start": 5.0, "end": 12.0}]
+    words = [{"start": 3.0, "end": 3.4}, {"start": 10.0, "end": 10.4}, {"start": 10.5, "end": 10.9}, {"start": 11.0, "end": 11.4}, {"start": 14.0, "end": 14.4}]
+    assert merge.assign_speakers(words, turns) == [1, 2, 2, 2, 1]
+    assert merge._runs([{"speaker": "A", "start": 0.0, "end": 9.6}, {"speaker": "A", "start": 9.8, "end": 20.0}]) == [(0.0, 20.0, "A")]
+
+
+def test_words_with_no_turn_near_them_keep_the_speaker_before_them_and_without_turns_there_is_none() -> None:
+    assert merge.assign_speakers([{"start": 30.0, "end": 30.3}], [{"speaker": "A", "start": 0.0, "end": 5.0}]) == [1]
+    assert merge.assign_speakers([{"start": 1.0, "end": 1.3}], []) == [None]
+
+
+def test_a_brief_run_between_two_runs_of_one_speaker_joins_them_but_an_interjection_does_not() -> None:
+    # job fa2398a8 152-153 s: two people speak the same words over each other and the diarizer's turns jitter, so the cut-in rule alternated word by word
+    turns = [{"speaker": "A", "start": 0.0, "end": 3.0}, {"speaker": "B", "start": 1.0, "end": 1.3}, {"speaker": "B", "start": 2.0, "end": 2.9}]
+    words = [{"start": 0.1, "end": 0.4}, {"start": 1.05, "end": 1.25}, {"start": 1.5, "end": 1.8}, {"start": 2.05, "end": 2.35}, {"start": 2.4, "end": 2.7}, {"start": 2.75, "end": 2.88}]
+    assert merge.assign_speakers(words, turns) == [1, 1, 1, 2, 2, 2]                                   # the lone word of B at 1.05 s is not a voice change; the three words at 2.05-2.88 s are an interjection

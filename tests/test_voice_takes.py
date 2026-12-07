@@ -41,6 +41,20 @@ def test_the_real_end_of_the_last_word_and_the_next_onset_are_found_in_the_signa
     assert vt.locate_tail(np.concatenate([speech(2.0), quiet(0.45)]), rate, 1.4, 2.45) is None                      # nothing after it: the next word was not said
 
 
+def test_a_closure_inside_the_last_word_is_not_the_pause_after_it_when_its_syllables_have_not_been_spoken_yet():
+    """Job 91448aa3 1:04: "ezidi|ngekayo" has a stop closure 0.3 s into a word of six syllables followed at once by the next word; the cut took it for the pause, so "ngekayo" and the follow word went together."""
+    import numpy as np
+    from mathula_tv import voice_takes as vt
+
+    rate, speech, quiet = _tail_fixture()
+    core = np.concatenate([speech(0.3), quiet(0.09), speech(0.5), speech(0.4)])               # a word of 0.8 s with a closure 0.3 s in, the next word at once
+    assert vt.locate_tail(core, rate, 0.0, 0.9) is not None                                     # without the word's syllables the closure is taken for a pause (as before)
+    assert vt.locate_tail(core, rate, 0.0, 0.9, last_word_syllables=6) is None                  # six syllables need 0.54 s: no pause before that
+    real = np.concatenate([speech(0.3), quiet(0.09), speech(0.5), quiet(0.4), speech(0.4)])      # the same word with a real pause after it
+    found = vt.locate_tail(real, rate, 0.0, 1.3, last_word_syllables=6)
+    assert found and abs(found["speech_end_s"] - 0.89) < 0.03 and abs(found["pause_s"] - 0.4) < 0.04
+
+
 def test_the_longest_quiet_is_the_pause_not_a_closure_inside_the_next_word():
     import numpy as np
     from mathula_tv import voice_takes as vt

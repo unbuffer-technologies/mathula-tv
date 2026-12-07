@@ -6,6 +6,7 @@ cannot inject SSML; an SSML builder must escape the resulting text later.
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import hashlib
 import json
@@ -363,7 +364,7 @@ _ZU_REVIEWED_CODE_SWITCH_PRONUNCIATIONS = {
     # on en-ZA STT round-trip. This is a TTS-only alias and never changes
     # captions.
     "Justice College": ("Jastis Koleji", "organisation_name", ()),
-    # Real person (Madlanga Commission witness), spelling confirmed unchanged
+    # Real person (a public figure in the news), spelling confirmed unchanged
     # against public reporting (Wikipedia "Brown Mogotsi", News24, Daily
     # Maverick etc.) -- do not alter the visible/spoken name. The web-researched
     # alias "Braun Mogotsi" fixed "Brown" but left the Setswana-origin surname
@@ -372,7 +373,7 @@ _ZU_REVIEWED_CODE_SWITCH_PRONUNCIATIONS = {
     # ("Mokgotsi", not "Mogotsi"). This hand-curated entry supersedes the
     # web-researched one (matches its canonical text) so both halves apply.
     "Brown Mogotsi": ("Braun Mokgotsi", "personal_name", ()),
-    # Real person (Madlanga Commission evidence leader, "Advocate Lee Segeels
+    # Real person (an advocate in the news, "Advocate Lee Segeels
     # Ncube"). Unmodified, ThandoNeural read "ge" as an English soft-g/j sound
     # -- real en-ZA STT round-trip on job 33cd7b46... recovered "Lee Segeels"
     # as "Lisa Jills" (user-reported live: "Lee Seegels" heard as "Lee
@@ -528,9 +529,12 @@ _ZU_HONORIFIC_EXPANSIONS = {
 }
 # The agent often writes the title with no full stop ("sinoDkt Arthur Shopola"): the voice then read the raw abbreviation (human-reported 2026-11-11, "section what").
 # Without the full stop the title is taken only when a name with a capital follows, so an ordinary word is never touched.
+# A Zulu prefix glued to the title is any lower-case stretch that ends where the title's capital begins ("onguDkt.", "ngoMnu", "sinoDkt"): a fixed list missed "ongu-" and the voice then read the raw "Dkt." as
+# "takt" (job 426b4104, heard at 0:42: the title never reached the voice as a word).
+ZU_GLUED_PREFIX = r"kwa|ngo|lika|ku|no|ne|na|ka|u|sino|nino|(?-i:[a-z]{1,6})(?=(?-i:[A-Z]))"
 _ZU_FUSED_HONORIFIC = re.compile(
     r"(?<!\w)"
-    r"(?P<prefix>kwa|ngo|lika|ku|no|ne|na|ka|u|sino|nino)?"
+    r"(?P<prefix>" + ZU_GLUED_PREFIX + r")?"
     r"(?P<title>Mnu|Nkk|Nksz|Dkt)"
     r"(?:\.(?=\s|$)|(?=\s+(?-i:[A-Z])))",
     re.IGNORECASE | re.UNICODE,
@@ -798,7 +802,7 @@ def figure_spelling(number: str, decimals: str = "", percent: bool = False) -> s
     words = _code_switch_figure_words(int(number))
     if decimals:
         # "point" as the rules spell it from its dictionary sounds: plain "point" was mispronounced by the voice (human-reported)
-        words += "-phoynt-" + "-".join(_ZU_ENGLISH_DIGIT_WORDS[d] for d in decimals)
+        words += "-phoynt-" + "-".join(_digit_word(d) for d in decimals)
     return words + (_ZU_PERCENT_UNIT if percent else "")
 
 
@@ -931,7 +935,7 @@ _ZU_SPACE_GROUPED_THOUSAND = re.compile(
 # group ("4,500", "R19,500", "4,000") and a space group when it carries the R ("R4 500"); a plain space group with 000 is
 # the rule above, and anything with a further group (millions) is left alone.
 _ZU_GROUPED_AMOUNT = re.compile(
-    r"(?<![\d,.])(?P<rand>R\s?)?(?P<lead>[1-9][0-9]{0,2})(?P<sep>,|[  ])(?P<tail>[0-9]{3})(?![0-9]|,[0-9]{3})",
+    r"(?<![\d,.])(?P<rand>R\s?)?(?P<lead>[1-9][0-9]{0,2})(?P<sep>,|[  ])?(?P<tail>[0-9]{3})(?![0-9]|,[0-9]{3})",
     re.UNICODE,
 )
 
@@ -989,6 +993,8 @@ def _zulu_dynamic_currency_candidates(
         )
     for match in _ZU_GROUPED_AMOUNT.finditer(text):
         comma = match.group("sep") == ","
+        if match.group("sep") is None and not match.group("rand"):
+            continue                                            # four to six digits with no mark and no R: a year, a count or a number, not money
         if not comma and not match.group("rand") and match.group("tail") != "000":
             continue                                            # a bare space-grouped number is not necessarily a quantity
         lead, tail = int(match.group("lead")), int(match.group("tail"))
@@ -1001,7 +1007,7 @@ def _zulu_dynamic_currency_candidates(
             prefix = _COUNT_PREFIX.search(text[max(0, start - 14):start])
             if prefix:            # "abangu-4,500" / "amaRandi ayi-10 000": the concord is part of the reading, no unit noun follows
                 start -= len(prefix.group(0))
-                after = _with_count_prefix(prefix.group("concord"), native)
+                after = _with_count_prefix(prefix.group("concord"), native) + (" zamaRandi" if match.group("rand") else "")      # "engu-R2000": the R is the rand, said as the word
             elif match.group("rand") or _money_context(text, match.start()):
                 start = _copula_start(text, start)              # "u-4,500": the copula is part of the figure's reading
                 after = native + " zamaRandi"
@@ -1233,6 +1239,21 @@ def _zulu_dynamic_number_candidates(
 # "three" scored 0.05) -- these hand-tuned respellings consistently outperform
 # plain spelling. Validated on multiple real multi-digit numbers (STT-recovered
 # the exact digit string every time, confidence 0.51-0.78), not just one case.
+# The OmniVoice voice reads English: every respelling in this file was chosen against the retired Azure isiZulu voice, whose own G2P garbled the plain word.  Fed to OmniVoice a respelling is just letters,
+# and a short last syllable such as "wan" was lost at the end of a dragged-out word (job 498abe36 1:23, "no-twenty-thirty-wan" heard as "twenty thirty").  Inside plain_english_numbers() the number rules write
+# the plain English words.  The default (the Azure path) is unchanged.
+_PLAIN_ENGLISH_NUMBERS: contextvars.ContextVar[bool] = contextvars.ContextVar("zu_plain_english_numbers", default=False)
+
+
+@contextlib.contextmanager
+def plain_english_numbers():
+    token = _PLAIN_ENGLISH_NUMBERS.set(True)
+    try:
+        yield
+    finally:
+        _PLAIN_ENGLISH_NUMBERS.reset(token)
+
+
 _ZU_ENGLISH_DIGIT_WORDS = {
     "0": "zeeroh",
     "1": "wan",
@@ -1280,7 +1301,7 @@ def _zulu_dynamic_reference_number_candidates(
         if match.start() in legal:
             continue
         before = match.group(0)
-        after = " ".join(_ZU_ENGLISH_DIGIT_WORDS[digit] for digit in before)
+        after = " ".join(_digit_word(digit) for digit in before)
         end = match.end()
         if len(before) == 3 and before[0] != "0" and not _ZU_IDENTIFIER_CONTEXT.search(text[max(0, match.start() - 30):match.start()]):
             if _marked_english(text, end):
@@ -1313,6 +1334,11 @@ def _zulu_dynamic_reference_number_candidates(
 
 
 ZU_LEGAL_NUMBER_VERSION = "mathula-zu-legal-number-digits-v1"
+def _digit_word(digit: str) -> str:
+    """The word a digit is said with in a digit-by-digit reading: the voice's respelling (Azure), or the plain English word."""
+    return _EN_UNITS[int(digit)] if _PLAIN_ENGLISH_NUMBERS.get() else _ZU_ENGLISH_DIGIT_WORDS[digit]
+
+
 _ZU_LEGAL_ZERO = "ow"             # how a zero is said inside a legal number (the digit table's word; changed here if a listener prefers another)
 # A legal number is said one digit at a time, "section two oh four" (human, 2026-11-12: "legal numbers are usually pronounced 1 digit at a time"); the voice said the raw
 # digits of "sika-204" as a cardinal, "two hundred and four".  Three or four digits right after a section word ("isigaba 204", "Section 204", "Act 108") or glued to a possessive
@@ -1327,7 +1353,7 @@ _ZU_LEGAL_SPACED = re.compile(
 
 
 def _legal_digit_words(number: str) -> str:
-    return "-".join(_ZU_LEGAL_ZERO if digit == "0" else _ZU_ENGLISH_DIGIT_WORDS[digit] for digit in number)
+    return "-".join(("oh" if _PLAIN_ENGLISH_NUMBERS.get() else _ZU_LEGAL_ZERO) if digit == "0" else _digit_word(digit) for digit in number)
 
 
 def _legal_number_matches(text: str) -> list[tuple[int, int, str, str]]:
@@ -1375,7 +1401,7 @@ def _zulu_dynamic_phone_number_candidates(text: str, *, language: str) -> list[t
             continue
         said = []
         for number, group in enumerate(groups):
-            digits = " ".join(_ZU_ENGLISH_DIGIT_WORDS[d] for d in re.sub(r"\D", "", group))
+            digits = " ".join(_digit_word(d) for d in re.sub(r"\D", "", group))
             said.append(("plus " if number == 0 and group.startswith("+") else "") + digits)
         candidates.append((match.start(), match.end(), PronunciationEntry(
             display_text=match.group(0), spoken_text=match.group(0), tts_text=", ".join(said), language=language,
@@ -1404,7 +1430,7 @@ def time_of_day_words(hour: int, minute: int) -> str:
     """The English words a time is said with after its prefix: 9.30 -> "nayn thethi", 9.05 -> "nayn ow-fayiv", 14.00 -> "two"."""
     said = _code_switch_figure_words(hour)
     if minute:
-        said += " " + (f"{_ZU_LEGAL_ZERO}-{_ZU_ENGLISH_DIGIT_WORDS[str(minute)]}" if minute < 10 else _code_switch_figure_words(minute))
+        said += " " + (f"{'oh' if _PLAIN_ENGLISH_NUMBERS.get() else _ZU_LEGAL_ZERO}-{_digit_word(str(minute))}" if minute < 10 else _code_switch_figure_words(minute))
     return said
 
 
@@ -1494,6 +1520,8 @@ _ZU_CODE_SWITCH_NUMBER_RESPELLINGS = {
 
 def _code_switch_number_word(value: int) -> str:
     """The text that makes the isiZulu voice say the English number ``value``, for an ordinal or a day of the month."""
+    if _PLAIN_ENGLISH_NUMBERS.get():
+        return _english_cardinal_word(value)
     return _ZU_CODE_SWITCH_NUMBER_RESPELLINGS.get(value) or _english_cardinal_word(value)
 
 
@@ -1507,7 +1535,7 @@ _TENS_OVERRIDE: contextvars.ContextVar[Mapping[str, str]] = contextvars.ContextV
 def tens_word(tens: int) -> str:
     """The word said for the tens digit of a figure 32-99: a person's spelling when the dictionary has one, else the rules' (thirty -> thethi, the others as written)."""
     plain = _EN_TENS[tens]
-    return _TENS_OVERRIDE.get().get(plain) or ("thethi" if tens == 3 else plain)
+    return _TENS_OVERRIDE.get().get(plain) or ("thethi" if tens == 3 and not _PLAIN_ENGLISH_NUMBERS.get() else plain)
 
 
 def _three_digit_figure_words(value: int) -> str:
@@ -1531,7 +1559,7 @@ def _code_switch_figure_words(value: int) -> str:
         return _code_switch_number_word(value)
     tens, unit = divmod(value, 10)
     head = tens_word(tens)
-    return head + ("-" + (_ZU_CODE_SWITCH_NUMBER_RESPELLINGS.get(unit) or _EN_UNITS[unit]) if unit else "")          # one number is one word to the voice: no pause inside it
+    return head + ("-" + (_EN_UNITS[unit] if _PLAIN_ENGLISH_NUMBERS.get() else _ZU_CODE_SWITCH_NUMBER_RESPELLINGS.get(unit) or _EN_UNITS[unit]) if unit else "")          # one number is one word to the voice: no pause inside it
 
 
 _NAME_JOIN_KINDS = frozenset({"english_code_switch", "personal_name", "organisation_name", "place_name", "initials", "acronym"})
@@ -1712,6 +1740,10 @@ _ZU_YEAR_ONES = {
     1: "wan", 2: "two", 3: "three", 4: "four", 5: "faif",
     6: "six", 7: "seven", 8: "eight", 9: "nine",
 }
+def _year_ones_word(value: int) -> str:
+    return _EN_UNITS[value] if _PLAIN_ENGLISH_NUMBERS.get() else _ZU_YEAR_ONES[value]
+
+
 _ZU_YEAR_TEENS = {
     10: "ten", 11: "eleven", 12: "twelve", 13: "thirteen", 14: "fourteen",
     15: "fifteen", 16: "sixteen", 17: "seventeen", 18: "eighteen", 19: "nineteen",
@@ -1728,13 +1760,13 @@ def _zulu_two_digit_year_words(value: int) -> str:
     if value == 0:
         return "hundred"
     if value < 10:
-        return f"oh-{_ZU_YEAR_ONES[value]}"
+        return f"oh-{_year_ones_word(value)}"
     if value < 20:
         return _ZU_YEAR_TEENS[value]
     tens, ones = divmod(value, 10)
     word = _ZU_YEAR_TENS[tens]
     if ones:
-        word += f"-{_ZU_YEAR_ONES[ones]}"
+        word += f"-{_year_ones_word(ones)}"
     return word
 
 

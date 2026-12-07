@@ -577,7 +577,7 @@ def _partition_approved_text_across_source_islands(
     never changes, deletes, or invents a lexical token.  Dynamic programming
     balances estimated isiZulu syllable mass against the source mouth-active
     durations while preferring punctuation boundaries and refusing to split a
-    protected multi-word entity (for example ``Madlanga Commission``).
+    protected multi-word entity (for example ``Cape Town Stadium``).
     """
 
     cleaned = " ".join(str(text).split()).strip()
@@ -608,7 +608,7 @@ def _partition_approved_text_across_source_islands(
         width = len(phrase_tokens)
         def protected_token_matches(actual: str, expected: str) -> bool:
             # isiZulu commonly attaches a short grammatical prefix to an
-            # English proper noun with a hyphen (e.g. e-Madlanga, u-Adams).
+            # English proper noun with a hyphen (e.g. e-Soweto, u-Adams).
             # The lexical entity is still the protected English name.
             return actual == expected or actual.endswith("-" + expected)
 
@@ -3433,8 +3433,8 @@ class DirectAzureDubRenderer:
             if len(expected[0]) < 5:
                 return False
             # IsiZulu noun, possessive and locative constructions attach
-            # prefixes to the first word of an identity: Madlanga Commission
-            # -> e-Madlanga Commission and Fadiel Adams -> ngoFadiel Adams.
+            # prefixes to the first word of an identity: Cape Town Stadium
+            # -> e-Cape Town Stadium and Fadiel Adams -> ngoFadiel Adams.
             # Earlier code allowed this only for one-word identities, causing
             # every correctly inflected multiword candidate to be rejected.
             expected_first = expected[0]

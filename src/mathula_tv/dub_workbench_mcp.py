@@ -24,8 +24,8 @@ Workflow: list_clips -> open_clip -> (your own method) -> submit_dub. Call recal
 first: it returns mistakes native-speaker reviewers have already marked in earlier clips.
 
 What matters, in the order you will be judged:
-1. HARD GATES (a failure is a defect, not a trade-off): every name, number and date in the
-   English survives; no name that is not in the English/glossary/ledger; the same place or
+1. HARD GATES (a failure is a defect, not a trade-off): a name, number or date you say is exactly
+   the English's (a fact may be left out for the story and the time, never changed); no name that is not in the English/glossary/ledger; the same place or
    entity is never stated twice for one English mention; no untranslated English.
 2. TIMING: speech is played at natural speed and is never sped up, so wording alone controls
    timing. The renderer pads small shortfalls with silence (<=150 ms tail pad; larger ones are spread

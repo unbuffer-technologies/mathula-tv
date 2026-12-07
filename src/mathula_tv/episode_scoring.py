@@ -163,6 +163,20 @@ def normalise_number_format(text: str, *, source: bool = False) -> str:
     return value
 
 
+def find_numbers_not_in_english(spoken_text: str, source_text: str) -> list[str]:
+    """Digit strings the Zulu says that no digit string of the English has (after the thousands separators are taken out).  Soft evidence for the editor: a changed figure is a changed fact, but the English
+    may write it in words or in another unit, so this is a flag to read and never a gate."""
+    spoken = normalise_number_format(str(spoken_text or ""))
+    source = normalise_number_format(str(source_text or ""))
+    have = set(re.findall(r"\d+(?:[.:]\d+)?", source))
+    have |= {part for number in list(have) for part in re.split(r"[.:]", number)}
+    found: list[str] = []
+    for number in re.findall(r"\d+(?:[.:]\d+)?", spoken):
+        if number not in have and number not in found:
+            found.append(number)
+    return found
+
+
 LITERAL_CONTEXTS_SHOWN = 6
 
 
@@ -349,12 +363,14 @@ def _score_group(
         source_text=normalise_number_format(source_text, source=True),
         candidate_text=normalise_number_format(spoken, source=False),
     )
+    # A news dub leaves facts out for the story and the time (the agent says which in its approach notes); only a CHANGED fact is a defect (fabricated_entity, and the soft number_not_in_the_english
+    # check).  So a literal the Zulu does not carry is evidence for the editor, never a failure: it is kept here, under "left_out", for the submit result to list.
     if missing and variant in LITERAL_WAIVER_VARIANTS:
         gates["required_literals"] = {"failed": False, "waived": variant}
     else:
         gates["required_literals"] = {
-            "failed": bool(missing),
-            "evidence": [describe_missing_literal(m, normalise_number_format(spoken, source=False)) for m in missing],
+            "failed": False,
+            "left_out": [describe_missing_literal(m, normalise_number_format(spoken, source=False)) for m in missing],
         }
     restated, soft_restated = split_restatements(spoken, source_text)
     gates["restated_reference"] = {

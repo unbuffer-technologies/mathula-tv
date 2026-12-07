@@ -55,6 +55,15 @@ def test_dates_are_still_code_switched_while_numbers_around_them_are_native():
     assert read("Ngo-5 Novemba bafika abantu abangu-4,500") == "Ngo-fayiv November bafika abantu abayizinkulungwane ezine namakhulu amahlanu"
 
 
+def test_a_rand_amount_written_without_a_group_mark_is_said_as_rand_not_as_the_letter_r():
+    assert read("imali engu-R2000 ngesaka") == "imali eyizinkulungwane ezimbili zamaRandi ngesaka"          # job 91448aa3: it was said "R two thousand"
+    assert read("ngu-R2000") == "izinkulungwane ezimbili zamaRandi"
+    assert read("khokha R2000 ngalinye") == "khokha izinkulungwane ezimbili zamaRandi ngalinye"
+    assert read("u-R150000 ngenyanga") == "izinkulungwane eziyikhulu namashumi amahlanu zamaRandi ngenyanga"
+    assert read("ngo-2000") == read("ngo-2000").replace("zamaRandi", "")                                   # no R: a year or a count, not money
+    assert "zamaRandi" not in read("abantu abangu-2000") and "zamaRandi" not in read("Idokethi 2015")
+
+
 def test_other_numbers_keep_their_existing_readings():
     assert "thousand" not in read("u-4500") and "amaRandi" not in read("u-4500")      # an ungrouped number is not touched by this rule
     assert "thousand" not in read("1,234,567")                              # millions are left alone

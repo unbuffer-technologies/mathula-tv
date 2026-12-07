@@ -678,6 +678,163 @@ def drawn(world, tmp_path):
     return world
 
 
+class _FakeBank:
+    """A speaker's reference bank as the Voices tab meets it: candidate clips, the render's order, and the pins it was opened with."""
+
+    def __init__(self):
+        self.reference_overrides = {}
+        self._candidates = [{"speaker": "S0", "start": 10.0, "end": 18.0, "text": "alpha beta gamma delta", "confidence": 0.9},
+                            {"speaker": "S0", "start": 40.0, "end": 47.0, "text": "one two three four five", "confidence": 0.8},
+                            {"speaker": "S1", "start": 70.0, "end": 76.0, "text": "other speaker", "confidence": 0.7}]
+
+    def _rank_key(self, speaker, clip):
+        return (clip["start"],)
+
+    def _fluency(self, clip):
+        return 0.75
+
+    def _clip(self, start, end):
+        import io
+
+        import numpy as np
+        import soundfile as sf
+
+        out = io.BytesIO()
+        sf.write(out, (0.1 * np.sin(np.linspace(0, 200, int(16000 * (end - start))))).astype("float32"), 16000, format="WAV")
+        return out.getvalue()
+
+
+@pytest.fixture()
+def voiced(drawn):
+    bank = _FakeBank()
+    drawn.omni.bank_for = lambda corpus: bank
+    drawn.omni._banks = {str(drawn._store().root / "corpus" / CLIP): bank}
+    drawn.bank = bank
+    return drawn
+
+
+def test_the_voices_tab_lists_each_speakers_clips_in_the_renders_order_and_a_pin_is_kept_for_every_run_until_it_is_removed(voiced):
+    cookie = signed_in(voiced)
+    _, _, view = call(voiced, "GET", f"/api/references?job={JOB}&run=prod-1", cookie=cookie)
+    first = view["speakers"][0]
+    assert first["speaker"] == "S0" and first["pinned"] is None and first["current_start"] == 10.0
+    assert [c["start"] for c in first["clips"]] == [10.0, 40.0] and first["clips"][0]["rank"] == 1 and not any(c["pinned"] or c["bookmarked"] for c in first["clips"])
+    assert first["clips"][0]["letters_a_second"] > 0 and first["clips"][0]["fluency"] == 0.75
+    status, _, view = call(voiced, "POST", "/api/reference-pin", {"job": JOB, "run": "prod-1", "speaker": "S0", "start": 40.0}, cookie=cookie)
+    assert status == 200 and [c["pinned"] for c in view["speakers"][0]["clips"]] == [False, True]
+    saved = json.loads((voiced.work_dir / "reference_overrides.json").read_text(encoding="utf-8"))
+    assert saved == {CLIP: {"S0": 40.0}}                                                  # the file the voice reads when it opens a job
+    assert voiced.bank.reference_overrides == {"S0": 40.0}                                # and the voice already open follows at once
+    status, _, _ = call(voiced, "POST", "/api/reference-pin", {"job": JOB, "run": "prod-1", "speaker": "S0", "start": 99.0}, cookie=cookie)
+    assert status == 400                                                                          # only a clip the speaker has can be pinned
+    _, _, view = call(voiced, "POST", "/api/reference-unpin", {"job": JOB, "run": "prod-1", "speaker": "S0"}, cookie=cookie)
+    assert view["speakers"][0]["pinned"] is None and voiced.bank.reference_overrides == {}
+    assert json.loads((voiced.work_dir / "reference_overrides.json").read_text(encoding="utf-8")) == {}
+
+
+def test_a_bookmarked_clip_stays_on_the_speakers_shortlist_with_its_note_until_it_is_taken_off(voiced):
+    cookie = signed_in(voiced)
+    voiced.CANDIDATES_SHOWN = 1                                                                   # the second clip ranks outside what is shown
+    _, _, view = call(voiced, "POST", "/api/reference-bookmark", {"job": JOB, "run": "prod-1", "speaker": "S0", "start": 40.0, "note": "calm, even pace"}, cookie=cookie)
+    clips = view["speakers"][0]["clips"]
+    assert [c["start"] for c in clips] == [10.0, 40.0] and clips[1]["bookmarked"] and clips[1]["note"] == "calm, even pace" and not clips[0]["bookmarked"]
+    marks = json.loads((voiced.work_dir / "reference_bookmarks.json").read_text(encoding="utf-8"))
+    assert marks[CLIP]["S0"][0]["start"] == 40.0
+    _, _, view = call(voiced, "POST", "/api/reference-bookmark", {"job": JOB, "run": "prod-1", "speaker": "S0", "start": 40.0, "on": False}, cookie=cookie)
+    assert [c["start"] for c in view["speakers"][0]["clips"]] == [10.0] and json.loads((voiced.work_dir / "reference_bookmarks.json").read_text(encoding="utf-8")) == {}
+
+
+def test_finding_a_voice_in_a_youtube_video_bookmarks_the_clips_it_keeps_and_a_kept_clip_can_be_heard_and_pinned(voiced, monkeypatch):
+    import time as _time
+
+    from mathula_tv import console as console_module, reference_library as lib
+
+    def fake_find(url, corpus, speaker, bank, **kw):
+        kw["progress"]("downloading")
+        folder = lib.library_dir(corpus)
+        folder.mkdir(parents=True)
+        entry = {"id": "aa11", "speaker": speaker, "text": "from the video", "start": lib.EXTERNAL_BASE + 100.0, "end": lib.EXTERNAL_BASE + 106.0, "seconds": 6.0, "file": "aa11.wav", "confidence": 0.9, "match": 0.81,
+                 "url": url, "title": "An interview", "video_start": 63.5, "video_end": 69.5}
+        (folder / "aa11.wav").write_bytes(bank._clip(10.0, 16.0))
+        lib._save(corpus, [entry])
+        return [{**entry, "external": True}]
+
+    monkeypatch.setattr(console_module.reference_library, "find_references", fake_find)
+    cookie = signed_in(voiced)
+    assert call(voiced, "POST", "/api/reference-find", {"job": JOB, "run": "prod-1", "speaker": "S0", "url": "https://example.com/x"}, cookie=cookie)[0] == 400       # only a YouTube link
+    status, _, started = call(voiced, "POST", "/api/reference-find", {"job": JOB, "run": "prod-1", "speaker": "S0", "url": "https://www.youtube.com/watch?v=abc123"}, cookie=cookie)
+    assert status == 200 and started["finding"]["state"] in ("running", "done")
+    for _ in range(100):
+        _, _, view = call(voiced, "GET", f"/api/references?job={JOB}&run=prod-1", cookie=cookie)
+        if view["finding"]["state"] != "running":
+            break
+        _time.sleep(0.05)
+    assert view["finding"]["state"] == "done", view["finding"]
+    clips = view["speakers"][0]["clips"]
+    kept = next(c for c in clips if c.get("external"))
+    assert kept["bookmarked"] and kept["source"] == "An interview" and kept["match"] == 0.81 and "voice match 0.81" in kept["note"] and kept["rank"] is None
+    status, _, heard = call(voiced, "POST", "/api/reference-hear", {"job": JOB, "start": kept["start"], "end": kept["end"]}, cookie=cookie)
+    assert status == 200 and (voiced.audio_dir / heard["url"].rsplit("/", 1)[1]).read_bytes()[:4] == b"RIFF"
+    _, _, view = call(voiced, "POST", "/api/reference-pin", {"job": JOB, "run": "prod-1", "speaker": "S0", "start": kept["start"]}, cookie=cookie)
+    assert view["speakers"][0]["pinned"] == kept["start"] and [c["pinned"] for c in view["speakers"][0]["clips"] if c.get("external")] == [True]
+
+
+def test_a_running_search_can_be_stopped_and_a_new_one_started_at_once_and_the_stopped_one_keeps_nothing(voiced, monkeypatch):
+    import threading as _threading
+    import time as _time
+
+    from mathula_tv import console as console_module, reference_library as lib
+
+    release = _threading.Event()
+    calls = []
+
+    def slow_find(url, corpus, speaker, bank, **kw):
+        calls.append(url)
+        if len(calls) == 1:
+            while not release.is_set():                                                                  # the recognition of a long video: nothing can interrupt it
+                _time.sleep(0.01)
+            if kw["stop"]():
+                raise lib.LibraryError("the search was stopped")
+        return []
+
+    monkeypatch.setattr(console_module.reference_library, "find_references", slow_find)
+    cookie = signed_in(voiced)
+    first = {"job": JOB, "run": "prod-1", "speaker": "S0", "url": "https://www.youtube.com/watch?v=one"}
+    assert call(voiced, "POST", "/api/reference-find", first, cookie=cookie)[0] == 200
+    assert call(voiced, "POST", "/api/reference-find", {**first, "url": "https://www.youtube.com/watch?v=two"}, cookie=cookie)[0] == 409             # one at a time
+    _, _, view = call(voiced, "POST", "/api/reference-find-stop", {"job": JOB, "run": "prod-1"}, cookie=cookie)
+    assert view["finding"]["state"] == "error" and view["finding"]["stage"] == "stopped" and view["finding"]["started"] > 0
+    assert call(voiced, "POST", "/api/reference-find", {**first, "url": "https://www.youtube.com/watch?v=two"}, cookie=cookie)[0] == 200             # at once
+    release.set()
+    for _ in range(100):
+        _, _, view = call(voiced, "GET", f"/api/references?job={JOB}&run=prod-1", cookie=cookie)
+        if view["finding"]["state"] != "running":
+            break
+        _time.sleep(0.05)
+    assert view["finding"]["url"].endswith("two") and view["finding"]["state"] == "done" and calls == [first["url"], "https://www.youtube.com/watch?v=two"]
+
+
+def test_a_reference_clip_can_be_heard_before_it_is_pinned(voiced):
+    cookie = signed_in(voiced)
+    status, _, heard = call(voiced, "POST", "/api/reference-hear", {"job": JOB, "start": 10.0, "end": 18.0}, cookie=cookie)
+    assert status == 200 and heard["url"].startswith("/audio/") and (voiced.audio_dir / heard["url"].rsplit("/", 1)[1]).read_bytes()[:4] == b"RIFF"
+    assert call(voiced, "POST", "/api/reference-hear", {"job": JOB, "start": 10.0, "end": 90.0}, cookie=cookie)[0] == 400
+    import io as _io
+
+    import numpy as _np
+    import soundfile as _sf
+
+    quiet, _ = _sf.read(_io.BytesIO(voiced.bank._clip(10.0, 18.0)), dtype="float32")
+    loud, _ = _sf.read(_io.BytesIO(voiced.bank._clip(40.0, 47.0)), dtype="float32")
+    rms = lambda x: 20 * _np.log10(float(_np.sqrt((x ** 2).mean())))
+    assert abs(rms(quiet) - rms(loud)) < 0.5                                                          # the fake clips are one level
+    heard_audio, _ = _sf.read(str(voiced.audio_dir / heard["url"].rsplit("/", 1)[1]), dtype="float32")
+    assert abs(rms(heard_audio) - voiced.HEAR_RMS_DB) < 0.5 and float(_np.abs(heard_audio).max()) < 0.9      # every clip is heard at the one level, inside full scale
+    _, _, view = call(voiced, "GET", f"/api/references?job={JOB}&run=prod-1", cookie=cookie)
+    first = view["speakers"][0]["clips"][0]
+    assert {"rms_db", "peak_db", "voice_peak"} <= set(first) and first["voice_peak"] == round(float(_np.abs(quiet).max()) * 0.1 / float(_np.sqrt((quiet ** 2).mean())), 2)
+
+
 def test_the_draws_tab_lists_each_sentence_with_its_retake_and_a_committed_draw_is_kept_as_a_number(drawn):
     cookie = signed_in(drawn)
     status, _, view = call(drawn, "GET", f"/api/draws?job={JOB}&run=prod-1", cookie=cookie)

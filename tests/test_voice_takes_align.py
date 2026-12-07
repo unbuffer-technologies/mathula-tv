@@ -148,3 +148,21 @@ def test_a_pause_the_speaker_makes_themself_is_not_held_against_a_take():
     assert vt.quiet_seconds(take, rate) > 0.3                           # counted by default: the take with fewer pauses wins, which is the breathless one
     assert vt.quiet_seconds(take, rate, 0.5) == 0.0                     # the speaker pauses that long themself: phrasing, not hesitation
     assert vt.score_span(take, rate, 0.5)["score"] < vt.score_span(take, rate)["score"]
+
+
+def test_a_click_at_the_very_end_after_a_quiet_tail_is_stripped_but_a_clean_end_and_a_word_still_sounding_are_not():
+    # job 498abe36 0:43, the end of 'eside.': the word's decay, 100 ms of tail at -60 dB, then 6 ms of click at -41 dB as the last thing the model made
+    rate = 24000
+    rng = np.random.default_rng(1)
+    speech = _speechlike(0.6)
+    tail = (rng.standard_normal(int(0.10 * rate)) * 0.001).astype(np.float32)                         # about -60 dB
+    click = (rng.standard_normal(int(0.006 * rate)) * 0.009).astype(np.float32)                       # about -41 dB
+    after = (rng.standard_normal(int(0.004 * rate)) * 0.0005).astype(np.float32)
+    span = np.concatenate([speech, tail, click, after])
+    core, head, cut = vt.strip_stray_ends(span, rate)
+    assert head == 0 and 0 < cut <= int(0.02 * rate) and len(core) == len(span) - cut
+    assert len(core) >= len(speech) + len(tail) - int(0.004 * rate)                                   # the word and its quiet tail are kept
+    clean = np.concatenate([speech, tail])
+    assert vt.strip_stray_ends(clean, rate)[1:] == (0, 0)
+    still_sounding = np.concatenate([speech, _speechlike(0.05, seed=5)])                              # no quiet before the end: the word is still going
+    assert vt.strip_stray_ends(still_sounding, rate)[1:] == (0, 0)

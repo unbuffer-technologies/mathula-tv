@@ -20,6 +20,7 @@ from .internal_silence import FRAME_S, silent_runs
 from . import room_tone
 
 MAX_TAKES = 3
+REPAIR_EXTRA_TAKES = 2        # a unit that already has MAX_TAKES draws (it carries names) is spoken at most this many more times when a span of it still has a break inside a word
 ONSET_WINDOW_S = 0.3
 ONSET_OK_RATIO = 1.6          # the speaker's 95th percentile over their median
 ONSET_WEIGHT = 4.0            # a spike costs as much as this many seconds of quiet stretch per unit of ratio over the limit
@@ -96,9 +97,37 @@ def strip_stray_ends(core: np.ndarray, rate: int, *, max_s: float = STRAY_MAX_S)
         head = holes[0][1]
     if holes and len(core) - holes[-1][1] < int(max_s * rate) and holes[-1][0] > head:
         tail = len(core) - holes[-1][0]
+    if not tail:
+        tail = end_click(core[head:], rate)
     if head or tail:
         return core[head: len(core) - tail], head, tail
     return core, 0, 0
+
+
+END_CLICK_FRAME_S = 0.002
+END_CLICK_SEARCH_S = 0.02     # a burst this close to the end of the span ...
+END_CLICK_QUIET_S = 0.04      # ... after at least this much quiet (the word's own decay is over) ...
+END_CLICK_RISE_DB = 10.0      # ... and this far above that quiet, is not part of the word
+END_CLICK_BELOW_PEAK_DB = 25.0
+
+
+def end_click(core: np.ndarray, rate: int) -> int:
+    """Samples to drop from the end of a span for the model's end-of-generation click when no dropout of zeros precedes it (``strip_stray_ends`` finds only that kind): a burst of a few milliseconds in the
+    last END_CLICK_SEARCH_S of the span, 10 dB over a quiet stretch that is 25 dB under the span's speech.  Seen at the end of 'eside.' (job 498abe36 0:43): -41 dB over a -60 dB tail, heard as a cut speech.
+    0 when the end is clean, or when the sound before it is still the word (no quiet stretch: a word that ends in a release is left alone)."""
+    frame = int(END_CLICK_FRAME_S * rate)
+    count = len(core) // frame
+    quiet_frames, search_frames = int(END_CLICK_QUIET_S / END_CLICK_FRAME_S), int(END_CLICK_SEARCH_S / END_CLICK_FRAME_S)
+    if count < 40 + quiet_frames + search_frames:
+        return 0
+    db = 20.0 * np.log10(np.sqrt((core[: count * frame].reshape(count, frame) ** 2).mean(axis=1)) + 1e-9)
+    before = db[count - search_frames - quiet_frames: count - search_frames]
+    if float(np.max(before)) >= float(np.percentile(db, 95)) - END_CLICK_BELOW_PEAK_DB:
+        return 0
+    hot = np.nonzero(db[count - search_frames:] > float(np.median(before)) + END_CLICK_RISE_DB)[0]
+    if not len(hot):
+        return 0
+    return len(core) - (count - search_frames + int(hot[0])) * frame
 
 
 TAIL_QUIET_DB = 25.0          # quiet is this far under the span's speech level (its 95th percentile): the voice's pauses sit 25-45 dB under it
@@ -107,7 +136,10 @@ TAIL_WINDOW_BEFORE_S = 0.10   # looked for from this long after the aligner's st
 TAIL_WINDOW_AFTER_S = 0.40    # ... to this long after its start of the next: the aligner's word edges are out by up to half a second at a pause (prod-y1 0:56: 0.5 s)
 
 
-def locate_tail(core: np.ndarray, rate: int, last_word_start_s: float, next_word_start_s: float) -> dict[str, float] | None:
+TAIL_SYLLABLE_MIN_S = 0.09    # the last word has been spoken at no more than 11 syllables a second: a quiet before this much speech has passed is a stop closure inside the word ("ezidi|ngekayo", job 91448aa3 1:04), not the pause after it
+
+
+def locate_tail(core: np.ndarray, rate: int, last_word_start_s: float, next_word_start_s: float, *, last_word_syllables: int = 0) -> dict[str, float] | None:
     """Where the last word's sound really ends and the next word's really begins, from the signal: {speech_end_s, next_onset_s, pause_s}, or None when there is no pause between them to cut in.
     The aligner's word edges say roughly where to look and no more: it counts the pause after a word as part of that word (prod-y1 0:56: the year 'ended' where the next word began, 0.5 s late, so
     the cut kept 90 ms of the next word, and the pause the voice left was recorded as 0).  The pause is the longest quiet (TAIL_QUIET_DB under the speech, at least TAIL_MIN_PAUSE_S) that starts
@@ -118,7 +150,7 @@ def locate_tail(core: np.ndarray, rate: int, last_word_start_s: float, next_word
         return None
     db = 20.0 * np.log10(np.sqrt((core[: count * frame].reshape(count, frame) ** 2).mean(axis=1)) + 1e-9)
     quiet = db < np.percentile(db, 95) - TAIL_QUIET_DB
-    lo, hi = max(0, int((last_word_start_s + TAIL_WINDOW_BEFORE_S) * 100)), min(count, int((next_word_start_s + TAIL_WINDOW_AFTER_S) * 100))
+    lo, hi = max(0, int((last_word_start_s + max(TAIL_WINDOW_BEFORE_S, TAIL_SYLLABLE_MIN_S * max(0, int(last_word_syllables)))) * 100)), min(count, int((next_word_start_s + TAIL_WINDOW_AFTER_S) * 100))          # a pause is looked for only after the last word has had the time its syllables need
     found, i = [], 0
     while i < count:
         if quiet[i]:

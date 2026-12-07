@@ -1,8 +1,9 @@
 """The isiZulu grammar reference the dub agent reads: six modules, each written from counts in a linguist-annotated corpus and in 8.4 million words of real news,
 with builders tested against ZulMorph.  ``reference()`` is what ``dub_agent.build_system_prompt`` adds after the rules.
 
-OFF BY DEFAULT until the grammar comparison on the Mbalula clip has been read: set MATHULA_AGENT_GRAMMAR=1 (or pass grammar=True) to include it.  The version string goes
-into agent_summary.json so a result can be tied to the text it saw.
+ON BY DEFAULT: standard grammar is not an option the agent should have to be given (job 91448aa3 wrote "umthetho i-Municipal Systems Act" for "umthetho we-..." with the reference
+switched off).  Set MATHULA_AGENT_GRAMMAR=0 (or pass grammar=False) to leave it out for a comparison.  The version string goes into agent_summary.json so a result can be tied
+to the text it saw.
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ extension for a phrase, an object concord for a pronoun, the tense that says 'st
 
 
 def enabled() -> bool:
-    return os.environ.get("MATHULA_AGENT_GRAMMAR", "0").strip().lower() in {"1", "on", "true", "yes"}
+    return os.environ.get("MATHULA_AGENT_GRAMMAR", "1").strip().lower() not in {"0", "off", "false", "no"}
 
 
 def reference() -> str:

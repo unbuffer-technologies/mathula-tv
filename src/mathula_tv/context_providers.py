@@ -57,11 +57,6 @@ def _walk_records(value: Any):
         for child in value: yield from _walk_records(child)
 
 
-class CommissionContextProvider(JsonContextProvider):
-    name = "commission-master-case"
-    relevant_domains = {"commission"}
-
-
 class PoliticsContextProvider(JsonContextProvider):
     name = "politics-context"
     relevant_domains = {"politics", "local_elections"}
@@ -72,10 +67,9 @@ class NoContextProvider(ContextProvider):
         return _base("none")
 
 
-def providers_for(classification: dict, commission_path: Path, politics_path: Path) -> list[ContextProvider]:
+def providers_for(classification: dict, politics_path: Path) -> list[ContextProvider]:
     domains = {classification["primary_domain"], *classification.get("secondary_domains", [])}
     providers: list[ContextProvider] = []
-    if "commission" in domains or classification["primary_domain"] == "mixed": providers.append(CommissionContextProvider(commission_path))
     if domains.intersection({"politics", "local_elections"}) or classification["primary_domain"] == "mixed": providers.append(PoliticsContextProvider(politics_path))
     return providers or [NoContextProvider()]
 

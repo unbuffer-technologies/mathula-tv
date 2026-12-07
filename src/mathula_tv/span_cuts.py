@@ -36,7 +36,7 @@ def join_gap_ms(pause_s: float) -> int:
     return -PAD_MS
 
 
-HELD_PAUSE_S = 0.8            # a pause (silence, or a held word: comma_check.hold_after) this long is the speaker holding the thought: the two sentences it falls between are never spoken as one generation
+HELD_PAUSE_S = 0.8            # a pause (a silence of the speaker's: comma_check.hold_after; a stall on a word is not one) this long is the speaker holding the thought: the two sentences it falls between are never spoken as one generation
 HELD_JOIN_MS = join_gap_ms(HELD_PAUSE_S)          # the gap that pause becomes; merge_spans keeps a join at least this long
 
 
@@ -89,7 +89,7 @@ def boundary_gaps(text: str, inside: Sequence[Mapping[str, Any]], aligner: Calla
             pairs = []
     gaps = [0.0] * len(boundaries)
     for k in range(len(english) - 1):
-        gap = hold_after(english, k)          # the silence after the word and the time the speaker held ON it (a drawn-out "and" is one long word with no silence after it)
+        gap = hold_after(english, k)          # the silence after the word (the time the speaker stalled ON a word is not a pause: the dub does not copy a stall)
         if gap is None or gap < REAL_PAUSE_S:
             continue
         if pairs:

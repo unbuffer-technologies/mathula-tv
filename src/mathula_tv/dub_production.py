@@ -97,7 +97,7 @@ def prepare_agent_inputs(settings: Any, job_id: str, *, progress: Any = print) -
     from .atomic_io import read_json
     from .cli import create_native_gpt_backend
     from .native_dub import (
-        _ensure_native_pronunciation_research, _ensure_speaker_seriousness_modes, _ensure_zulu_glossary,
+        _ensure_native_pronunciation_research, _ensure_zulu_glossary,
         _load_existing_context_ledger, native_dub_paths,
     )
 
@@ -120,8 +120,8 @@ def prepare_agent_inputs(settings: Any, job_id: str, *, progress: Any = print) -
         job_root=job_root, context_ledger=ledger, glossary=glossary, progress=progress, tts=None,
         stt_backend=None, skip_round_trip_verification=True, grok_provider=None,
         pass1_corrections=pass1.get("corrections") or ())
-    _ensure_speaker_seriousness_modes(job_root=job_root, provider=provider, segments=segments, progress=progress)
-    voices = reference_voice_assignments(job_root, job_id, segments, progress=progress)
+    # No speaker-seriousness classification: it was built for hearing testimony (a witness's every fact may matter) and a news dub edits for the story and the time.
+    voices =reference_voice_assignments(job_root, job_id, segments, progress=progress)
     try:        # words the English transcript got wrong, checked against YouTube's captions of the same moment (see source_suspects): no recogniser runs here
         from .source_suspects import run as check_source
 
@@ -249,11 +249,14 @@ def run_production(
     playbook_version: str | None = None, render: bool = True, reflect_after: bool = True, judge_meaning: bool = True,
     max_turns: int | None = None, max_total_tokens: int | None = None, tts_budget: int | None = None, repair_from: str | None = None, focus_units: list[str] | None = None,
     hook: bool = False, audio_only: bool = False, mode: str | None = None, compact: bool = True, budget: str | None = None, resume: bool = False,
-    fresh: bool = False, opening_cut: bool = False,
+    fresh: bool = False, opening_cut: bool = False, focus_reason: str | None = None, spread_slack: bool = False,
 ) -> dict[str, Any]:
-    """``opening_cut``: with the OmniVoice voice the finish (dub_finish) keeps the whole video and adds the footer card; this also cuts the opening to the hook's anchor.  ``fresh``: ignore earlier runs of the job and draft from nothing; by default a job that has been dubbed before starts from its best earlier submission (see warm_start)."""
-    if focus_units:          # the units this run writes for natural density: their shortfall goes into pauses, in the agent's own score and in the finish (omnivoice_tts spread_slack)
+    """``opening_cut``: with the OmniVoice voice the finish (dub_finish) keeps the whole video and adds the footer card; this also cuts the opening to the hook's anchor.  ``fresh``: ignore earlier runs of the job and draft from nothing; by default a job that has been dubbed before starts from its best earlier submission (see warm_start).
+    ``focus_reason``: with ``focus_units``, why the listener opened those units (text the agent is given as its whole task, in place of the length brief): a repair that is not about fitting length, such as voices given the wrong words where people talk over each other."""
+    if focus_units and (not focus_reason or spread_slack):          # the units this run writes for natural density: their shortfall goes into pauses, in the agent's own score and in the finish (omnivoice_tts spread_slack); a stated reason keeps it only with ``spread_slack`` (a reason about density is not a length brief)
         os.environ["OMNIVOICE_SPREAD_SLACK"] = ",".join(focus_units)
+    elif not focus_units and os.environ.get("MATHULA_SPREAD_SLACK", "1").strip().lower() not in {"0", "false", "no", "off"}:          # a whole-clip run: every unit's shortfall beyond what it ends with goes into the pauses between its sentences, not the end of the unit; a repair run keeps its other units as they were
+        os.environ.setdefault("OMNIVOICE_SPREAD_SLACK", "all")
     from .cli import create_tts_backend
     from .dub_agent import BUDGET_LIMITS, agent_budget, agent_mode, build_system_prompt, new_chat_client, run_agent
     from .dub_judge import UnitJudge
@@ -330,8 +333,9 @@ def run_production(
     try:        # the clusters the agent measured with (OMNIVOICE_SPAN_SENTENCES) are the run's own voice setting: the studio and the finish read them from here
         per_span = (os.environ.get("OMNIVOICE_SPAN_SENTENCES") or "").strip().lower()
         splice_off = (os.environ.get("OMNIVOICE_SPLICE") or "").strip().lower() in {"0", "false", "no", "off"}          # no name is cut from a primed sentence and put in (omnivoice_tts splice_names)
-        spread_units = list(focus_units or [])          # the units the agent writes for natural density: their shortfall goes into pauses between their spans, in the finish and in what the agent is scored on
-        if (per_span or splice_off or spread_units) and ws.current_voice_provider() == "omnivoice":
+        spread_all = not focus_units and os.environ.get("OMNIVOICE_SPREAD_SLACK", "").strip().lower() == "all"
+        spread_units = [] if (focus_reason and not spread_slack) else list(focus_units or [])        # the units the agent writes for natural density: their shortfall goes into pauses between their spans, in the finish and in what the agent is scored on
+        if (per_span or splice_off or spread_units or spread_all) and ws.current_voice_provider() == "omnivoice":
             voice_file = store.repeat_dir(run_id, clip_id, 1).parent / "voice.json"
             voice_file.parent.mkdir(parents=True, exist_ok=True)
             setting: dict[str, Any] = {}
@@ -339,8 +343,8 @@ def run_production(
                 setting["span_sentences"] = "fill" if per_span == "fill" else int(per_span)
             if splice_off:
                 setting["splice"] = False
-            if spread_units:
-                setting["spread_slack"] = spread_units
+            if spread_units or spread_all:
+                setting["spread_slack"] = True if spread_all else spread_units
             voice_file.write_text(json.dumps(setting), encoding="utf-8")
     except Exception as exc:        # noqa: BLE001 - never stops a run
         print(f"[voice] the run's voice settings were not saved: {type(exc).__name__}")
@@ -349,7 +353,7 @@ def run_production(
         max_total_tokens=max_total_tokens, tts_budget=tts_budget, system_prompt=build_system_prompt(playbook, mode=mode, budget=budget, web=bool(getattr(client, "web_budget", 0))),
         playbook_version=playbook["version"], seed_items=seed_items, mode=mode, free_finish=(budget == "free"), resume=resume,
         dead_air_slack_pct=limits["dead_air_slack_pct"], compact_after_tokens=limits["compact_after_tokens"] if compact else 0,
-        focus_growth_tokens=limits.get("focus_growth_tokens", 0) if compact else 0, focus_units=focus_units)
+        focus_growth_tokens=limits.get("focus_growth_tokens", 0) if compact else 0, focus_units=focus_units, focus_reason=focus_reason)
     try:        # the agent has stopped measuring: the copies of the voice held for it are given back now (they cost for as long as they are held; the process exit gives them back too)
         from .omnivoice_tts import release_voice
 
@@ -435,6 +439,7 @@ def main(argv: list[str] | None = None) -> int:
                         help="make the glossary, pronunciation research, prosody modes and voices, then stop")
     parser.add_argument("--repair-from", default=None, help="run id whose accepted submission to repair instead of dubbing again")
     parser.add_argument("--focus-units", default=None, help="with --repair-from: item ids (u-05,u-13) the run is about; the agent is told to change those units and no other")
+    parser.add_argument("--focus-reason", default=None, help="with --focus-units: why those units are open (a text, or @file to read it from a file); the agent is given it as its task in place of the length brief")
     parser.add_argument("--fresh", action="store_true", help="do not start from the job's best earlier submission: draft the whole clip from nothing (the default for a job never dubbed before)")
     parser.add_argument("--hook", action="store_true",
                         help="render the hook edit and footer overlay and write the job-ID-named handoff files for posting")
@@ -452,6 +457,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--resume", action="store_true", help="continue the run --run-id from its checkpoint (every turn saves one): nothing is redone, the conversation is restored whole")
     parser.add_argument("--pause", action="store_true", help="ask the running --run-id to stop at the end of its current turn and save its checkpoint; resume it with --resume")
     parser.add_argument("--web-search", type=int, default=None, help="web lookups (searches and pages opened) the agent may make to settle a name; default 6 in training mode, 0 in live mode (or MATHULA_AGENT_WEB)")
+    parser.add_argument("--spread-slack", action="store_true", help="with --focus-units and --focus-reason: the time a focused unit's speech leaves short of its window goes into pauses between its sentences (written for natural density), as without a reason")
     parser.add_argument("--no-compact", action="store_true", help="keep the whole conversation in context (no compaction): costs many more input tokens; for training runs")
     args = parser.parse_args(argv)
 
@@ -482,8 +488,9 @@ def main(argv: list[str] | None = None) -> int:
     report = run_production(
         settings, client, job_id=args.job, clip_id=args.clip, run_id=args.run_id, playbook_version=args.playbook,
         render=not args.no_render, reflect_after=not args.no_reflect, judge_meaning=not args.no_judge,
-        max_total_tokens=args.max_tokens, repair_from=args.repair_from, focus_units=[u.strip() for u in args.focus_units.split(",") if u.strip()] if args.focus_units else None, hook=args.hook, audio_only=args.audio_only,
-        mode=args.mode, compact=not args.no_compact, budget=args.budget, resume=args.resume, fresh=args.fresh, opening_cut=args.opening_cut)
+        max_total_tokens=args.max_tokens, repair_from=args.repair_from, focus_units=[u.strip() for u in args.focus_units.split(",") if u.strip()] if args.focus_units else None,
+        focus_reason=(Path(args.focus_reason[1:]).read_text(encoding="utf-8") if str(args.focus_reason or "").startswith("@") else args.focus_reason), hook=args.hook, audio_only=args.audio_only,
+        mode=args.mode, compact=not args.no_compact, budget=args.budget, resume=args.resume, fresh=args.fresh, opening_cut=args.opening_cut, spread_slack=args.spread_slack)
     print(json.dumps(report, indent=2, ensure_ascii=False, default=str))
     return 0 if report["met_bar"] else 2
 

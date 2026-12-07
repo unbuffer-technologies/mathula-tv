@@ -35,6 +35,41 @@ def mux_master(source_video: Path, dub_track: Path, output: Path) -> Path:
     return Path(output)
 
 
+def master_loudness(source_video: Path, dub_track: Path, output: Path, *, progress: Callable[[str], None] = print) -> dict[str, Any]:
+    """The master's integrated loudness brought to the feed's -14 LUFS (loudness): measured on the finished master, one gain for all of it, a limiter at -3 dB above it, measured again.  The master is made
+    again from the same picture and track with the gain in its audio filter (the picture is copied again, never re-encoded).  The master as it was when it cannot be measured; never a reason a finish fails."""
+    try:
+        from . import loudness
+
+        before = loudness.measure(output)
+        if not before:
+            progress("[finish] loudness: the master could not be measured; left as it is")
+            return loudness.result(None, None, 0.0)
+        gain = loudness.gain_to(before["lufs"])
+        if abs(gain) < 0.2:
+            progress(f"[finish] loudness: {before['lufs']:.1f} LUFS, already at the target")
+            return loudness.result(before, before, 0.0)
+        length = _duration(Path(source_video))
+        louder = Path(output).with_name(Path(output).stem + ".loud.mp4")
+
+        def render(gain_db: float) -> dict[str, float] | None:
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(source_video), "-i", str(dub_track), "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000",
+                            "-af", f"apad=whole_dur={length},aformat=channel_layouts=stereo,{loudness.audio_filter(gain_db)}", "-t", str(length), "-movflags", "+faststart", str(louder)], check=True)
+            return loudness.measure(louder)
+
+        after = render(gain)
+        if after and loudness.TARGET_LUFS - after["lufs"] > 0.4:           # the limiter held peaks the gain pushed over the ceiling, so the loudness fell short: one more gain for what is missing
+            progress(f"[finish] loudness: {after['lufs']:.1f} LUFS after {gain:+.1f} dB (the limiter held the peaks); adding {loudness.TARGET_LUFS - after['lufs']:.1f} dB")
+            gain += min(loudness.TARGET_LUFS - after["lufs"], 4.0)
+            after = render(gain) or after
+        louder.replace(output)
+        progress(f"[finish] loudness: {before['lufs']:.1f} LUFS -> " + (f"{after['lufs']:.1f} LUFS (peak {after['peak_db']:.1f} dBFS)" if after else "not measured") + f" with {gain:+.1f} dB and a limiter at {loudness.CEILING_DB} dB")
+        return loudness.result(before, after, gain)
+    except Exception as exc:          # noqa: BLE001 - mastering is an improvement, never a reason a finish fails
+        progress(f"[finish] loudness stage skipped ({type(exc).__name__}: {exc})")
+        return {"skipped": f"{type(exc).__name__}: {exc}"}
+
+
 def studio_track(console: Any, job_id: str, run_id: str, *, progress: Callable[[str], None] = print, poll_seconds: float = 5.0) -> Path:
     """The whole dub of the run as one audio file (the Studio's), waiting for the units to be made."""
     started = time.time()
@@ -114,6 +149,26 @@ def defect_audit(console: Any, job_id: str, run_id: str, track: Path, folder: Pa
         return []
 
 
+def original_audio_over_others(console: Any, job_id: str, run_id: str, track: Path, source_video: Path, folder: Path, work_dir: Path, *, progress: Callable[[str], None] = print) -> Path:
+    """The dub track with the source's own audio over the stretches the agent left to other voices (``leaves_out``) that no unit speaks (original_audio).  The picture is not cut; the confused part
+    is heard as it was said.  The track as it was when there is nothing left to others, or when anything here fails (an improvement, never a reason a finish fails)."""
+    try:
+        from . import original_audio
+        from .comma_check import load_words
+
+        answer = console.studio_run(job_id, run_id)
+        _root, items = console._items(job_id, run_id)
+        spans = original_audio.left_to_others(load_words(Path(work_dir) / "jobs" / job_id), items, answer.get("units") or [])
+        if not spans:
+            return track
+        laid = original_audio.lay(track, source_video, spans, answer.get("units") or [], Path(folder) / "dub_with_original_audio.wav")
+        progress("[finish] the original audio is played where other voices talk and the dub is silent: " + ", ".join(f"{a:.1f}-{b:.1f} s" for a, b in spans))
+        return laid
+    except Exception as exc:          # noqa: BLE001 - an improvement, never a gate
+        progress(f"[finish] original audio over the other voices skipped ({type(exc).__name__}: {exc})")
+        return track
+
+
 def finish(settings: Any, *, job_id: str, run_id: str, clip_id: str | None = None, opening_cut: bool = False, new_hook: bool = False,
            progress: Callable[[str], None] = print, console: Any = None, provider: Any = None) -> dict[str, Any]:
     from . import native_dub as nd
@@ -138,7 +193,9 @@ def finish(settings: Any, *, job_id: str, run_id: str, clip_id: str | None = Non
     acronyms = acronym_audit(console, job_id, run_id, track, Path(paths.video).parent, progress=progress)
     defects = defect_audit(console, job_id, run_id, track, Path(paths.video).parent, progress=progress)
     source = nd.resolve_job_source_video(job, work_dir / "jobs" / job_id)
+    track = original_audio_over_others(console, job_id, run_id, track, source, Path(paths.video).parent, work_dir, progress=progress)
     master = mux_master(source, track, Path(paths.video))
+    mastering = master_loudness(source, track, master, progress=progress)
     progress(f"[finish] dubbed master: {master.name} ({master.stat().st_size / 1e6:.1f} MB)")
 
     pass2 = nd.read_json(paths.pass2)
@@ -157,7 +214,7 @@ def finish(settings: Any, *, job_id: str, run_id: str, clip_id: str | None = Non
                                                     apply_opening_cut=opening_cut, progress=progress)
     handoff = publish_handoff(work_dir, job_id=job_id, run_id=run_id, clip_id=clip_id)
     selection = json.loads(paths.publication_selection.read_text(encoding="utf-8")).get("selection") or {}
-    result = {"run": run_id, "job": job_id, "seam_flags": seams, "acronym_flags": [r for r in acronyms if r.get("notes")], "draw_defects": defects, "opening_cut": bool(opening_cut), "hook": selection.get("hook_text"), "hook_spelling_fixes": selection.get("hook_spelling_fixes") or [],
+    result = {"run": run_id, "job": job_id, "seam_flags": seams, "acronym_flags": [r for r in acronyms if r.get("notes")], "draw_defects": defects, "opening_cut": bool(opening_cut), "loudness": mastering, "hook": selection.get("hook_text"), "hook_spelling_fixes": selection.get("hook_spelling_fixes") or [],
               "master": str(master), "publication_video": str(publication["output"]["path"]), "handoff": handoff}
     progress(f"[finish] done: {handoff.get('final_video')}")
     return result

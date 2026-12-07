@@ -190,7 +190,7 @@ def test_an_addition_the_reader_finds_is_shown_to_the_agent_once_per_text_withou
     first = [c["item_id"] for c in meaning["claims"]]
     assert len(first) == CLAIMS_PER_SUBMIT and "lost" not in first and "plain" not in first      # a bounded list; loss units are not repeated
     assert meaning["claims"][0]["kinds"] == ["addition"] and meaning["claims"][0]["reads_back_as"]
-    assert meaning["claims"][0]["chars_now"] == 1 and "fits_about_chars" not in meaning["claims"][0]   # no window known without a voice rate
+    assert meaning["claims"][0]["syllables_now"] == 0 and "syllable_budget_about" not in meaning["claims"][0]   # no window known
     second = [c["item_id"] for c in wb._judge_meaning(card(), tmp_path)["claims"]]
     assert len(second) == 3 and not set(first) & set(second)                                      # each unit once per text: the rest, not the same six
     assert wb._judge_meaning(card(), tmp_path)["claims"] == []
@@ -214,9 +214,9 @@ def test_a_claim_says_how_long_the_unit_is_and_what_its_window_takes_so_cutting_
     wb.voices = {"A": {"selected_voice": "zu-ZA-ThembaNeural"}}
     card = {"headline": {}, "groups": [{"group_id": "u0", "source_text": "c", "spoken_text": "Amanzi ~pause300 acwebile"}]}
     claim = wb._judge_meaning(card, tmp_path, [{"item_id": "u0", "source_segment_ids": ["s1"]}])["claims"][0]
-    assert claim["chars_now"] == len("Amanzi acwebile") and claim["fits_about_chars"] == 60            # 5 s at 12.4 characters a second; markers are not counted
+    assert claim["syllables_now"] == 7 and claim["syllable_budget_about"] == 20            # Amanzi acwebile: 7 syllables; 5 s less a 0.5 s breath at 3.9 a second is 17.55, to the nearest 5; markers are not counted
     wb.claims_shown.clear()
-    assert "fits_about_chars" not in wb._judge_meaning(card, tmp_path)["claims"][0]  # a unit with no known segments gets no window
+    assert "syllable_budget_about" not in wb._judge_meaning(card, tmp_path)["claims"][0]  # a unit with no known segments gets no window
 
 
 def test_a_flag_with_quotes_that_are_not_in_the_text_is_downgraded_to_a_doubt():

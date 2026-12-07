@@ -124,9 +124,17 @@ def test_dead_air_is_measured_against_the_real_window():
     assert card["headline"]["dead_air_pct"] == 50.0
 
 
-def test_dropping_a_number_fails_the_literal_gate():
+def test_leaving_a_number_out_is_evidence_for_the_editor_not_a_gate_failure():
     card = _score([_item(spoken="Umbiko ukhomba amadokhumenti amaningi.")])
-    assert card["gates"]["required_literals"] == ["g1"]
+    assert card["gates"]["required_literals"] == [] and card["headline"]["gate_failures"] == 0
+    assert card["groups"][0]["gates"]["required_literals"]["left_out"]            # still listed, so the submit result can show it
+
+
+def test_a_number_the_english_does_not_have_is_flagged_softly():
+    from mathula_tv.episode_scoring import find_numbers_not_in_english
+
+    assert find_numbers_not_in_english("Amadokhumenti angu-25 ngo-2029", "The report cites 24 documents by 2029.") == ["25"]
+    assert find_numbers_not_in_english("angu-7000", "about 7,000 people") == []
 
 
 def test_last_resort_compression_is_waived_from_the_literal_gate():
@@ -273,14 +281,14 @@ def test_freeze_refuses_a_job_without_a_candidate_pool(tmp_path):
 
 
 def _card_for_review():
-    flagged = _item("bad1", spoken="Umbiko amaningi.")  # drops "24"
+    flagged = _item("bad1", spoken="Umbiko ukhomba 24 kamasipala kuMasipala.")  # one mention said twice
     quiet = [_item(f"ok{i}", spoken=f"Umbiko ukhomba amadokhumenti angu-24 {i}.") for i in range(6)]
     return _score([flagged, *quiet])
 
 
 def test_review_sheet_puts_flagged_first_then_a_seeded_spot_check(tmp_path):
     rows = build_review_rows("clip", _card_for_review(), spot_check=3)
-    assert rows[0]["group_id"] == "bad1" and "gate:required_literals" in rows[0]["why_flagged"]
+    assert rows[0]["group_id"] == "bad1" and "gate:restated_reference" in rows[0]["why_flagged"]
     assert [r["why_flagged"] for r in rows[1:]] == ["spot_check (nothing flagged)"] * 3
     assert rows == build_review_rows("clip", _card_for_review(), spot_check=3)  # deterministic
     path = write_review_sheet(tmp_path / "sheet.csv", rows)
@@ -316,7 +324,7 @@ def test_calibration_reports_what_the_scorer_missed_and_falsely_flagged():
 
 def test_compare_flags_a_new_gate_failure_as_a_regression_even_if_dead_air_improves():
     base = _score([_item(measured=2000, direction="expand")])
-    cand = _score([_item(measured=4000, spoken="Umbiko amaningi.")])
+    cand = _score([_item(measured=4000, spoken="Umbiko ukhomba 24 kamasipala kuMasipala.")])
     result = compare_scorecards(base, cand)
     assert result["verdict"] == "regression" and "new gate failures" in result["regressions"]
     assert result["deltas"]["dead_air_pct"] < 0

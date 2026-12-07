@@ -17,12 +17,17 @@ def test_the_reference_stays_within_a_budget_so_that_it_does_not_crowd_out_the_r
     assert 2500 < words < 4200, words                   # about 3,500 words today; a module that doubles in size should be noticed
 
 
-def test_the_grammar_is_off_by_default_until_the_comparison_has_been_read(monkeypatch):
+def test_the_grammar_is_on_by_default_and_the_prompt_says_which_version_the_agent_saw(monkeypatch):
     monkeypatch.delenv("MATHULA_AGENT_GRAMMAR", raising=False)
-    assert zulu_grammar.enabled() is False
+    assert zulu_grammar.enabled() is True
     prompt = dub_agent.build_system_prompt()
-    assert "ISIZULU GRAMMAR REFERENCE" not in prompt
-    assert dub_agent._grammar_version_in(prompt) is None
+    assert "ISIZULU GRAMMAR REFERENCE" in prompt
+    assert dub_agent._grammar_version_in(prompt) == zulu_grammar.VERSION
+
+
+def test_an_english_name_after_a_noun_is_joined_with_the_nouns_possessive_not_a_bare_i():
+    ref = zulu_grammar.reference()
+    assert "umthetho we-Municipal Systems Act" in ref and "obizwa i-Municipal Systems Act" in ref
 
 
 def test_the_agent_prompt_carries_the_reference_between_the_rules_and_the_playbook_when_asked():
@@ -52,6 +57,10 @@ def test_the_switch_works_both_ways_and_an_argument_wins_over_the_environment(mo
     assert "ISIZULU GRAMMAR REFERENCE" not in dub_agent.build_system_prompt(grammar=False)
     monkeypatch.setenv("MATHULA_AGENT_GRAMMAR", "0")
     assert zulu_grammar.enabled() is False and "ISIZULU GRAMMAR REFERENCE" in dub_agent.build_system_prompt(grammar=True)
+    assert "ISIZULU GRAMMAR REFERENCE" not in dub_agent.build_system_prompt()
+    for value in ("off", "false", "no", "OFF"):
+        monkeypatch.setenv("MATHULA_AGENT_GRAMMAR", value)
+        assert zulu_grammar.enabled() is False
     for value in ("on", "true", "yes", "ON"):
         monkeypatch.setenv("MATHULA_AGENT_GRAMMAR", value)
         assert zulu_grammar.enabled() is True

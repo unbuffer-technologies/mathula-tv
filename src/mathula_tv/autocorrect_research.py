@@ -212,13 +212,6 @@ For every target_locale_pronunciation candidate, use web search to find direct p
 
 Return pronunciation_mode=initialism only when letters are spoken separately; acronym when spoken as a word; word_name for an ordinary name; otherwise unknown. pronunciation_tts_text is hidden application text for a zu-ZA neural voice: preserve the identity while using the smallest conservative phonetic adjustment needed for that voice. For example, an English word-name may need a restrained rendering such as "Faiv" rather than a different English word. Never change visible canonical_text merely to encode pronunciation. Return pronunciation_confidence and pronunciation_reason. pronunciation_evidence_urls must directly support how it is said; official typography alone is identity evidence, not pronunciation evidence. If direct pronunciation evidence is unavailable, omit pronunciation_tts_text, use mode unknown, and return the entity unresolved rather than inventing a phonetic spelling.
 
-When research_profile.name is "madlanga_commission":
-- search the official Commission record at criminaljusticecommission.org.za first, using any supplied hearing day, date, witness, evidence-leader, rank, institution, case, and neighbouring-name clues;
-- treat madlangacommission.co.za as a useful independent index, not as the official Commission itself, and follow its official-record links where available;
-- use the supplied local Commission master-case/context evidence to disambiguate identities, but never cite a local file as a web source;
-- preserve anonymous designations such as Witness A, Witness F, or Witness M exactly and never attempt to discover or publish the person's identity;
-- distinguish people who share a surname by their full name, rank, role, hearing day, and surrounding evidence.
-
 Return one strict JSON object and no prose. The top-level keys must be exactly:
 - schema_version
 - corrections
@@ -460,11 +453,8 @@ _AUTHORITATIVE_DOMAINS = frozenset(
         "siu.org.za",
         "presidency.gov.za",
         "sanews.gov.za",
-        "criminaljusticecommission.org.za",
     }
 )
-_MADLANGA_OFFICIAL_DOMAINS = ("criminaljusticecommission.org.za",)
-_MADLANGA_INDEX_DOMAINS = ("madlangacommission.co.za",)
 _ANONYMOUS_WITNESS_RE = re.compile(
     r"^(?:anonymous\s+)?witness\s+[A-Z](?:[- ]?\d+)?$",
     flags=re.IGNORECASE,
@@ -477,14 +467,6 @@ _IDENTITY_PREFIX_RE = re.compile(
     r"Lieutenant|Lt|Major|Minister|President|Chairperson|Chair|Chief)\.?\s+)+)",
     flags=re.IGNORECASE,
 )
-_DATE_HINT_RE = re.compile(
-    r"\b(?:[0-3]?\d[ /.-](?:0?\d|1[0-2])[ /.-](?:20)?\d{2}|"
-    r"[0-3]?\d\s+(?:January|February|March|April|May|June|July|August|"
-    r"September|October|November|December)\s+20\d{2}|"
-    r"20\d{2}-[01]\d-[0-3]\d)\b",
-    flags=re.IGNORECASE,
-)
-_DAY_HINT_RE = re.compile(r"\bday\s+(\d{1,3})\b", flags=re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -704,20 +686,6 @@ def _read_mapping(path: Path) -> dict[str, Any]:
     return dict(value) if isinstance(value, Mapping) else {}
 
 
-def _looks_like_madlanga_source(transcript: Mapping[str, Any], source_metadata: Mapping[str, Any]) -> bool:
-    evidence = " ".join(
-        [
-            *_flatten_strings(source_metadata),
-            str(transcript.get("complete_text") or "")[:30_000],
-        ]
-    )
-    normalised = _normalise(evidence)
-    return (
-        "madlanga commission" in normalised
-        or "commission of inquiry into criminality political interference" in normalised
-    )
-
-
 def _known_registry_forms(registry_evidence: Sequence[Mapping[str, Any]]) -> set[str]:
     forms: set[str] = set()
     for entity in registry_evidence:
@@ -735,78 +703,11 @@ def _known_registry_forms(registry_evidence: Sequence[Mapping[str, Any]]) -> set
     return forms
 
 
-def _commission_master_case_excerpt(
-    *,
-    transcript: Mapping[str, Any],
-    candidates: Sequence[Mapping[str, Any]],
-) -> dict[str, Any]:
-    """Return small fuzzy name matches from the local Commission master case.
-
-    Autocorrection runs before normal classification/context enrichment, so a
-    new Madlanga job cannot rely on analysis/context.json yet. This helper reads
-    the configured public-record master case directly and exposes only compact
-    candidate-related excerpts to the research model.
-    """
-
-    raw_path = os.getenv(
-        "COMMISSION_MASTER_CASE_PATH",
-        "/home/mokgethwa/commission-ai/working/case_state/master_case_state.json",
-    ).strip()
-    if not raw_path:
-        return {}
-    path = Path(raw_path).expanduser()
-    if not path.is_file():
-        return {}
-    try:
-        if path.stat().st_size > 32 * 1024 * 1024:
-            return {"status": "skipped_too_large", "size_bytes": path.stat().st_size}
-        text = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return {}
-
-    candidate_last_names = []
-    for item in candidates:
-        for alias in _candidate_aliases(item):
-            tokens = _normalise(alias).split()
-            if tokens:
-                candidate_last_names.append(tokens[-1])
-    if not candidate_last_names:
-        return {"status": "loaded", "candidate_matches": []}
-
-    ranked: list[tuple[float, str, str]] = []
-    seen: set[str] = set()
-    for match in _NAME_SPAN_RE.finditer(text):
-        surface = _clean_text(match.group(0).replace('"', '"'))
-        normalised = _normalise(surface)
-        if not normalised or normalised in seen or len(surface) > 120:
-            continue
-        last = normalised.split()[-1]
-        similarity = max(SequenceMatcher(None, candidate, last).ratio() for candidate in candidate_last_names)
-        if similarity < 0.45:
-            continue
-        seen.add(normalised)
-        start = max(0, match.start() - 220)
-        end = min(len(text), match.end() + 220)
-        excerpt = " ".join(text[start:end].replace("\n", " ").split())
-        ranked.append((similarity, surface, excerpt[:500]))
-
-    ranked.sort(key=lambda item: (item[0], len(item[1])), reverse=True)
-    return {
-        "status": "loaded",
-        "source_type": "local_public_record_context",
-        "document_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-        "candidate_matches": [
-            {"name": name, "similarity": round(score, 4), "excerpt": excerpt} for score, name, excerpt in ranked[:30]
-        ],
-    }
-
-
 def _compact_local_context(
     job_root: Path,
     *,
     transcript: Mapping[str, Any],
     candidates: Sequence[Mapping[str, Any]],
-    include_commission_master_case: bool,
 ) -> dict[str, Any]:
     classification = _read_mapping(job_root / "analysis" / "domain_classification.json")
     context = _read_mapping(job_root / "analysis" / "context.json")
@@ -863,11 +764,6 @@ def _compact_local_context(
             "unresolved_ambiguous_matches": list(bindings.get("unresolved_ambiguous_matches") or [])[:50],
         },
     }
-    if include_commission_master_case:
-        result["commission_master_case"] = _commission_master_case_excerpt(
-            transcript=transcript,
-            candidates=candidates,
-        )
     return result
 
 
@@ -913,66 +809,13 @@ def build_research_profile(
         ]
     )
     normalised = _normalise(evidence_text)
-    is_madlanga = (
-        "madlanga commission" in normalised
-        or "commission of inquiry into criminality political interference" in normalised
-        or any(
-            "madlanga" in str(item).casefold()
-            for item in (
-                local_context.get("entity_bindings", {}).get("entities_found_global", [])
-                if isinstance(local_context.get("entity_bindings"), Mapping)
-                else []
-            )
-        )
-    )
-    if not is_madlanga:
-        return {
-            "name": "generic_public_affairs",
-            "authoritative_domains": sorted(_AUTHORITATIVE_DOMAINS),
-            "search_priority": [
-                "original publisher or programme",
-                "person or organisation official source",
-                "two independent reputable reports",
-            ],
-        }
-
-    day_hints = _unique([match.group(1) for match in _DAY_HINT_RE.finditer(evidence_text)])
-    date_hints = _unique([match.group(0) for match in _DATE_HINT_RE.finditer(evidence_text)])
-    commission_people: list[str] = []
-    providers = local_context.get("context_providers")
-    if isinstance(providers, list):
-        for provider in providers:
-            if not isinstance(provider, Mapping):
-                continue
-            for fact in provider.get("relevant_facts") or []:
-                if isinstance(fact, Mapping):
-                    commission_people.extend(str(item) for item in fact.get("people") or [] if str(item).strip())
-
     return {
-        "name": "madlanga_commission",
-        "official_domains": list(_MADLANGA_OFFICIAL_DOMAINS),
-        "trusted_index_domains": list(_MADLANGA_INDEX_DOMAINS),
-        "authoritative_domains": sorted({*_AUTHORITATIVE_DOMAINS, *_MADLANGA_OFFICIAL_DOMAINS}),
+        "name": "generic_public_affairs",
+        "authoritative_domains": sorted(_AUTHORITATIVE_DOMAINS),
         "search_priority": [
-            "official Madlanga Commission hearing page or official transcript",
-            "official Commission ruling, statement, schedule, or document",
-            "local commission master-case/context evidence for disambiguation",
-            "Madlanga Commission Archive as a secondary index",
-            "original broadcaster and independent reputable reporting",
-        ],
-        "hearing_clues": {
-            "day_numbers": day_hints[:20],
-            "date_hints": date_hints[:20],
-            "known_people": _unique(commission_people)[:100],
-        },
-        "anonymous_witness_policy": (
-            "Preserve official anonymous labels exactly; never research or reveal "
-            "the identity behind Witness A, Witness F, Witness M, or equivalent labels."
-        ),
-        "search_query_templates": [
-            'site:criminaljusticecommission.org.za/hearings "{candidate}"',
-            'site:criminaljusticecommission.org.za "{candidate}" Madlanga',
-            'site:madlangacommission.co.za/hearings "{candidate}"',
+            "original publisher or programme",
+            "person or organisation official source",
+            "two independent reputable reports",
         ],
     }
 
@@ -2457,7 +2300,6 @@ def _build_batch_payload(
     pronunciation_only = bool(batch) and all(item.get("needs_identity_research") is False for item in batch)
     batch_local_context = dict(local_context)
     if pronunciation_only:
-        batch_local_context.pop("commission_master_case", None)
         batch_local_context.pop("context_providers", None)
     # The shared parts come first and what changes from batch to batch comes last: the model reads the request as one text, and a provider can reuse
     # (cache) only the start that two requests have in common. With the batch number and the entities in front, no batch shared more than the
@@ -3026,7 +2868,6 @@ def run_name_research_autocorrection(
         Path(job_root),
         transcript=transcript,
         candidates=candidates,
-        include_commission_master_case=_looks_like_madlanga_source(transcript, source_metadata),
     )
     research_profile = build_research_profile(
         transcript=transcript,

@@ -52,7 +52,6 @@ from .autocorrect_research import (
     _candidate_cache_identity,
     _compact_local_context,
     _load_registry_evidence,
-    _looks_like_madlanga_source,
     _save_cached_correction,
     _sha256_json,
     _source_metadata,
@@ -617,9 +616,6 @@ def _save_future_corrections(
         paths.job_root,
         transcript=deterministic_transcript,
         candidates=all_candidates or candidates,
-        include_commission_master_case=_looks_like_madlanga_source(
-            deterministic_transcript, source_metadata
-        ),
     )
     profile = research.get("research_profile")
     if not isinstance(profile, Mapping):

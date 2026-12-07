@@ -117,7 +117,6 @@ from .referent_audit import (
 from .tts_ssml import BreakPart, CharacterPart, SSMLPart, TextPart
 from .transcript_merge import reconcile
 from .voice_prosody import bounded_prosody_int
-from . import master_case_context
 from . import zulu_lexicon
 from . import phoneme_recognizer, zulu_morphology
 
@@ -356,13 +355,13 @@ CONFIRMED_TRANSLATION_PITFALLS: tuple[str, ...] = (
     "meaning. Use \"ngabe\" with a plain content verb stem ending in perfective \"-e\" instead "
     "(e.g. \"ngikwenze\", \"ngikubeke\").",
     "For an English clause reporting who told/asked whom to do something, especially with an "
-    "anonymized or partially-identified party (e.g. \"Witness G testifies that HE told HIM to "
-    "meet HIM at Orlando SAPS\" -- three pronouns for at most two or three people), do not let "
+    "anonymized or partially-identified party (e.g. \"the second officer says HE told HIM to "
+    "meet HIM at the station\" -- three pronouns for at most two or three people), do not let "
     "isiZulu's subject/object concords default to the nearest or most salient referent "
     "(\"wamtshela\"-style constructions repeatedly leave who told whom ambiguous). Fix: when a "
     "clause has three or more pronouns/concords that could plausibly share a referent, REPEAT "
-    "THE PROPER NOUN itself (e.g. \"Witness G\") in place of the reporting verb's subject "
-    "concord/pronoun -- clarity of attribution outranks stylistic economy for testimony content. "
+    "THE PROPER NOUN or label itself (e.g. \"the second officer\") in place of the reporting verb's subject "
+    "concord/pronoun -- clarity of attribution outranks stylistic economy in reported speech. "
     "Only fall back to a concord/pronoun once the referent is unambiguous.",
     "For a short English denial/negation responding to a prior question or claim (e.g. \"No, you "
     "were not.\"), the denial's SCOPE is whatever the prior question/claim actually asserted "
@@ -1178,7 +1177,7 @@ text. Also return one small reusable context_ledger: a neutral <=120-word progra
 summary, canonical entities/roles, inferred speaker roles when clear, and up to 8 factual
 story beats with supporting segment IDs. Entities must include every person referred to
 repeatedly across the transcript, not only fully-named principals -- a partially-identified
-or anonymized party (e.g. "Witness G", "the complainant", "the second officer") that later
+or anonymized party (e.g. "the complainant", "the second officer", "the minister's aide") that later
 pronouns will need to resolve against is just as important to capture as a named person;
 give it whatever identifying label the transcript itself uses. The ledger is context for
 later calls, not a rewrite and must not add facts. Return JSON only."""
@@ -1189,8 +1188,8 @@ complete corrected English transcript. Do not translate. Do not editorialize or 
 Return: a neutral <=120-word summary, canonical entities/roles, speaker roles when clear,
 and up to 8 materially distinct factual story beats with supporting segment IDs. Entities
 must include every person referred to repeatedly across the transcript, not only fully-named
-principals -- a partially-identified or anonymized party (e.g. "Witness G", "the complainant",
-"the second officer") that later pronouns will need to resolve against is just as important to
+principals -- a partially-identified or anonymized party (e.g. "the complainant",
+"the second officer", "the minister's aide") that later pronouns will need to resolve against is just as important to
 capture as a named person; give it whatever identifying label the transcript itself uses. A
 story beat may span any number of relevant segments; return its known segment IDs once each in
 chronological source order. This ledger will replace repeated full-transcript prompting in
@@ -1199,14 +1198,14 @@ overrides are authoritative. No tools or web search. Return JSON only."""
 
 
 ZULU_GLOSSARY_SYSTEM_PROMPT = r"""Decide, ONCE for the whole programme, the canonical isiZulu
-rendering of every recurring name, role, organisation, legal/procedural term, and idiom in the
+rendering of every recurring name, role, organisation, procedural term, and idiom in the
 complete corrected English transcript -- plus the register (formality, address form, default
 tense) the whole translation should hold. This is a BINDING reference every later sentence-level
 translation call will receive verbatim; it replaces per-sentence rolling continuity, so it must
 be decided from the whole transcript now, not left to accumulate sentence by sentence.
 
-For each recurring term worth fixing (a person's name, an institution like "the Commission" or
-"IDAC", a legal/procedural term like "docket" or "the dock", a title like "Advocate", a recurring
+For each recurring term worth fixing (a person's name, an institution like "the ministry" or
+"the NPA", a procedural term like "bail" or "the dock", a title like "Minister", a recurring
 idiom or hedge), return its ENGLISH form, the canonical ISIZULU rendering to use every time it
 recurs, and its kind. Only include terms that actually recur more than once in the transcript or
 are otherwise high-risk to render inconsistently -- this is a reference for consistency, not an
@@ -1214,13 +1213,13 @@ exhaustive vocabulary list. Do not invent a Zulu rendering for a term the transc
 actually contain.
 
 do_not_translate lists proper nouns, acronyms, and case/file numbers that must survive into the
-isiZulu output completely unchanged (e.g. "IDAC", a case number, a foreign institution's own
+isiZulu output completely unchanged (e.g. "the NPA", a case number, a foreign institution's own
 official name) -- these are NOT translated, ever, by any later call. Return at most 40 terms and
 at most 30 do_not_translate items: the most important ones; anything beyond that is discarded.
 
 register describes the isiZulu register the ENTIRE translation should hold: formality level
-(e.g. formal broadcast/legal register vs. conversational), address form (e.g. use of Mnu./
-Nkz./formal titles vs. first names), and default tense/mood conventions for reporting testimony.
+(e.g. formal broadcast register vs. conversational), address form (e.g. use of Mnu./
+Nkz./formal titles vs. first names), and default tense/mood conventions for reporting what people said.
 This is deliberately global, not per-sentence -- it exists so every sentence sounds like it came
 from the same broadcast, not a patchwork of independent translation decisions.
 
@@ -2654,7 +2653,9 @@ def run_native_pass1(
             raise ValueError("Azure diarization has no words for native STT reconstruction")
         if not isinstance(turns, list) or not turns:
             raise ValueError("Azure diarization has no speaker turns for native STT reconstruction")
-        reconciled = reconcile(words, turns, source="azure")
+        from .youtube_captions import turn_marks as youtube_turn_marks
+
+        reconciled = reconcile(words, turns, source="azure", caption_marks=youtube_turn_marks(Path(job_root)))          # YouTube's ">>" marks put the edge of a turn on the right word
         azure_warnings = azure.get("warnings")
         if isinstance(azure_warnings, list):
             reconciled.setdefault("warnings", []).extend(
@@ -9072,7 +9073,10 @@ def _native_dub_rules_only_text(text: str) -> str:
     global _RULES_ONLY_DICTIONARY
     if _RULES_ONLY_DICTIONARY is None:
         _RULES_ONLY_DICTIONARY = PronunciationDictionary(dictionary_version="v1", language="zu-ZA")
-    return _RULES_ONLY_DICTIONARY.apply(text).tts_text
+    from .pronunciation import plain_english_numbers
+
+    with plain_english_numbers():          # the number respellings ("wan", "faif", "thethi") were chosen against the Azure voice; OmniVoice reads the English word (job 498abe36 1:23: "twenty-thirty-wan" lost its "wan")
+        return _RULES_ONLY_DICTIONARY.apply(text).tts_text
 
 
 def _native_dub_tts_ready_parts(
@@ -10948,34 +10952,6 @@ def _write_context_ledger(
     })
 
 
-_CASE_STATE_CONTEXT_MAX_CHARS = 12000
-
-
-def _load_case_state_context(
-    *, job_root: Path, progress: Callable[[str], None] | None = None,
-) -> dict[str, Any] | None:
-    """Load and compact working/case_state/master_case_state.json (see
-    master_case_context.py) -- a project-level "Story Memory" built by
-    scripts/sync_madlanga_case.py, SEPARATE from this job's own per-job
-    context_ledger/glossary. Returns None when the file doesn't exist (this
-    must never be a hard requirement -- most jobs won't have one).
-
-    `job_root` is a job directory (working/jobs/<job_id>); the case-state
-    directory sits two levels up, alongside "jobs" itself.
-    """
-    working_root = job_root.parent.parent
-    case_state = master_case_context.load_master_case_state(working_root)
-    if not case_state:
-        return None
-    compact = master_case_context.compact_case_context(case_state, max_chars=_CASE_STATE_CONTEXT_MAX_CHARS)
-    _emit_progress(
-        progress,
-        f"[native candidate pool] Loaded case-state context ({len(compact.get('standing_threads') or [])} "
-        "standing thread(s)) for translation/QA grounding.",
-    )
-    return compact
-
-
 def _load_existing_context_ledger(
     *,
     job_root: Path,
@@ -11818,12 +11794,8 @@ _NATIVE_PRONUNCIATION_CACHE_FILENAME = "native_pronunciation_cache.json"
 def _native_pronunciation_cache_path(job_root: Path) -> Path:
     """Project-level (NOT per-job) cache of web-researched pronunciation
     corrections, at working/context/native_pronunciation_cache.json --
-    sibling to the existing politics_context.json/commission_master_case_
-    state.json project-level context files (see config.py). Deliberately
-    separate from that commission "Story Memory" file: this one is fully
-    owned and written by this pipeline (the case-state file is a one-way
-    external sync from scripts/sync_madlanga_case.py and must never be
-    written to from here).
+    sibling to the existing politics_context.json project-level context
+    file (see config.py), fully owned and written by this pipeline.
     """
     return job_root.parent.parent / "context" / _NATIVE_PRONUNCIATION_CACHE_FILENAME
 
@@ -15814,16 +15786,6 @@ def build_candidate_pool(
     else:
         _emit_progress(progress, "[native candidate pool] Speaker seriousness mode classification skipped (diagnostic mode).")
 
-    # Project-level case-state context (working/case_state/master_case_state.json,
-    # see master_case_context.py) is deliberately NOT folded into context_ledger
-    # here (removed 2026-09-02, real cost incident): case_state_context could run
-    # up to _CASE_STATE_CONTEXT_MAX_CHARS (12,000 chars, ~3,000 tokens) and was
-    # being resent on every translation/QA/compaction/arbitration call regardless
-    # of job size -- for a tiny job this was a large, constant tax unrelated to
-    # actual content. The stated priority for this pipeline is isiZulu grammar
-    # and comprehension, not case-narrative grounding; _load_case_state_context
-    # itself is left intact (unused) rather than deleted, in case this is
-    # reconsidered later.
     sentence_records = _build_pass1_sentence_records(segments_raw, job_root=job_root)
     groups = _build_temporal_mask_source_groups(sentence_records)
     if not groups:
