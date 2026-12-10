@@ -833,7 +833,7 @@ class Console:
                                   "primed": [[{"url": f"/audio/{x['file']}", "text": x["text"], "names": x.get("names") or [], "stretched": bool(x.get("stretched"))} for x in ((data.get("primed") or {}).get(str(k)) or {}).get(str(t), [])] for t in range(3)],
                                   "marked": pins[k] is not None,
                                   "start": words[0]["start"] if words else offset, "end": words[-1]["end"] if words else offset})
-        key = hashlib.sha256(("|".join(p[0] for p in prepared) + "|speech-level-matched-v2-phrases").encode("utf-8")).hexdigest()[:32]
+        key = hashlib.sha256(("|".join(p[0] for p in prepared) + "|speech-level-matched-v2-phrases|" + room_tone.FLOOR_TAG).encode("utf-8")).hexdigest()[:32]
         target = self.audio_dir / f"{key}.wav"
         if not target.is_file():
             leveled = speech_level.match([a for _, a in pieces], rate)          # every unit at one speech level: a quiet reference clip no longer makes a quiet voice
@@ -849,6 +849,10 @@ class Console:
                 tone, delta = self._omni_with(prepared[0][8]).bank_for(prepared[0][1]).room_tone()
                 track, _filled = room_tone.bed(track, rate, tone, delta)
             except Exception:                                              # noqa: BLE001 - a bed is an improvement, never a reason the dub cannot be made
+                pass
+            try:                                                           # the voice's own haze goes on through every pause (it stopped dead at each one: job 379b79a7, speaker 1)
+                track, _laid = room_tone.voice_floor(track, rate)
+            except Exception:                                              # noqa: BLE001 - an improvement, never a reason the dub cannot be made
                 pass
             sf.write(str(target), (track / (float(np.abs(track).max()) or 1.0) * 0.9).astype(np.float32), rate, subtype="PCM_16")
         return {"ready": True, "url": f"/audio/{key}.wav", "seconds": round(sf.info(str(target)).duration, 2), "units": units, "sentences": sentences}

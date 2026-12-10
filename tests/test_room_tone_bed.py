@@ -34,3 +34,23 @@ def test_the_floor_is_steady_noise_of_the_sources_colour_not_a_copy_of_what_was_
     freqs = np.fft.rfftfreq(len(floor), 1 / rt.RATE)
     assert power[(freqs > 100) & (freqs < 1000)].sum() > 50 * power[freqs > 3000].sum()                      # the colour (low) is the source's
     assert not np.any(rt.steady_floor(np.zeros(14400, dtype=np.float32)))
+
+
+def test_the_voices_own_haze_goes_on_through_a_pause_instead_of_stopping_dead() -> None:
+    rate = rt.RATE
+    rng = np.random.default_rng(5)
+    haze = lambda s: rng.normal(0, 0.003, int(s * rate)).astype(np.float32)                       # the broadband haze the voice carries
+    t = lambda s: np.arange(int(s * rate)) / rate
+    speech = lambda s: (haze(s) + 0.2 * np.sin(2 * np.pi * 220 * t(s)) * (0.6 + 0.4 * np.sin(2 * np.pi * 3 * t(s)))).astype(np.float32)
+    track = np.concatenate([speech(2.0), np.zeros(int(0.5 * rate), np.float32), speech(2.0), np.zeros(int(0.5 * rate), np.float32), speech(1.0)])
+    out, laid = rt.voice_floor(track, rate)
+    assert len(laid) >= 2
+    pause = out[int(2.1 * rate): int(2.4 * rate)]
+    level = 20 * np.log10(np.sqrt((pause ** 2).mean()))
+    assert abs(level - 20 * np.log10(0.003)) < 6                                                  # the pause holds the haze's level (within the margin and the estimate)
+    assert np.array_equal(out[: int(1.9 * rate)], track[: int(1.9 * rate)])                       # the speech is untouched
+    assert np.abs(out[int(2.0 * rate): int(2.5 * rate)] - track[int(2.0 * rate): int(2.5 * rate)]).max() < 0.02      # only a floor was added
+    again, _ = rt.voice_floor(track, rate)
+    assert np.array_equal(out, again)                                                             # the same dub gives the same floor
+    nothing, none = rt.voice_floor(np.zeros(2000, np.float32), rate)
+    assert none == [] and not nothing.any()

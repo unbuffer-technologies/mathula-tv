@@ -148,3 +148,106 @@ def bed(track: np.ndarray, rate: int, tone: np.ndarray, delta_db: float, *, min_
             out[a:b] += fill(int(b - a), tone, delta_db, speech_db)
             filled += int(b - a)
     return out, filled / rate
+
+
+# -- the voice's own noise carried through its pauses ---------------------------------------------------------------------------------------------------------------------------------
+
+FLOOR_FRAME = 1024              # the voice's noise is read from a short-time spectrum (a frame is 43 ms at 24 kHz, a hop a quarter of it)
+FLOOR_HOP = 256
+FLOOR_REACH_S = 1.5             # the speech this far either side of a pause is where its noise is read
+FLOOR_LOW_PERCENTILE = 10.0     # per frequency, the quiet frames of that speech: noise with nothing over it (the speech is over it in the rest)
+FLOOR_BIAS = 0.105              # the 10th percentile of the power of Gaussian noise is this fraction of its mean (-ln 0.9): the noise's mean level is the percentile divided by it
+FLOOR_SMOOTH_BINS = 9           # the noise spectrum is smoothed over this many bins, so a voice's harmonics are not copied into the pause as a tone
+FLOOR_VOICE_HZ = 300.0           # below this the quiet frames still hold a voice's harmonics: the floor there is taken from the band above
+FLOOR_MIN_FRAMES = 30           # a side with less speech than this (0.3 s) has no noise of its own to read
+FLOOR_MARGIN_DB = 3.0           # the floor laid in a pause is this far under the noise read from the speech (it is the haze, not a second voice)
+FLOOR_RAMP_S = 0.02             # it comes in and out over this long at each end of the pause
+FLOOR_MIN_PAUSE_S = 0.10        # a pause is quiet at least this long (speech_level.PHRASE_PAUSE_S)
+FLOOR_TAG = "voice-floor-v1"
+
+
+def _stft_power(audio: np.ndarray) -> np.ndarray:
+    window = np.hanning(FLOOR_FRAME).astype(np.float32)
+    count = 1 + max(0, (len(audio) - FLOOR_FRAME) // FLOOR_HOP)
+    index = np.arange(FLOOR_FRAME)[None, :] + FLOOR_HOP * np.arange(count)[:, None]
+    padded = np.pad(audio, (0, max(0, int(index.max()) + 1 - len(audio))))
+    return np.abs(np.fft.rfft(padded[index] * window, axis=1)) ** 2
+
+
+def _noise_power(power: np.ndarray, rows: np.ndarray, rate: int) -> np.ndarray | None:
+    """The mean noise power per frequency bin read from the quiet frames among ``rows`` of the short-time spectrum, or None when there are too few frames."""
+    if len(rows) < FLOOR_MIN_FRAMES:
+        return None
+    low = np.percentile(power[rows], FLOOR_LOW_PERCENTILE, axis=0) / FLOOR_BIAS
+    kernel = np.ones(FLOOR_SMOOTH_BINS) / FLOOR_SMOOTH_BINS
+    shape = np.exp(np.convolve(np.pad(np.log(low + 1e-20), (FLOOR_SMOOTH_BINS // 2,) * 2, mode="edge"), kernel, mode="valid"))
+    below, above = int(FLOOR_VOICE_HZ * FLOOR_FRAME / rate), int(2 * FLOOR_VOICE_HZ * FLOOR_FRAME / rate)
+    shape[:below] = np.minimum(shape[:below], shape[below:above].mean())          # under the voice's lowest pitch the percentile still holds the tails of its harmonics: that is a rumble in the pause, not haze
+    return shape
+
+
+def _noise_from(shape: np.ndarray, length: int, seed: int) -> np.ndarray:
+    """``length`` samples of steady noise whose short-time power per bin is ``shape`` (the same units as ``_stft_power``)."""
+    window = np.hanning(FLOOR_FRAME)
+    rng = np.random.default_rng(seed)
+    n = max(length, FLOOR_FRAME)
+    freqs = np.fft.rfftfreq(n, 1.0 / FLOOR_FRAME)
+    amplitude = np.sqrt(np.interp(freqs, np.arange(len(shape)), shape))
+    spectrum = amplitude * np.exp(2j * np.pi * rng.random(len(freqs)))
+    spectrum[0] = 0.0
+    out = np.fft.irfft(spectrum, n=n)
+    variance = float(shape.sum() * 2.0 / (FLOOR_FRAME * float((window ** 2).sum())))         # the sum of a frame's bin powers is the frame's energy (Parseval): the noise's variance follows from it
+    out = out / (float(out.std()) + 1e-12) * np.sqrt(variance)
+    return out[:length].astype(np.float32)
+
+
+def voice_floor(track: np.ndarray, rate: int, *, margin_db: float = FLOOR_MARGIN_DB) -> tuple[np.ndarray, list[dict[str, float]]]:
+    """The dub with the voice's own noise carried through its pauses.
+
+    OmniVoice's speech carries a broadband haze (a clone of the reference clip's room and microphone); the pause between two spans is exact zero, and what fills it (``bed``, ``fill``) is the *source's* floor
+    40 dB under the speech, band-limited.  The ear hears the haze stop dead at every pause and start again with the next word (job 379b79a7, the speaker recorded through a noisier microphone: a black bar in the
+    spectrogram at each pause).  A recording's noise does not stop for a pause: here each pause is filled with steady noise of the colour and level of the haze in the speech on either side of it (the quiet
+    frames of the 1.5 s either side, per frequency), faded from the one speaker's noise to the next across a long pause between two units, and ``margin_db`` under it.  Speech is not touched; only quiet stretches of
+    at least 0.1 s get noise.  Returns (the audio, [{start_s, end_s, db}] of what was filled, db = the level laid in)."""
+    from . import speech_level as sl
+
+    audio = np.asarray(track, dtype=np.float32)
+    db = sl._frames_db(audio, rate)
+    if len(db) < 50:
+        return audio, []
+    frame_s = sl.PHRASE_FRAME_S
+    quiet = db < sl._local_speech_level(db) - sl.PHRASE_QUIET_DB
+    edges = np.diff(np.concatenate(([0], quiet.astype(np.int8), [0])))
+    pauses = [(int(a), int(b)) for a, b in zip(np.nonzero(edges == 1)[0], np.nonzero(edges == -1)[0]) if (b - a) * frame_s >= FLOOR_MIN_PAUSE_S]
+    if not pauses:
+        return audio, []
+    power = _stft_power(audio)
+    times = (np.arange(len(power)) * FLOOR_HOP + FLOOR_FRAME / 2) / rate
+    speaking = np.ones(len(power), dtype=bool)                              # a short-time frame is speech unless it lies in a pause
+    for a, b in pauses:
+        speaking[(times >= a * frame_s) & (times <= b * frame_s)] = False
+    out = audio.copy()
+    laid = []
+    for a, b in pauses:
+        start_s, end_s = a * frame_s, b * frame_s
+        left = _noise_power(power, np.nonzero(speaking & (times >= start_s - FLOOR_REACH_S) & (times < start_s))[0], rate)
+        right = _noise_power(power, np.nonzero(speaking & (times > end_s) & (times <= end_s + FLOOR_REACH_S))[0], rate)
+        if left is None and right is None:
+            continue
+        left, right = (left if left is not None else right), (right if right is not None else left)
+        first, last = int(start_s * rate), min(len(out), int(end_s * rate))
+        length = last - first
+        if length <= 0:
+            continue
+        scale = 10.0 ** (-margin_db / 10.0)
+        noise_left = _noise_from(left * scale, length, first)
+        noise_right = _noise_from(right * scale, length, first + 1)
+        t = np.linspace(0.0, 1.0, length, dtype=np.float32)
+        body = noise_left * np.cos(t * np.pi / 2) + noise_right * np.sin(t * np.pi / 2)       # equal power across the change from one side's noise to the other's
+        ramp = min(length // 2, int(FLOOR_RAMP_S * rate))
+        if ramp > 0:
+            body[:ramp] *= np.linspace(0.0, 1.0, ramp, dtype=np.float32)
+            body[-ramp:] *= np.linspace(1.0, 0.0, ramp, dtype=np.float32)
+        out[first:last] += body
+        laid.append({"start_s": round(start_s, 2), "end_s": round(end_s, 2), "db": round(20.0 * float(np.log10(float(np.sqrt((body ** 2).mean())) + 1e-9)), 1)})
+    return out, laid
