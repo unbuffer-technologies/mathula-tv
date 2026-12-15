@@ -170,8 +170,11 @@ def speech_onset_before(samples: Any, rate: int, start_ms: int, floor_ms: int) -
     if last <= first:
         return None
     span = energy[first:last + 1]
-    voiced = span[span > 150.0]
-    loud = span > max(150.0, 0.08 * float(np.median(voiced))) if len(voiced) else np.zeros(len(span), dtype=bool)
+    # speech is judged against the speech in this stretch, not against a fixed level: a room whose noise floor is above a fixed level (job e323ddc4: noise about 185, speech about 2600) made every
+    # 20 ms window "speech" and the window of two segments grew back 1.4-2.3 s into silence, up to the end of the segment before.  The voiced windows are those near the stretch's peak.
+    peak = float(span.max())
+    voiced = span[span > 0.25 * peak] if peak > 150.0 else span[:0]
+    loud = span > max(150.0, 0.12 * float(np.median(voiced))) if len(voiced) else np.zeros(len(span), dtype=bool)
     quiet_windows = max(1, int(START_QUIET_MS / 1000 * rate) // window)
     onset: int | None = None
     silent = 0

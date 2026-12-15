@@ -15,7 +15,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -109,9 +109,13 @@ def choose(store: Any, clip_id: str, *, voice_provider: str | None = None, exclu
 
 
 def from_run(store: Any, run_id: str, clip_id: str, *, voice_provider: str | None = None) -> WarmStart:
-    """The submission of one named run (``--repair-from``), read the same way."""
+    """The submission of one named run (``--repair-from``).  A run that was named is repaired from the submission it DELIVERED (its last one), not from its best: hand edits (dub_fix) are made to the last, and a repair that started from the best
+    brought back words the user had already rejected in units it was not asked to touch (job e323ddc4, 2026-12-15: "yiqembu eliyi-rogue" came back in two units).  Choosing a start for a new run (choose) still prefers the best."""
     for c in candidates(store, clip_id, voice_provider or current_voice_provider()):
         if c.run_id == run_id:
+            final, card = c.directory / "submission.json", _read(c.directory / "scorecard.json")
+            if c.from_best and final.is_file() and isinstance(card, dict):
+                return replace(c, items_path=final, texts_path=c.directory / "scorecard.json", key=score_key(card), from_best=False)
             return c
     raise ValueError(f"run {run_id!r} has no scored submission for clip {clip_id!r}")
 

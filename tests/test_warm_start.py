@@ -95,3 +95,12 @@ def test_best_submission_keeps_the_english_it_was_written_against():
     best = BestSubmission()
     best.observe(3, {"accepted": True, "headline": headline()}, items, texts)
     assert best.best["unit_texts"] == texts
+
+
+def test_a_run_named_for_repair_is_repaired_from_what_it_delivered_not_from_its_best(tmp_path):
+    make_run(tmp_path, "r", voice="omnivoice", final=headline(collisions=3), best=headline(collisions=0))
+    store = ExperienceStore(tmp_path)
+    assert ws.choose(store, CLIP, voice_provider="omnivoice").load_items()[0]["zulu_text"] == "best of r"         # a new run still starts from the best
+    named = ws.from_run(store, "r", CLIP, voice_provider="omnivoice")
+    assert not named.from_best and named.load_items()[0]["zulu_text"] == "final of r"
+    assert named.unit_texts() == {"u1": "Hello there"}

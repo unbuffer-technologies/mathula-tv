@@ -1,0 +1,8 @@
+{
+  "_about": "Words the voice reads wrongly when given as written, and the spelling it reads right (chosen by ear). A word listed here is NOT primed from the speaker's audio: it is respelled in the text the voice is given. EMPTY on purpose since 2026-12-15: the user prefers the standard word or priming from the speaker to teaching the voice a pronunciation through text (IDAC and mic were respelled for a day and removed again).",
+  "words": {},
+  "retired": {
+    "IDAC": "Idak (2026-12-15: removed, the word is primed from the speaker instead)",
+    "mic": "mike (2026-12-15: removed, the standard word is spoken)"
+  }
+}

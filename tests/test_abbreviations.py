@@ -175,7 +175,7 @@ def test_a_name_with_its_figure_is_written_out_so_the_voice_does_not_swallow_it(
     from mathula_tv import abbreviations as ab
 
     assert ab.expand("kwephephandaba le-News24 izolo")[0] == "kwephephandaba le-News twenty-four izolo"
-    assert ab.expand("I-ejensi ye-News24 ibukeka")[0] == "I-ejensi ye-News twenty-four ibukeka"
+    assert ab.expand("I-ejensi ye-News24 ibukeka")[0] == "i-ejensi ye-News twenty-four ibukeka"
     assert ab.expand("News24")[0] == "News twenty-four"
     assert ab.expand("Radio702 ithe")[0] == "Radio seven oh two ithe"
     assert ab.expand("Section79")[0] == "Section seventy-nine" and ab.expand("kwa-2006")[0] == "kwa-2006"      # a figure with a prefix and no name is the figure rules' business
@@ -183,3 +183,22 @@ def test_a_name_with_its_figure_is_written_out_so_the_voice_does_not_swallow_it(
     assert ab.name_figures("le-News24") and not ab.name_figures("ka-twenty-twenty-nine")
     once = ab.expand("le-News24")[0]
     assert ab.expand(once)[0] == once                                                                                # idempotent
+
+
+def test_a_year_after_a_month_is_given_to_the_voice_in_groups_not_as_one_hyphenated_word() -> None:
+    from mathula_tv import abbreviations as ab
+
+    # job e323ddc4 0:04: "ngo-April twenty-twenty-six" was spoken "two zero two six" (heard 3 of 3); after a prefix the same figure is already written in groups
+    assert ab.separate_stems("wukuthi ngo-April twenty-twenty-six wawusuyazi") == ("wukuthi ngo-April twenty twenty-six wawusuyazi", [1, 1, 2, 1])
+    assert ab.separate_stems("ngoJulayi nineteen-ninety-four, kwaba")[0] == "ngoJulayi nineteen ninety-four, kwaba"
+    assert ab.separate_stems("ngoDisemba, twenty-twenty-four.")[0] == "ngoDisemba, twenty twenty-four."
+    assert ab.separate_stems("amakhulu amabili twenty-six abantu")[0] == "amakhulu amabili twenty-six abantu"                     # a two-part number stays one word
+    assert ab.separate_stems("ngo-April twenty-oh-six kwaba")[0] == "ngo-April twenty-oh-six kwaba"                              # a year with its zero is the listener's respelling, left alone
+    once = ab.separate_stems("ngo-April twenty-twenty-six")[0]
+    assert ab.separate_stems(once) == (once, [1] * len(once.split()))                                                              # idempotent
+
+
+def test_a_capital_i_before_a_hyphen_is_the_zulu_prefix_in_lower_case():
+    out, changes = ab.expand("I-mic ibicishiwe. Ngiyabona i-IDAC, I-ANC kanye ne-Idak. I understand.")
+    assert out == "i-mic ibicishiwe. Ngiyabona i-IDAC, i-ANC kanye ne-Idak. I understand."
+    assert {"was": "I-", "now": "i-"} in changes

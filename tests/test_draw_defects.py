@@ -131,3 +131,22 @@ def test_a_figure_said_in_english_words_is_not_stretched_and_has_no_hole():
     words[3]["text"] = "ka-twenty-twenty-nine,"
     assert dd.is_figure_word("no-twenty-thirty-one.") and not dd.is_figure_word("cabanga")
     assert dd.check_words(audio, RATE, words) == []
+
+
+def test_a_doubled_syllable_that_goes_by_too_fast_is_flagged_as_swallowed_and_a_normal_one_is_not():
+    # job e323ddc4: "ukukugxeka" (u-ku-ku-gxe-ka) took 0.12 s a syllable in a unit whose median was 0.15 and the listener heard "ukugxeka"; its neighbours with a doubled syllable ran 1.2-1.4 times the median
+    def unit(seconds: float):
+        words = [{"text": "cabanga", "start_s": 0.5 * i, "end_s": 0.5 * i + 0.45, "span": 0} for i in range(6)]          # three syllables in 0.45 s: 0.15 s each
+        words.append({"text": "ukukugxeka", "start_s": 3.0, "end_s": 3.0 + seconds, "span": 0})
+        return np.zeros(int(5 * RATE), dtype=np.float32), words
+
+    audio, words = unit(0.60)                       # 0.12 s a syllable: one of five gone
+    found = [d for d in dd.check_words(audio, RATE, words) if d["kind"] == "swallowed_syllable"]
+    assert [d["word"] for d in found] == ["ukukugxeka"]
+    assert "swallowed" in dd.lines(found)[0]
+    audio, words = unit(0.75)                       # 0.15 s a syllable: said in full
+    assert not [d for d in dd.check_words(audio, RATE, words) if d["kind"] == "swallowed_syllable"]
+    audio, words = unit(0.60)
+    words[-1]["text"] = "ukulandela"                 # fast, but no syllable said twice in a row: not this check's
+    assert not [d for d in dd.check_words(audio, RATE, words) if d["kind"] == "swallowed_syllable"]
+

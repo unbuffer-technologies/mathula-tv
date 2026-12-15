@@ -128,6 +128,18 @@ def prepare_agent_inputs(settings: Any, job_id: str, *, progress: Any = print) -
         check_source(job_root, provider, progress=progress)
     except Exception as exc:
         progress(f"[prepare] source check skipped: {type(exc).__name__}: {str(exc)[:200]}")
+    try:        # a question the transcript ended with a full stop is written as a question (see source_questions): the audio is heard once per segment
+        from .source_questions import run as hear_questions
+
+        hear_questions(job_root, progress=progress)
+    except Exception as exc:
+        progress(f"[prepare] question check skipped: {type(exc).__name__}: {str(exc)[:200]}")
+    try:        # a window that starts before its speaker speaks starts where he does (see source_windows): the dub is not laid over a closed mouth
+        from .source_windows import run as trim_windows
+
+        trim_windows(job_root, progress=progress)
+    except Exception as exc:
+        progress(f"[prepare] window trim skipped: {type(exc).__name__}: {str(exc)[:200]}")
     try:        # how each speaker delivers, measured from the audio (see delivery): the agent writes toward it, the renderer nudges the voice
         from .delivery import ensure_sheet
 

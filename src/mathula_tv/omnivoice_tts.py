@@ -81,10 +81,60 @@ def _primer_words(snippets: Sequence[tuple[Any, ...]]) -> set[str]:
     return {re.sub(r"^\W+|\W+$", "", w).lower() for text, *_ in snippets for w in str(text).split()} - NAME_CONNECTORS
 
 
+_SPOKEN_SPELLINGS: dict[str, str] | None = None
+
+
+def spoken_spellings() -> dict[str, str]:
+    """{word: the spelling the voice reads right} from config/spoken_spellings.json (words the listener chose a spelling for by ear, e.g. IDAC, which the voice spelled as letters even when primed from a speaker who says it as a word)."""
+    global _SPOKEN_SPELLINGS
+    if _SPOKEN_SPELLINGS is None:
+        try:
+            data = json.loads((Path(__file__).resolve().parents[2] / "config" / "spoken_spellings.json").read_text(encoding="utf-8"))
+            _SPOKEN_SPELLINGS = {str(w): str(e["spelling"]) for w, e in (data.get("words") or {}).items() if isinstance(e, dict) and e.get("spelling")}
+        except (OSError, ValueError, KeyError):
+            _SPOKEN_SPELLINGS = {}
+    return _SPOKEN_SPELLINGS
+
+
+def respell_words(text: str) -> str:
+    """The text with each word of spoken_spellings() written as the voice reads it right (a whole word: "i-IDAC" -> "i-Eyedak", "IDACs" is left)."""
+    for word, spelling in spoken_spellings().items():
+        text = re.sub(rf"(?<![A-Za-z]){re.escape(word)}(?![A-Za-z])", spelling, text)
+    return text
+
+
+def word_case_acronyms(text: str) -> str:
+    """An acronym the speaker says as a word (IDAC "eye-dak", SAPS) written in title case ("i-Idac"), the way Zulu news writes it: the voice reads a word of capitals letter by letter, even when it is primed with the speaker's saying
+    of it (job e323ddc4: the primed sentences themselves said "ay-dee-ay-see" in most draws).  Names are matched in lower case, so priming is unchanged."""
+    from .pronunciation import said_as_word_acronyms
+
+    for token in said_as_word_acronyms():
+        if len(token) >= 3:
+            text = re.sub(rf"(?<![A-Za-z]){re.escape(token)}(?![A-Za-z])", token.capitalize(), text)
+    return text
+
+
+def respelling_state(text: str) -> dict[str, str]:
+    """What the respelling file does to this text, for the key of a spoken unit: {word: the spelling it is given} for each word of spoken_spellings() in it, and {word: "retired"} for each word that had a spelling once (the file's "retired" list) and has none now, so that taking a spelling out makes the units that had it spoken again."""
+    state = {w: s for w, s in spoken_spellings().items() if re.search(rf"(?<![A-Za-z]){re.escape(w)}(?![A-Za-z])", text)}
+    try:
+        data = json.loads((Path(__file__).resolve().parents[2] / "config" / "spoken_spellings.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        data = {}
+    for word in data.get("retired") or {}:
+        if word not in spoken_spellings() and re.search(rf"(?<![A-Za-z]){re.escape(str(word))}(?![A-Za-z])", text):
+            state[str(word)] = "retired"
+    return state
+
+
 def is_acronym(token: str) -> bool:
     """A word of capital letters only (EFF, MMC, ANC, SABC), said letter by letter.  Not ActionSA or KZN-style mixes: those have a spoken word in them."""
     bare = re.sub(r"[^A-Za-z]", "", str(token))
-    return len(bare) >= 2 and bare.isupper() and bare == str(token).strip(".,;:!?\"'()")
+    if not (len(bare) >= 2 and bare.isupper() and bare == str(token).strip(".,;:!?\"'()")):
+        return False
+    from .pronunciation import said_as_word_acronyms          # IDAC and SAPS are said as words, so they are names: taken from the speaker's audio like any name
+
+    return bare not in said_as_word_acronyms()
 
 
 def primer_names(primer: Mapping[str, Any]) -> list[str]:
@@ -436,6 +486,7 @@ class ReferenceBank:
         """The consonants of a sound key (a recogniser's guess at a name keeps its consonants better than its vowels)."""
         return re.sub(r"[aeiou]", "", key)
 
+    ENGLISH_MONTHS = frozenset("january february march april may june july august september october november december".split())          # never a name to prime: the voice reads them as they are written
     TITLES = abbreviations.title_words()          # said before a name (Mnu, Dr, Prof ... and written out); the speaker's own words for them are "Mr", "Doctor": never part of the name
 
     @staticmethod
@@ -457,7 +508,7 @@ class ReferenceBank:
                 runs.append(figure)
                 current = []
                 continue
-            if spaced or ("-" in core and stem.isalpha() and stem.islower() and len(stem) >= 4):          # an English word kept in English after a Zulu class prefix ("ama-details", "ezingu-forty"): when the speaker says it, its audio is the pronunciation, as a name's is (prod-x1: the voice dropped the t of "details" in every draw)
+            if spaced or ("-" in core and stem.isalpha() and stem.islower() and len(stem) >= 3):          # an English word kept in English after a Zulu class prefix ("ama-details", "ezingu-forty"): when the speaker says it, its audio is the pronunciation, as a name's is (prod-x1: the voice dropped the t of "details" in every draw; three letters since 2026-12-15, for "i-mic": the speaker says "mic" and the voice read it as English "mike")
                 if current:
                     runs.append(current)
                 runs.append([stem])
@@ -466,6 +517,16 @@ class ReferenceBank:
             core = stem
             core = re.sub(r"^(?:[a-z]+|[A-Z])(?=[A-Z][a-z])", "", core)          # uCanny, kwamaHawks (a prefix of any length), uClive (a capital U at the start of a sentence), but not JMPD
             ends = raw.rstrip().endswith((",", ".", "?", "!", ";", ":"))
+            if core.lower() in {w.lower() for w in spoken_spellings()}:          # a word the listener chose a spelling for (config/spoken_spellings.json): written as that, never taken from the speaker's audio
+                if current:
+                    runs.append(current)
+                current = []
+                continue
+            if core.lower() in ReferenceBank.ENGLISH_MONTHS:          # "ngo-April 2026": the voice says an English month by itself; priming it from the speaker's audio is not needed, and its placeholder hid the year from the date rules (job e323ddc4)
+                if current:
+                    runs.append(current)
+                current = []
+                continue
             if core.lower() in ReferenceBank.TITLES:          # "Mnu Mashaba": the name is Mashaba, and the title is spelled out by the dictionary (a title taken into the name was protected from it and read as "mnu")
                 if current:
                     runs.append(current)
@@ -549,7 +610,7 @@ class ReferenceBank:
                         needed = max(needed, NUMBER_SIMILARITY)
                     if length == 1 and best_at is not None and all(w.get("restored") for _, w in best_at):
                         needed = max(needed, NAME_SIMILARITY_ONE_WORD)         # the lowered bar is for the recogniser's far-off GUESSES; a word the job has corrected is a clean spelling of the name, and a dub word only 0.73 like it is another word (job b0656945: the sentence's first word "Esikhundleni" took the speaker's "Ekurhuleni" and the dub said "Ekurhuleni")
-                    if best_at is None or best < needed or (length == 1 and len(key) < 4 and not tokens[0].isupper()):
+                    if best_at is None or best < needed or (length == 1 and len(key) < 4 and not tokens[0].isupper() and best < 0.99):          # a short lower-case word is only taken when the speaker said exactly it ("mic" in job e323ddc4)
                         continue
                     if length == 1 and best < NAME_SIMILARITY_ONE_WORD and SequenceMatcher(None, self._skeleton(key), self._skeleton(self._sound_key(best_counted))).ratio() < NAME_SKELETON_MIN:
                         continue                                                       # "national" is 0.75 like ActionSA by its letters but shares half of its consonants; the recogniser's real guesses ("Likuhuli", "Iguruleni" for Ekurhuleni) share two thirds
@@ -2580,8 +2641,10 @@ class OmniVoiceTTSBackend:
                 piece = abbreviations.expand(piece)[0]          # "Mnu Mashaba" -> "Mnumzana Mashaba", "Dr. Smith" -> "Doctor Smith", "20 km" -> "20 kilometres": every abbreviation with a spoken form, before the names are put out of the dictionary's reach
                 protected, mapping = protect_names(piece, covered)                          # the dictionary reads the rest, not these
                 ready = _native_dub_rules_only_text(protected)          # figures, years, times and honorifics as they are said; no pronunciation dictionary: a name or acronym is read as written or primed from the speaker
+                ready = respell_words(ready) if isinstance(ready, str) else ready          # except the words the listener chose a spelling for by ear (config/spoken_spellings.json)
                 for out in ([ready] if isinstance(ready, str) else flatten_parts(ready)):
                     pieces.append(restore_names(out, mapping) if isinstance(out, str) else out)
+        pieces = [word_case_acronyms(piece) if isinstance(piece, str) else piece for piece in pieces]
         pieces = [decouple_names(separate_name_prefixes(piece, names), names) if isinstance(piece, str) else piece for piece in pieces]
         spans, gaps = to_spans(pieces, self.sentence_gaps(group, job_root))
         if self.span_sentences > 1:
@@ -3069,7 +3132,7 @@ class OmniVoiceTTSBackend:
         if self.repair_defects:
             def hitches(scored: Mapping[str, Any], i: int) -> int:
                 """The marks against a take of span i that the ear hears as a break: a silence inside a word, and (in a span with no name in it: the ear picks the saying of a name) a word dragged out."""
-                kinds = ("hole_in_word",) if primers[i] is not None else ("hole_in_word", "stretched_word")
+                kinds = ("hole_in_word", "swallowed_syllable") if primers[i] is not None else ("hole_in_word", "stretched_word", "swallowed_syllable")          # a swallowed doubled syllable (ku-ku) is not a name: it counts in a span that carries one too
                 return sum(1 for kind, _ in (scored.get("defects") or []) if kind in kinds)
 
             mine_to_repair = [i for i in range(len(spans)) if pinned[i] is None and not (retakes is not None and i in retakes) and not dr.retake_for(marked, spans[i], *clip_edges)]          # spans the listener has not chosen a draw for

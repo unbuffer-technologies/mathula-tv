@@ -77,6 +77,25 @@ def figure_split(core: str) -> tuple[str, list[str]] | None:
     return None
 
 
+def _bare_figure_words(token: str) -> tuple[list[str]] | None:
+    """The number words of a token that is ONLY a run of hyphen-joined English number words with three or more parts and no "oh" ("twenty-twenty-six", "nineteen-ninety-four"), when the voice should be given
+    them as groups; else None.  A prefix-glued figure is figure_split's; a two-part number ("twenty-six") stays one word; a year with its zero ("twenty-oh-six", respelled by ear) is left as it was."""
+    f = _FIGURE_TOKEN.fullmatch(token)
+    if not f:
+        return None
+    parts = f.group("core").split("-")
+    lower = [p.lower() for p in parts]
+    if len(parts) < 3 or "oh" in lower or not all(p in NUMBER_WORDS for p in lower):
+        return None
+    return (parts,) if len(spoken_figure(parts).split()) >= 2 else None
+
+
+def bare_figures(text: str) -> bool:
+    """Whether ``text`` has a year or figure written as one hyphenated run of English number words ("ngo-April twenty-twenty-six"): a unit made before the rule has it spoken as digits, so the studio keys such a
+    unit differently and it is spoken again; every other unit keeps its audio."""
+    return any(_bare_figure_words(token) for token in str(text or "").split())
+
+
 def spoken_figure(words: Iterable[str]) -> str:
     """A figure's words as the voice is given them: apart, with a tens word and the ones after it joined ("nineteen ninety-four", "sixty-seven", "twenty twenty-four")."""
     out: list[str] = []
@@ -124,6 +143,10 @@ def _cased(word: str, like: str) -> str:
     return (word[:1].lower() + word[1:]) if like[:1].islower() else word
 
 
+_CAPITAL_LOCATIVE = re.compile(r"\bE(?=[A-Z][a-z])")          # EJohannesburg, ETshwane (not EFF, ENCA, Eskom, English)
+_CAPITAL_I_PREFIX = re.compile(r"\bI-(?=[A-Za-z])")          # "I-mic" at the start of a sentence: the noun prefix i- is lower case, a capital I is read as the English letter ("Ay-mik", job e323ddc4)
+
+
 def expand(text: str) -> tuple[str, list[dict[str, str]]]:
     """(the text with its abbreviations written out as they are said, what was changed as [{was, now}])."""
     changes: list[dict[str, str]] = []
@@ -147,6 +170,8 @@ def expand(text: str) -> tuple[str, list[dict[str, str]]]:
     out = _WITH_STOP.sub(english(TITLES_WITH_STOP), out)
     for pattern, spoken in _LATIN:
         out = pattern.sub(lambda m, spoken=spoken: record(m.group(0), spoken), out)
+    out = _CAPITAL_I_PREFIX.sub(lambda m: record(m.group(0), "i-"), out)
+    out = _CAPITAL_LOCATIVE.sub(lambda m: record(m.group(0), "e"), out)          # the locative prefix is lower case before a name: the voice reads a capital E as an English word
     out = _FUSED_ACRONYM.sub(lambda m: record(m.group(0), m.group("prefix") + "-" + m.group("acronym")), out)
     out = _SWALLOWED_E.sub(lambda m: record(m.group(0), m.group("prefix") + "-" + "-".join(m.group("acronym"))), out)
     out = _NAME_FIGURE.sub(lambda m: record(m.group(0), f"{m.group('prefix')}{m.group('name')} {_figure_words(m.group('figure'))}"), out)
@@ -173,6 +198,13 @@ def separate_stems(text: str, keep: Iterable[str] = ()) -> tuple[str, list[int]]
             number = spoken_figure(figure[1])
             out.extend((f.group("lead") + figure[0], number + f.group("tail")))
             groups.append(1 + len(number.split()))
+            changed = True
+            continue
+        bare = _bare_figure_words(token) if f and not figure else None
+        if bare:                                                                      # a year after a month ("ngo-April twenty-twenty-six"): the same groups apart as after a prefix, or the voice reads the one hyphenated word as digits ("two zero two six", job e323ddc4 0:04, 3 of 3 listens)
+            number = spoken_figure(bare[0])
+            out.append(f.group("lead") + number + f.group("tail"))
+            groups.append(len(number.split()))
             changed = True
             continue
         m = _GLUED_TOKEN.fullmatch(token)

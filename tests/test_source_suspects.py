@@ -177,3 +177,22 @@ def test_a_segment_whose_restored_opening_was_spoken_before_the_first_recognised
     assert moved is not None and 3900 <= moved <= 4100 and segment["start_ms"] == moved
     same = {"start_ms": 5300, "end_ms": 8300, "source_text": "There, giving us", "restored_text": "There, giving us"}
     assert extend_start_to_speech(same, 2000, path) is None and same["start_ms"] == 5300
+
+
+def test_a_noisy_room_does_not_make_the_silence_before_a_segment_look_like_speech(tmp_path):
+    import wave
+
+    import numpy as np
+
+    from mathula_tv.source_suspects import extend_start_to_speech
+
+    rate = 16000
+    rng = np.random.default_rng(1)
+    noise = lambda seconds: (200 * rng.standard_normal(int(seconds * rate))).astype(np.int16)          # a noise floor above the old fixed level of 150
+    tone = lambda seconds: (3000 * np.sin(2 * np.pi * 200 * np.arange(int(seconds * rate)) / rate)).astype(np.int16)
+    audio = np.concatenate([tone(2.0), noise(3.3), tone(3.0)])          # speech to 2 s, room noise 2.0-5.3, the recognised words from 5.3
+    path = tmp_path / "noisy.wav"
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1), out.setsampwidth(2), out.setframerate(rate), out.writeframes(audio.tobytes())
+    segment = {"start_ms": 5300, "end_ms": 8300, "source_text": "There, giving us the latest.", "restored_text": "Samkele Maseko there, giving us the latest."}
+    assert extend_start_to_speech(segment, 2000, path) is None and segment["start_ms"] == 5300

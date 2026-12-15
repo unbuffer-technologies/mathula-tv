@@ -1,4 +1,4 @@
-"""What can be seen of a draw's defects from its audio and its word times: a word stretched far past the pace of its neighbours, a hole of silence inside a word, and a join that left exact digital zeros (a word cut short).
+"""What can be seen of a draw's defects from its audio and its word times: a word stretched far past the pace of its neighbours, a doubled syllable swallowed, a hole of silence inside a word, and a join that left exact digital zeros (a word cut short).
 
 A display for the listener (the Studio shows it beside the sentence), never a gate and never a pick: the ear decides.  Each check is a ratio against the unit's OWN words, not a corpus figure.
 Seen in a real draw (job 105f8a7b, first speaker u1, reference V): 'ocabangelwayo' took 1.26 s for six syllables (0.21 s a syllable, the unit's median 0.12) with a 0.29 s hole inside it, and
@@ -22,6 +22,8 @@ HOLE_MIN_S = 0.15            # quiet this long strictly inside a word is a hole 
 RUSHED_ACRONYM_RATIO = 0.65  # a spelled acronym ("u-MEC") whose letters go by at under this share of the unit's median seconds a syllable is run together: the letters are gone and the listener hears a word ("mixi" for MEC, job fa2398a8 3:19)
 LONG_GAP_S = 1.2             # silence this long between two words of one sentence, after a word that does not end a clause with a full stop, is the speech breaking (job 498abe36 live-5 1:09: 1.66 s after "eledlule,"); a comma pause is 0.2-0.5 s
 EDGE_S = 0.05               # the quiet within this much of a word's edges belongs to the pause beside it, not to the word
+SWALLOW_RATIO = 0.85         # a word with a syllable said twice in a row (ku-ku-gxe-ka) whose seconds a syllable are under this share of the unit's median has lost one of them: one syllable of four to six gone is 0.75-0.83 of the time (job e323ddc4 'ukukugxeka', 0.80, the listener heard "ukugxeka" in 3 of 3 listens; the unit's other doubled-syllable words ran 1.2-1.4)
+SWALLOW_MIN_SYLLABLES = 4
 SPLICE_ZERO_S = 0.003        # exact digital zeros this long inside speech: no voice makes them (it has a noise floor), a join does.  A name mixed in where our voice has no pause (job 498abe36 0:47, "esihlanganisa | i-ActionSA") ends the word before it mid-vowel and leaves them
 SPLICE_EDGE_S = 0.15         # zeros this close to the start or end of the audio are the padding of a take or a unit, not a join
 
@@ -46,6 +48,14 @@ def zulu_syllables(word: str) -> int:
     return total
 
 
+def doubled_syllable_word(text: str) -> bool:
+    """A Zulu word of SWALLOW_MIN_SYLLABLES or more with a syllable said twice in a row (ukukugxeka, kakade-like words are too short): where the voice can drop one of them.  Names, acronyms and dash-joined words are not."""
+    if re.search(r"[A-Z]{2,}|-", str(text)):
+        return False
+    letters = re.sub(r"[^a-z]", "", str(text).lower())
+    return zulu_syllables(letters) >= SWALLOW_MIN_SYLLABLES and bool(re.search(r"([bcdfghjklmnpqrstvwxyz]+[aeiou])\1", letters))
+
+
 def check_words(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]], *, offset_s: float = 0.0) -> list[dict[str, Any]]:
     """The defects of one stretch of audio.  ``words``: [{"text", "start_s", "end_s", "span"?}] in seconds from the start of ``audio``; ``offset_s`` is added to every time reported (the unit's start on the
     dub's own timeline).  [{"kind": "stretched_word" | "hole_in_word" | "rushed_acronym", "word", "span", "at_s", ...}], in time order."""
@@ -67,6 +77,9 @@ def check_words(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]]
             if per >= (FINAL_STRETCH_RATIO if final else STRETCH_RATIO) * median:
                 out.append({"kind": "stretched_word", "word": text, "span": span, "at_s": round(start + offset_s, 2), "seconds": round(end - start, 2), "syllables": syll,
                             "seconds_a_syllable": round(per, 3), "unit_median": round(median, 3)})
+        if median > 0 and end > start and doubled_syllable_word(text) and (end - start) / syll <= SWALLOW_RATIO * median:
+            out.append({"kind": "swallowed_syllable", "word": text, "span": span, "at_s": round(start + offset_s, 2), "seconds": round(end - start, 2), "syllables": syll,
+                        "seconds_a_syllable": round((end - start) / syll, 3), "unit_median": round(median, 3)})
         spelled = [part for part in re.split(r"-", text) if re.fullmatch(r"[A-Z]{2,5}", re.sub(r"[^A-Za-z]", "", part))]
         if spelled and median > 0 and end > start and (end - start) / syll <= RUSHED_ACRONYM_RATIO * median:
             out.append({"kind": "rushed_acronym", "word": text, "span": span, "at_s": round(start + offset_s, 2), "seconds": round(end - start, 2), "syllables": syll,
@@ -149,6 +162,8 @@ def lines(defects: Sequence[Mapping[str, Any]]) -> list[str]:
     for d in defects:
         if d["kind"] == "stretched_word":
             out.append(f"{d['at_s']:.1f} s  '{d['word']}' is stretched: {d['seconds']:.2f} s for {d['syllables']} syllables ({d['seconds_a_syllable']:.2f} s each, the unit's median {d['unit_median']:.2f})")
+        elif d["kind"] == "swallowed_syllable":
+            out.append(f"{d['at_s']:.1f} s  '{d['word']}' has a syllable said twice in a row and goes by in {d['seconds']:.2f} s for {d['syllables']} syllables ({d['seconds_a_syllable']:.2f} s each, the unit's median {d['unit_median']:.2f}): one of them is likely swallowed")
         elif d["kind"] == "rushed_acronym":
             out.append(f"{d['at_s']:.1f} s  the acronym '{d['word']}' is run together: {d['seconds']:.2f} s for {d['syllables']} letters and prefix syllables ({d['seconds_a_syllable']:.2f} s each, the unit's median {d['unit_median']:.2f})")
         elif d["kind"] == "rushed_stretch":

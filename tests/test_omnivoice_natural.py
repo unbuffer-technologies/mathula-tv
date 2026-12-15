@@ -2110,3 +2110,58 @@ def test_the_agent_sees_each_speakers_clips_with_the_pace_they_give_and_a_choice
     assert "error" in refused and refused["clips"]                                                          # a clip that is not the speaker's is never set
     wb.Workbench.choose_reference(stub, "SPEAKER_00", 1000, 5000)
     assert backend.unit_reference_start({"speaker_id": "SPEAKER_00", "start_ms": 2000, "source_end_ms": 4000}, root) is None
+
+
+def test_a_month_with_a_year_after_it_is_not_protected_so_the_year_is_read_as_a_year():
+    # job e323ddc4 0:04: the speaker says "April" in the window, so it was a protected name; the year rule then could not see "month + year" and "2026" became "two zero two six"
+    from mathula_tv.native_dub import _native_dub_rules_only_text
+
+    text = "wukuthi ngo-April 2026 wawusuyazi kakade"
+    protected, mapping = ot.protect_names(text, ["April"])
+    assert protected == text and mapping == {}
+    assert ot.restore_names(_native_dub_rules_only_text(protected), mapping) == "wukuthi ngo-April twenty-twenty-six wawusuyazi kakade"
+    alone, alone_map = ot.protect_names("kuyo-April kodwa ngo-April, 2026 kwaba", ["April"])          # a month with no year after it is still the speaker's name; one with a year is not
+    assert alone.count("Zqprot") == 1 and ot.restore_names(alone, alone_map) == "kuyo-April kodwa ngo-April, 2026 kwaba"
+
+
+def test_an_english_month_is_never_a_name_to_prime():
+    # job e323ddc4: "ngo-April 2026" - April was primed from the speaker's audio as if it were a name, which hid the year from the date rules; the voice says a month by itself
+    runs = ot.ReferenceBank.dub_name_runs("wukuthi ngo-April 2026 wawusuyazi, uCanny Maphanga kuMay nangoJune")
+    assert ["April"] not in runs and not any(w in {"April", "May", "June"} for run in runs for w in run)
+    assert ["Canny", "Maphanga"] in runs                                                                                 # a person is still a name
+
+
+def test_a_word_with_a_spelling_chosen_by_ear_is_respelled_and_never_primed(monkeypatch):
+    # the mechanism stays although the file is empty (2026-12-15): a word listed there is respelled in the voice text and is not a name to prime
+    monkeypatch.setattr(ot, "_SPOKEN_SPELLINGS", {"IDAC": "Eyedak"})
+    assert ot.respell_words("ngokuba i-IDAC yayisolwa, ne-IDAC, IDACs") == "ngokuba i-Eyedak yayisolwa, ne-Eyedak, IDACs"
+    runs = ot.ReferenceBank.dub_name_runs("Ngolwazi lokuthi i-IDAC yayisolwa, uCanny Maphanga")
+    assert not any("IDAC" in run for run in runs) and ["Canny", "Maphanga"] in runs
+
+
+def test_a_word_whose_respelling_was_taken_out_changes_the_key_of_the_units_that_have_it():
+    # 2026-12-15: IDAC and mic were respelled for a day and then removed; the units kept their old audio because nothing in their key said so
+    state = ot.respelling_state("Phela i-IDAC ~pause200 ngokuphula umthetho, mic was off")
+    assert state == {"IDAC": "retired", "mic": "retired"}
+    assert ot.respelling_state("uMothibi ugxeka kakhulu") == {}
+
+
+def test_a_three_letter_english_word_after_a_zulu_prefix_is_a_run_to_prime():
+    # job e323ddc4 (2026-12-15): "I-mic ibicishiwe" - the speaker says "mic", the voice read it as English "mike" because three letters were too short to prime
+    runs = ot.ReferenceBank.dub_name_runs
+    assert runs("I-mic ibicishiwe, uvuma lokho?") == [["mic"]]
+    assert runs("Ngakho-ke ukugxeka kwami") == []                          # a two-letter particle after a hyphen is still not one
+
+
+def test_an_acronym_said_as_a_word_is_written_in_title_case_and_other_acronyms_are_left():
+    assert ot.word_case_acronyms("Phela i-IDAC ~pause200 ne-IDAC, i-IDACs, kanye ne-ANC no-SAPS") == "Phela i-Idac ~pause200 ne-Idac, i-IDACs, kanye ne-ANC no-Saps"
+    assert ot.ReferenceBank.dub_name_runs("Phela i-Idac ngokuphula") == [["Phela", "Idac"]]          # still a name to prime
+
+
+def test_a_three_letter_english_word_the_speaker_says_exactly_is_matched_for_priming(tmp_path):
+    bank = _bank_where_the_speaker_says(tmp_path, "mic")
+    found = bank.name_matches("SPEAKER_00", 0.0, 40.0, "I-mic ibicishiwe.")
+    assert [m["text"] for m in found] == ["mic"]                                              # job e323ddc4: a lower-case word under four letters was never taken, so the voice read "mic" as "mik"
+    (tmp_path / "x").mkdir()
+    other = _bank_where_the_speaker_says(tmp_path / "x", "mac")
+    assert other.name_matches("SPEAKER_00", 0.0, 40.0, "I-mic ibicishiwe.") == []             # a word that merely sounds like it is not

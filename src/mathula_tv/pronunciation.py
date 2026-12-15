@@ -266,6 +266,11 @@ if len(_ZU_SA_PUBLIC_AFFAIRS_ACRONYMS) != 100:
 if len({item.token.casefold() for item in _ZU_SA_PUBLIC_AFFAIRS_ACRONYMS}) != 100:
     raise RuntimeError("The South African public-affairs acronym registry contains duplicates")
 
+def said_as_word_acronyms() -> frozenset[str]:
+    """The reviewed acronyms the English speaker says as a word (IDAC "eye-dak", SAPS "saps", SARS): names, not spelled letters.  The OmniVoice voice treats them as names, taken from the speaker's own audio."""
+    return frozenset(item.token for item in _ZU_SA_PUBLIC_AFFAIRS_ACRONYMS if item.kind == "acronym")
+
+
 # Regional abbreviations are kept separate from the fixed 100-term organisation
 # registry: KZN names a province, not an organisation.  Azure's isiZulu voice
 # has been observed trying to pronounce it as a word, so character-mode is the
