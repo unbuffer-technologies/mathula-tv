@@ -38,6 +38,12 @@ _SMALL_WORDS = {"the", "and", "that", "this", "with", "from", "have", "will", "y
 # The agent writes ``~pause800`` at the spot; it is never spoken, becomes a silence of that many milliseconds, and counts toward the
 # unit's length like any other part of the speech.
 PAUSE_MARKER = re.compile(r"\s*~pause(\d{3,4})\b\s*", re.IGNORECASE)
+# ``~stretchN`` (N percent, 1-15) at the end of a unit's text: the voice is asked to speak that unit's speech N% longer (a pinned duration, the same words and voice), where the unit's syllable rate is under the
+# pace ceiling.  Never spoken; the agent writes it to bring a unit that is a little short of its window up to it without adding words.  ``~compressN`` (1-20) is the other way: the speech N% shorter, which lifts the
+# syllable rate of a voice that is sluggish (never above the pace ceiling); the unit that runs over its window is closed without cutting words, or the time it frees is given to more of what the English says.
+STRETCH_MARKER = re.compile(r"\s*~(stretch|compress)(\d{1,2})\b\s*", re.IGNORECASE)
+MAX_STRETCH_PCT = 15
+MAX_COMPRESS_PCT = 20
 MIN_MARKED_PAUSE_MS = 200
 MAX_MARKED_PAUSE_MS = 2000
 MAX_MARKED_PAUSE_TOTAL_MS = 4500              # the SSML builder refuses more silence than this in one document
@@ -63,6 +69,7 @@ def split_pauses(text: str) -> list[str | int]:
     ``~pauseN`` means the TOTAL silence at that spot: the silence the punctuation before it already leaves (0.92 s after a full stop, 0.15 s after a comma) counts toward N, so
     "Masemola. ~pause720" is the full stop's 0.92 s, not 0.92 + 0.72 + 0.11 = 1.75 s as it was while the marker was added on top (the speaker had paused 0.72 s: the dub waited
     1.7 s, and the next phrase came in after the speaker's gesture).  A pause no longer than the punctuation already leaves adds nothing."""
+    text = STRETCH_MARKER.sub(" ", text)
     pieces: list[str | int] = []
     position, total = 0, 0
     for match in PAUSE_MARKER.finditer(text):
@@ -97,8 +104,18 @@ def split_pauses(text: str) -> list[str | int]:
 
 
 def strip_pauses(text: str) -> str:
-    """The text without its pause markers (what a reader or the meaning check should see)."""
-    return PAUSE_MARKER.sub(" ", text).strip()
+    """The text without its pause and stretch markers (what a reader or the meaning check should see)."""
+    return PAUSE_MARKER.sub(" ", STRETCH_MARKER.sub(" ", text)).strip()
+
+
+def stretch_pct(text: str) -> int:
+    """The unit's ``~stretchN`` (the largest one written), at most MAX_STRETCH_PCT; 0 when there is none."""
+    return min(MAX_STRETCH_PCT, max((int(m.group(2)) for m in STRETCH_MARKER.finditer(str(text or "")) if m.group(1).lower() == "stretch"), default=0))
+
+
+def compress_pct(text: str) -> int:
+    """The unit's ``~compressN`` (the largest one written), at most MAX_COMPRESS_PCT; 0 when there is none."""
+    return min(MAX_COMPRESS_PCT, max((int(m.group(2)) for m in STRETCH_MARKER.finditer(str(text or "")) if m.group(1).lower() == "compress"), default=0))
 
 
 # -- signal ------------------------------------------------------------------------------------------------------------------

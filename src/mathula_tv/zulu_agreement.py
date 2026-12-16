@@ -110,6 +110,10 @@ A name kept in English after a noun ("the Municipal Systems Act", "the Constitut
 hyphen, merged as above: umthetho we-Municipal Systems Act (umthetho is class 3, wa- + i- -> we-; counted 14 times in the parallel corpus against 4 for a bare i-),
 imithetho ye-..., isigaba se-... (a section of the Act). A bare i- before the name is only the label after "called": umthetho obizwa i-Municipal Systems Act. Never put the name
 straight after the noun with nothing between.
+Two agreement slips found in finished dubs. (1) A loanword that begins with i- and has the plural ama- is class 5, not class 9: ikomiti (amakomiti), iphoyisa (amaphoyisa), ibhodi
+(amabhodi) take li-/le-/lo- (ikomiti lesigungu sesifundazwe lilindele), never the class 9 yi-/ye-/i- (ikomiti yesigungu ... ilindele). Class 9 nouns have the plural izin-/izi-.
+(2) A measure or container noun followed by a mass noun (samp, maize meal, sugar, water, rice) keeps the mass noun singular and in its own form: amasaka esitambu "bags of samp"
+(a + isitambu -> esitambu), not amasaka ezitambu; the mass noun does not take the plural of the thing counted.
 is / are (copulative). Before a noun that starts with i-: yi- (yinkantolo, yisicelo). Before u-, a-, o-: ng- (nguhulumeni, ngabasebenzisi, ngomthetho);
 in classes 3, 11 and 15 wu- is also written (wukuphungula "it is to reduce").
 Locative ("in, at, on"). e-/o- before the noun and -ini after it. First vowel: i- and a- become e- (imiphakathi -> emiphakathini, indlela -> endleleni),

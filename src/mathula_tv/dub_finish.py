@@ -136,7 +136,10 @@ def defect_audit(console: Any, job_id: str, run_id: str, track: Path, folder: Pa
             first, last = float(unit["start_s"]), float(unit["end_s"])
             words = [{"text": w["text"], "start_s": w["start"] - first, "end_s": w["end"] - first, "span": sentence["index"]}
                      for sentence in answer.get("sentences") or [] if sentence.get("unit") == unit["index"] for w in sentence.get("words") or []]
-            for defect in draw_defects.check_words(audio[int(first * rate):int(last * rate)], rate, words, offset_s=first):
+            here = draw_defects.check_words(audio[int(first * rate):int(last * rate)], rate, words, offset_s=first)
+            long_gaps = {(d["word"], d.get("span")) for d in here if d["kind"] == "long_gap_in_sentence"}
+            here += [d for d in draw_defects.unmarked_pauses(words, offset_s=first) if (d["word"], d.get("span")) not in long_gaps]          # a pause inside a phrase that the text has no comma for
+            for defect in sorted(here, key=lambda d: d["at_s"]):
                 found.append({**defect, "unit": unit["index"] + 1})
         Path(folder).mkdir(parents=True, exist_ok=True)
         (Path(folder) / "draw_defects.json").write_text(json.dumps({"defects": found}, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -159,6 +162,11 @@ def original_audio_over_others(console: Any, job_id: str, run_id: str, track: Pa
         answer = console.studio_run(job_id, run_id)
         _root, items = console._items(job_id, run_id)
         spans = original_audio.left_to_others(load_words(Path(work_dir) / "jobs" / job_id), items, answer.get("units") or [])
+        from . import source_audio_spans
+
+        kept = [(s["start_s"], s["end_s"]) for s in source_audio_spans.load(Path(work_dir) / "jobs" / job_id)]          # a language the dub does not translate (Sepedi): the speaker's own audio, whole
+        if kept:
+            spans = sorted(set(spans) | set(original_audio.outside(kept, [(float(u["start_s"]), float(u["end_s"])) for u in answer.get("units") or []])))
         if not spans:
             return track
         laid = original_audio.lay(track, source_video, spans, answer.get("units") or [], Path(folder) / "dub_with_original_audio.wav")

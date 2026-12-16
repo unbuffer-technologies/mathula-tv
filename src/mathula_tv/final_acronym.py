@@ -26,6 +26,30 @@ def find(spoken_zulu: str) -> list[str]:
     return out
 
 
+_VOWEL_ACRONYM = re.compile(r"(?<![\w-])(?P<prefix>[a-z]{1,4})-(?P<acronym>[AEIOU][A-Z]{1,5})(?![A-Za-z0-9_-])")
+_GOOD_PREFIXES = frozenset({"ne", "kwe", "kwi", "ku", "yi", "kwa"})          # heard to work with an acronym or a name that begins with a vowel (the harness spells the E of EFF out after most of them); "ye" was taken out 2026-12-09: "nenqubo ye-EFF" was heard to swallow the E (job 379b79a7, 2:28)
+_NOT_ACRONYMS = frozenset({"NATO", "UNICEF", "ESKOM", "ANC"})          # said as a word, or heard to be fine bare
+
+
+def weak_prefixes(spoken_zulu: str) -> list[str]:
+    """The party names and acronyms that begin with a vowel and stand after a prefix that was not heard to work: "isimo se-EFF" and "ze-EFF" lost their E (job 379b79a7, 2026-12-09), a bare "i-EFF" was swallowed after a word ending in i."""
+    out: list[str] = []
+    for match in _VOWEL_ACRONYM.finditer(str(spoken_zulu or "")):
+        if match.group("prefix") not in _GOOD_PREFIXES and match.group("acronym") not in _NOT_ACRONYMS:
+            out.append(match.group(0))
+    return out
+
+
+def weak_prefix_check(spoken_zulu: str) -> dict[str, Any] | None:
+    found = weak_prefixes(spoken_zulu)
+    if not found:
+        return None
+    return {"flag": "vowel_acronym_after_a_weak_prefix", "evidence": found,
+            "note": "A party name or acronym that begins with a vowel lost its first letter after this prefix (job 379b79a7 by ear and by the phone check: 'isimo se-EFF' and 'ze-EFF' said as 'se-ef-ef'; a bare 'i-EFF' after a word ending in i). "
+                    "Write it with ne-, kwe-, kwi-, ku- or yi- ('ne-EFF', 'kwi-EFF'), for a party name and for a noun the speaker says as it is alike. Where the sentence's grammar gives se-, ze-, le-, be- or ye- "
+                    "(a possessive 'of the EFF': 'nenqubo ye-EFF' lost its E by ear), rephrase so the name follows a verb or a preposition that takes one of the good prefixes, or say the party by a noun ('leli qembu') the second time. A place to look, never a gate."}
+
+
 def check(spoken_zulu: str) -> dict[str, Any] | None:
     found = find(spoken_zulu)
     if not found:

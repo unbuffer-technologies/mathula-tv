@@ -46,7 +46,6 @@ def _bank(tmp_path):
 
 def test_a_reference_is_chosen_for_fluency_and_the_speakers_usual_pace_not_for_the_slowest_clip_when_that_is_not_too_quick(tmp_path):
     bank = _bank(tmp_path)
-    bank.REFERENCE_PACE_CEILING = 1000.0                                                      # nobody is quicker than this: the old order stands
     slow = min(bank._candidates, key=lambda c: c["wps"])
     assert slow["start"] < 1.0 and slow["gaps"] >= 1
     order = bank.ranked("SPEAKER_00", 0, 40000)
@@ -54,31 +53,9 @@ def test_a_reference_is_chosen_for_fluency_and_the_speakers_usual_pace_not_for_t
     assert order[0]["gaps"] == 0 and abs(order[0]["wps"] / bank._pace["SPEAKER_00"] - 1.0) < 0.2
 
 
-def test_a_speaker_whose_best_liked_clip_is_quicker_than_the_ceiling_is_cloned_from_the_best_clip_that_is_not_too_quick_not_from_their_slowest(tmp_path):
-    """Job b0656945: 'the slowest clip first' chose the speaker's most hesitant clip (slow because of its pauses), and the dub dragged."""
-    first = _bank(tmp_path)
-    bank = ot.ReferenceBank(first.words + _sentence(40.0, 26, 0.40), {"AZURE_1": "SPEAKER_00"}, first.audio_path, cache_dir=tmp_path / "cache2")      # one more clip: fluent, a little slower than the rest
-    rate = lambda c: sum(ch.isalpha() for ch in c["text"]) / max(c["end"] - c["start"], 0.1)
-    mine = [c for c in bank._candidates if c["speaker"] == "SPEAKER_00"]
-    liked = min(mine, key=lambda c: (-bank._score(c), c["start"]))
-    slowest = min(mine, key=lambda c: round(rate(c), 1))
-    assert slowest["gaps"] >= 1                                                                # the slowest clip is the hesitant one
-    bank.REFERENCE_PACE_CEILING = round(rate(liked), 1) - 0.1                                  # the liked clip is just above the ceiling
-    under = [c for c in mine if round(rate(c), 1) <= bank.REFERENCE_PACE_CEILING]
-    assert len(under) >= 2 and slowest in under and any(c["gaps"] == 0 for c in under)          # the hesitant one and a fluent one are under it
-    order = bank.ranked("SPEAKER_00", 0, 40000)
-    assert len(order) == len(bank._candidates)                                                 # nothing dropped
-    assert order[0]["start"] == min(under, key=lambda c: (-bank._score(c), c["start"]))["start"] and order[0]["start"] != slowest["start"]
-    assert order.index(liked) > order.index(slowest)                                            # a clip that is too quick still comes after the ones that are not
-    bank2 = _bank(tmp_path)
-    bank2.REFERENCE_PACE_CEILING = round(rate(liked), 1)                                       # at the ceiling is not above it
-    assert bank2.ranked("SPEAKER_00", 0, 40000)[0]["start"] == liked["start"]
-
-
 def test_a_clip_the_audio_hears_as_hesitant_is_not_the_reference_even_when_the_recogniser_saw_no_gap_in_it(tmp_path):
     """Job 0352ced5: the clip with 'to, you know, to, you know' in it had no word gap in the transcript, so the old score rated it the speaker's best, and the voice cloned its stammer (the dub was sluggish)."""
     bank = _bank(tmp_path)
-    bank.REFERENCE_PACE_CEILING = 1000.0
     mine = [c for c in bank._candidates if c["speaker"] == "SPEAKER_00"]
     before = bank.ranked("SPEAKER_00", 0, 40000)[0]
     hesitant = {f"{float(before['start']):.2f}-{float(before['end']):.2f}": {"fluency": 0.41}}
@@ -531,7 +508,16 @@ def test_a_name_said_again_later_is_cut_once_and_names_are_dropped_before_copies
     assert tight["reps"] == 3 and len(tight["snippets"]) < len(texts)                              # the copies stay at three, a name went
 
 
-def test_a_year_or_figure_after_a_zulu_prefix_is_one_run_said_as_the_speaker_says_it(tmp_path):
+def test_a_figure_after_a_zulu_prefix_is_not_primed_by_default():
+    # 2026-12-09 (the user): the model says an English number by itself; the speaker's saying of it is not copied, and it is not taken for a name or an English word either
+    assert ot.PRIME_FIGURES is False
+    for text in ("kwaze kwaba ngo-nineteen-ninety-four.", "eminyakeni engu-sixty-seven yami", "amabhiliyoni angu-ninety-seven?", "izihlalo ezingu-twenty-eight."):
+        assert ot.ReferenceBank.dub_name_runs(text) == []
+    assert ot.ReferenceBank.dub_name_runs("uCanny uthe ngo-nineteen-ninety-four, uPhineas") == [["Canny"], ["Phineas"]]          # names around a figure are still names
+
+
+def test_a_year_or_figure_after_a_zulu_prefix_is_one_run_said_as_the_speaker_says_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(ot, "PRIME_FIGURES", True)          # the priming is switched off by default; this is what OMNIVOICE_PRIME_FIGURES=1 brings back
     assert ot.ReferenceBank.dub_name_runs("kwaze kwaba ngo-nineteen-ninety-four.") == [["nineteen", "ninety", "four"]]          # all of it, not its last word
     assert ot.ReferenceBank.dub_name_runs("eminyakeni engu-sixty-seven yami") == [["sixty", "seven"]]
     assert ot.ReferenceBank.dub_name_runs("iqembu elineminyaka engu-seeks,") == [["six"]]                                      # the dub's respelling is the plain number
@@ -1087,7 +1073,7 @@ def test_the_guard_looks_at_each_word_of_a_run_of_names_so_a_second_name_does_no
 def test_an_english_word_kept_in_english_after_a_zulu_prefix_is_a_candidate_for_the_speakers_own_audio():
     runs = ot.ReferenceBank.dub_name_runs
     assert runs("angikwazi ukukunika ama-details amanye, kodwa") == [["details"]]
-    assert runs("izihlalo ezingu-forty kulo mkhandlu?") == [["forty"]]
+    assert runs("izihlalo ezingu-forty kulo mkhandlu?") == []          # a figure: the model says it itself (PRIME_FIGURES is off by default, 2026-12-09)
     assert runs("uPhineas Manyama, ama-details okugcina") == [["Phineas", "Manyama"], ["details"]]               # a name run and a word, apart
     assert runs("Ngakho-ke yilokho, ngoba-ke nje, ama-photos kuphela") == [["photos"]]                         # short stems and Zulu words with a hyphen are not taken
     assert runs("i-ANC iyavuma, no-1 kuphela, kuka-230") == [["ANC"]]
@@ -1701,43 +1687,28 @@ def test_a_word_the_listener_decided_is_not_copied_from_the_speaker_is_not_a_nam
 
 
 
-def test_a_speakers_reference_is_their_slowest_clip_nothing_is_left_out_and_the_listeners_choice_comes_first(tmp_path):
+def test_a_speakers_reference_is_chosen_by_quality_not_for_being_their_slowest_clip_and_the_listeners_choice_comes_first(tmp_path):
     bank = _bank(tmp_path)
     bank.aligner = lambda text, audio, rate: []
-    bank.REFERENCE_PACE_CEILING = 0.0                                                                    # every clip is above the ceiling: the slowest is wanted
     cands = [c for c in bank._candidates if c["speaker"] == "SPEAKER_00"]
     assert len(cands) >= 4
-    rate = lambda c: sum(ch.isalpha() for ch in c["text"]) / max(c["end"] - c["start"], 0.1)
-    for c in cands:
-        bank._quality_cache[f"{float(c['start']):.2f}-{float(c['end']):.2f}"] = {"fidelity": 0.5}
     order = sorted(cands, key=lambda c: bank._rank_key("SPEAKER_00", c))
     assert len(order) == len(cands)                                                                      # every clip is in the list
-    assert [round(rate(c), 1) for c in order] == sorted(round(rate(c), 1) for c in cands)                 # slowest first
+    assert [c["start"] for c in order] == [c["start"] for c in sorted(cands, key=lambda c: (-bank._score(c), c["start"]))]          # the score's order, not the slowest first
     bank.reference_overrides = {"SPEAKER_00": float(cands[3]["start"])}
     assert min(cands, key=lambda c: bank._rank_key("SPEAKER_00", c))["start"] == cands[3]["start"]        # the ear outranks the measure
 
 
-def test_the_slowest_clip_leads_only_where_the_aligner_hears_its_transcript_and_clips_of_one_pace_go_to_the_better_heard(tmp_path):
+def test_a_clip_that_ends_on_a_vague_extender_or_in_the_middle_of_a_sentence_costs_as_a_reference(tmp_path):
+    """Job 379b79a7: the reference ended 'with all the planning and stuff.' and the voice said 'stuff' at the end of its sentences."""
     bank = _bank(tmp_path)
-    bank.aligner = lambda text, audio, rate: []
-    bank.REFERENCE_PACE_CEILING = 0.0
-    cands = [c for c in bank._candidates if c["speaker"] == "SPEAKER_00"]
-    rate = lambda c: sum(ch.isalpha() for ch in c["text"]) / max(c["end"] - c["start"], 0.1)
-    put = lambda c, fidelity: bank._quality_cache.__setitem__(f"{float(c['start']):.2f}-{float(c['end']):.2f}", {"fidelity": fidelity})
-    by_pace = sorted(cands, key=rate)
-    slowest, next_slowest, fastest = by_pace[0], by_pace[1], by_pace[-1]
-    for c in cands:
-        put(c, 0.80)
-    put(slowest, 0.30)                                                                                 # its transcript is not what is said: its pace is not believed
-    put(fastest, 0.99)
-    order = sorted(cands, key=lambda c: bank._rank_key("SPEAKER_00", c))
-    assert order[0]["start"] == next_slowest["start"] and order[-1]["start"] == slowest["start"]       # the slowest believed clip leads; the unbelieved one is last, not dropped
-    assert len(order) == len(cands)
-    put(slowest, 0.80)
-    assert min(cands, key=lambda c: bank._rank_key("SPEAKER_00", c))["start"] == slowest["start"]     # heard as well as the rest, the slowest leads
-    twin = dict(fastest, start=fastest["start"] + 1000.0, end=fastest["end"] + 1000.0)                  # a clip of the very same pace, heard worse
-    put(twin, 0.20)
-    assert min([twin, fastest], key=lambda c: bank._rank_key("SPEAKER_00", c))["start"] == fastest["start"]
+    base = {"text": "We did not get to be where we wanted to be.", "start": 1.0, "end": 9.0, "speaker": "SPEAKER_00", "wps": 3.0, "gaps": 0, "confidence": 0.95}
+    clean = bank._ending_cost(base)
+    assert clean == 0.0
+    assert bank._ending_cost({**base, "text": "even with all the planning and stuff."}) >= bank.TRAILING_EXTENDER_COST
+    assert bank._ending_cost({**base, "text": "it is, you know."}) >= bank.TRAILING_EXTENDER_COST
+    assert bank._ending_cost({**base, "text": "of a reflection of"}) == bank.ENDS_MID_SENTENCE_COST
+    assert bank._ending_cost({**base, "text": "He sells stuff and buys things for the house."}) == 0.0          # a content word, not a trailing extender
 
 
 def test_with_a_reference_per_unit_the_clip_inside_the_units_own_window_comes_first_and_otherwise_the_nearest_pace(tmp_path):

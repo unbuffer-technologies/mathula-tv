@@ -55,3 +55,21 @@ def test_level_phrases_never_changes_the_inside_of_a_phrase_by_ramping() -> None
     fixed, moved = sl.level_phrases(np.concatenate([quiet, gap, loud, gap, loud]), RATE)
     ratio = fixed[: len(quiet)] / np.where(np.abs(quiet) > 1e-4, quiet, 1)
     assert np.allclose(ratio[np.abs(quiet) > 1e-3], ratio[np.abs(quiet) > 1e-3][0], rtol=1e-3)     # one gain across the whole phrase
+
+
+def test_a_quiet_stretch_at_the_end_is_raised_toward_the_dubs_usual_level() -> None:
+    # job 4eb19c34: the last phrases were 7-13 dB under the rest with no sharp step to flag; the English source stayed level there
+    gap = np.zeros(int(0.5 * RATE), dtype=np.float32)
+    usual = [_voice(3.0, 0.1) for _ in range(5)]
+    parts = []
+    for v in usual:
+        parts += [v, gap]
+    parts += [_voice(3.0, 0.03), gap]                                    # ~10 dB under
+    track = np.concatenate(parts)
+    fixed, moved = sl.level_phrases(track, RATE)
+    tail = slice(len(track) - len(gap) - int(3.0 * RATE), len(track) - len(gap))
+    assert _db(fixed[tail]) - _db(track[tail]) >= 5.0 and moved
+    assert _db(fixed[tail]) < _db(usual[0]) + 0.5                         # raised toward the usual level, never past it
+    even = np.concatenate([p for v in usual for p in (v, gap)])
+    same, none = sl.level_phrases(even, RATE)
+    assert not none and np.array_equal(same, even.astype(np.float32))

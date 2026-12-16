@@ -76,12 +76,25 @@ and the Zulu text ("zulu"). Find the phrases a Zulu listener would stumble on, a
   ("u-Ayanda Nyathi nentatheli ephezulu": two names and "na-" run into one phrase), a long chain of words with no place to breathe, above all a long verb-noun followed by an adverb and an
   adjective in one phrase ("ukungaziphathi kahle okubucayi": the voice takes the chain for one long compound and clips the syllables in its middle, so "kahle" is lost). A comma, a different order,
   splitting the chain into two phrases or a relative clause fixes it.
+An English name kept after a Zulu prefix with a hyphen (i-ANC, ne-Impendle, we-Municipal Systems Act) is deliberate: it is how the voice is told to say the name as the speaker does. Never suggest a
+  native spelling for it or removing the hyphen; flag only a wrong prefix before it.
 The reader is a synthetic voice and the audience is general listeners, not an expert Zulu speaker: also flag dense constructions the voice cannot improvise (a long nominalisation with an adverb and an
   adjective stacked on it, three or more long words in a row) and give a plain rewrite in two simple phrases, even if it costs a few words.
 For each, give "phrase" exactly as it is written in the text (a few words, never the whole sentence), "kind" ("grammar" or "fused"), "problem" (one short sentence) and "fix": the same phrase
 rewritten in natural isiZulu with the same meaning. Every name, number and date must stay exactly as written, and a fix must not add facts or drop any. Report only real problems, at most four per
 item, and nothing for a text that reads well. You are an opinion for the writer, who decides.
 Reply with JSON only: {"items":[{"id":"...","issues":[{"phrase":"...","kind":"grammar|fused","problem":"...","fix":"..."}]}]} with one entry per input id.
+"""
+
+REGISTER_PROMPT = """You compare how FORCEFULLY an English speaker says something with how its isiZulu dub says it. For each item you get the English the speaker said ("english") and the Zulu dub ("zulu").
+Meaning has been checked elsewhere; you look only at what makes the speaker sound direct, accusing, blunt, hesitant or formal. Find the places where the Zulu is SOFTER, MORE ABSTRACT or more formal than the English, and only those:
+- "quote": the speaker QUOTES words ("You ask her, 'What is your relationship?'") and the dub reports them ("umbuza ukuthi ...") so the quoted voice is lost.
+- "person": "you" or "I" became an impersonal or passive construction ("you don't probe" -> "akuphenywa"; "what was the point of you having that discussion" -> "kumele kuphakame umbuzo").
+- "punch": a short blunt sentence or tag ("And that's all you get.", "That's not the question you ask.") was dropped, joined into a longer sentence or turned into a hedge ("kubonakala sengathi ...", "mhlawumbe").
+- "hedge": a softener was added that the speaker did not say ("it seems", "perhaps", a polite particle).
+Do not flag what the dub had to cut to fit, unless what is left is softer than what was cut. Give "english" (the exact English words), "zulu" (the exact Zulu words that carry it, or "" when it was dropped), "shift" (one of quote, person,
+punch, hedge) and "fix": the same stretch written with the English speaker's force, short and in natural isiZulu. At most three per item, and nothing for a dub that hits as hard as the English. You are an opinion for the writer.
+Reply with JSON only: {"items":[{"id":"...","issues":[{"english":"...","zulu":"...","shift":"quote|person|punch|hedge","fix":"..."}]}]} with one entry per input id.
 """
 
 CONFIRM_PROMPT = """A reviewer flagged each item below as losing material meaning. Check that claim strictly; flags are often wrong,
@@ -147,6 +160,22 @@ def grammar_issues(client: Any, items: Sequence[Mapping[str, str]], usage: dict[
                     kind = "fused" if str(issue.get("kind") or "").strip().lower() == "fused" else "grammar"
                     issues.append({"phrase": str(issue["phrase"]).strip()[:120], "kind": kind, "problem": str(issue.get("problem") or "").strip()[:200], "fix": str(issue["fix"]).strip()[:200]})
             found[item["id"]] = issues[:4]
+    return found
+
+
+def register_issues(client: Any, items: Sequence[Mapping[str, str]], usage: dict[str, int], *, chunk: int = CHUNK) -> dict[str, list[dict[str, str]]]:
+    """Where the Zulu is softer than the English the speaker said (a quote reported, "you" made impersonal, a blunt sentence dropped or hedged): {id: [{english, zulu, shift, fix}]}.  Text only."""
+    found: dict[str, list[dict[str, str]]] = {}
+    for start in range(0, len(items), chunk):
+        part = [{"id": str(item["id"]), "english": str(item.get("english") or ""), "zulu": strip_pauses(str(item.get("zulu") or ""))} for item in items[start:start + chunk]]
+        answers = _call(client, REGISTER_PROMPT, part, usage)
+        for item in part:
+            issues = []
+            for issue in (answers.get(item["id"]) or {}).get("issues") or []:
+                shift = str(issue.get("shift") or "").strip().lower() if isinstance(issue, dict) else ""
+                if shift in {"quote", "person", "punch", "hedge"} and str(issue.get("english") or "").strip() and str(issue.get("fix") or "").strip():
+                    issues.append({"english": str(issue["english"]).strip()[:160], "zulu": str(issue.get("zulu") or "").strip()[:160], "shift": shift, "fix": str(issue["fix"]).strip()[:240]})
+            found[item["id"]] = issues[:3]
     return found
 
 
@@ -261,6 +290,15 @@ class UnitJudge:
         if fresh:
             for key, issues in zip([keyed[str(u["id"])] for u in fresh], [grammar_issues(self.client, [u], self.usage, chunk=1).get(str(u["id"]), []) for u in fresh]):
                 cache[key] = issues
+        return {str(u["id"]): cache.get(keyed[str(u["id"])], []) for u in units}
+
+    def register(self, units: Sequence[Mapping[str, str]]) -> dict[str, list[dict[str, str]]]:
+        """Where each (id, english, zulu) unit is softer than the English: one model call per new unit, and a unit keeps its answer until its text changes."""
+        cache = self.__dict__.setdefault("_register", {})
+        keyed = {str(u["id"]): hashlib.sha1(f"{u.get('english')}\x00{u.get('zulu')}".encode("utf-8")).hexdigest() for u in units}
+        for u in units:
+            if keyed[str(u["id"])] not in cache:
+                cache[keyed[str(u["id"])]] = register_issues(self.client, [u], self.usage, chunk=1).get(str(u["id"]), [])
         return {str(u["id"]): cache.get(keyed[str(u["id"])], []) for u in units}
 
     def foreign_words(self, texts: Sequence[str]) -> list[dict[str, str]]:

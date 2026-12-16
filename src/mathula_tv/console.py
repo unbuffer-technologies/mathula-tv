@@ -574,12 +574,30 @@ class Console:
         if knobs:
             voice["generation"] = knobs
         per_span = data.get("span_sentences")
-        if isinstance(per_span, int) and not isinstance(per_span, bool) and 2 <= per_span <= 4:
+        if isinstance(per_span, int) and not isinstance(per_span, bool) and 1 <= per_span <= 4:          # 1 is a setting too: a run measured one sentence per generation renders that way whatever the environment of the process that builds it says
             voice["span_sentences"] = per_span
         elif per_span == "fill":
             voice["span_sentences"] = 99          # omnivoice_tts.FILL_SENTENCES: as many sentences as fit the time budget
         if data.get("follow_word") is False:
             voice["follow_word"] = False
+        quiet = data.get("no_pace_ceiling_speakers")          # the speakers whose units the voice draws with no pace ceiling (see _studio_make): a run's own measurement of how they are to be paced
+        if isinstance(quiet, list) and quiet and all(isinstance(x, str) for x in quiet):
+            voice["no_pace_ceiling_speakers"] = sorted(quiet)
+        ceiling = data.get("pace_ceiling")          # the syllables a second the voice is held to in this run (omnivoice_tts PACE_CEILING is the default): a run's own measurement of how fast its speaker may be heard
+        if isinstance(ceiling, (int, float)) and not isinstance(ceiling, bool) and 3.0 <= float(ceiling) <= 8.0:
+            voice["pace_ceiling"] = float(ceiling)
+        held = data.get("pace_ceiling_speakers")          # the same, for the speakers named ({"SPEAKER_00": 5.0}): job e323ddc4, where a hold of 5.8 (measured over the span, pauses included) let the Commissioner burst at 7 syllables a second and stop
+        if isinstance(held, dict) and held and all(isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) and 3.0 <= float(v) <= 8.0 for k, v in held.items()):
+            voice["pace_ceiling_speakers"] = {k: float(v) for k, v in sorted(held.items())}
+        shares = data.get("pace_percent_speakers")          # {speaker: percent}: the one adjustment of a speaker in this job (omnivoice_tts speaker_pace); that speaker's units are drawn with no pace ceiling
+        if isinstance(shares, dict) and shares and all(isinstance(k, str) and isinstance(v, (int, float)) and not isinstance(v, bool) and 0 <= float(v) <= 100 for k, v in shares.items()):
+            voice["pace_percent_speakers"] = {k: float(v) for k, v in sorted(shares.items())}
+        clause = data.get("clause_pauses")          # {"comma": 580, "stop": 740}: the least silence at a clause end, from real isiZulu (omnivoice_tts clause_pause_markers); needs span_sentences 1
+        if isinstance(clause, dict) and all(isinstance(clause.get(k), int) and not isinstance(clause.get(k), bool) and (200 <= clause[k] <= 1500 or (k == "comma" and clause[k] == 0)) for k in ("comma", "stop")):
+            voice["clause_pauses"] = {"comma": int(clause["comma"]), "stop": int(clause["stop"])}
+        anchor = data.get("anchor_blocks")          # {"floor_ms": 450}: the blocks of a unit are placed where the English phrases begin (block_sync), no join shorter than this
+        if isinstance(anchor, dict) and isinstance(anchor.get("floor_ms"), int) and not isinstance(anchor.get("floor_ms"), bool) and 100 <= anchor["floor_ms"] <= 1000:
+            voice["anchor_blocks"] = {"floor_ms": int(anchor["floor_ms"])}
         match = data.get("primer_syllables")
         if isinstance(match, (int, float)) and not isinstance(match, bool) and 1.0 < float(match) <= 3.0:
             voice["primer_syllables"] = float(match)          # the names put in front of the reference are slowed toward its syllable speed, at most this many times longer
@@ -645,6 +663,16 @@ class Console:
             copy.splice_refine = voice.get("splice_refine") is True
             copy.splice_phrases = voice.get("splice_phrases") is True
             copy.splice_inside_prefix = voice.get("splice_inside_prefix") is True
+            if isinstance(voice.get("pace_percent_speakers"), dict):
+                copy.speaker_pace = dict(voice["pace_percent_speakers"])
+            if isinstance(voice.get("anchor_blocks"), dict):
+                copy.anchor_blocks = int(voice["anchor_blocks"]["floor_ms"])
+            if isinstance(voice.get("clause_pauses"), dict):
+                copy.clause_pauses = (int(voice["clause_pauses"]["comma"]), int(voice["clause_pauses"]["stop"]))
+            if isinstance(voice.get("pace_ceiling"), float) and getattr(copy, "client", None) is not None:
+                copy.client.pace_ceiling = float(voice["pace_ceiling"])
+            if voice.get("no_pace_ceiling") is True and getattr(copy, "client", None) is not None:          # the pace audition hears the natural draw: nothing pins it to the ceiling
+                copy.client.pace_ceiling = 0.0
             copies[key] = copy
         return copies[key]
 
@@ -758,6 +786,181 @@ class Console:
             with self._lock:
                 self._draw_running.discard(name)
 
+    # -- the pace audition (pace_audition.py): a speaker's fastest stretch, heard as the natural draw and 5 to 50% longer ------------------------------------------
+    def _pace_path(self) -> Path:
+        from . import pace_audition
+
+        return self.work_dir / pace_audition.STORE_NAME
+
+    def _pace_spot(self, job: str, run: str, speaker: str) -> dict[str, Any] | None:
+        """One speaker's audition: their fastest 4 seconds of English, and the sentence of the dub that covers that place in its unit."""
+        from . import pace_audition as pa
+        from . import speaker_pacing as sp
+
+        job_root, items = self._items(job, run)
+        mine = [(i, it) for i, it in enumerate(items) if str(it.get("speaker_id") or "") == speaker]
+        if not mine:
+            return None
+        turns = [(int(it.get("start_ms") or 0) / 1000.0, int(it.get("end_ms") or 0) / 1000.0) for _, it in mine]
+        words = [w for w in sp.source_words(job_root) if any(a - 0.05 <= w["start"] and w["end"] <= b + 0.05 for a, b in turns)]
+        region = pa.fastest_region(words, turns)
+        if region is None:
+            return None
+        mid = (region["start"] + region["end"]) / 2.0
+        index, item = min(mine, key=lambda p: 0 if int(p[1].get("start_ms") or 0) / 1000.0 <= mid <= int(p[1].get("end_ms") or 0) / 1000.0 else 1)
+        start, end = int(item.get("start_ms") or 0) / 1000.0, int(item.get("end_ms") or 0) / 1000.0
+        _corpus, _group, spans, _gaps, ref = self._draw_unit(job, run, index)
+        span = pa.choose_span(spans, (mid - start) / max(end - start, 0.1))
+        return {"speaker": speaker, "region": region, "unit": index, "span": span, "text": spans[span], "reference": f"{ref.start_s:.2f}-{ref.end_s:.2f}"}
+
+    @staticmethod
+    def _pace_name(job: str, spot: dict[str, Any], percent: int) -> str:
+        return hashlib.sha256(f"pace|{job}|{spot['unit']}|{spot['text']}|{percent}|{spot['reference']}".encode("utf-8")).hexdigest()[:32] + ".wav"
+
+    def _pace_meta(self, name: str) -> dict[str, Any]:
+        try:
+            return json.loads((self.audio_dir / (name[:-4] + ".json")).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+
+    def pace_view(self, job: str, run: str) -> dict[str, Any]:
+        from . import pace_audition as pa
+
+        _, items = self._items(job, run)
+        store = pa.load(self._pace_path())
+        speakers = []
+        for speaker in sorted({str(i.get("speaker_id") or "") for i in items if i.get("speaker_id")}):
+            spot = self._pace_spot(job, run, speaker)
+            if spot is None:
+                speakers.append({"speaker": speaker, "none": "there is no stretch of four seconds of this speaker to audition"})
+                continue
+            clip = self.segment_audio(job, None, int(spot["region"]["start"] * 1000), int(spot["region"]["end"] * 1000))
+            rungs = []
+            for percent in pa.LADDER:
+                name = self._pace_name(job, spot, percent)
+                meta = self._pace_meta(name)
+                rungs.append({"percent": percent, "url": f"/audio/{name}" if (self.audio_dir / name).is_file() else None, "seconds": meta.get("seconds"), "rate": meta.get("rate")})
+            kept = next((r for r in store["people"].values() if r.get("job") == job and r.get("speaker") == speaker), None) or store["people"].get(speaker)
+            speakers.append({**spot, "english_url": clip["url"], "rungs": rungs, "kept": kept, "stale": pa.needs_reaudition(kept, spot["region"])})
+        return {"speakers": speakers, "ladder": list(pa.LADDER), "per_day": self.DRAWS_PER_DAY}
+
+    def pace_hear(self, job: str, run: str, speaker: Any, percent: Any) -> dict[str, Any]:
+        """One rung of a speaker's ladder, made through the production path (the same call as a draw) with no pace ceiling and the sentence asked for ``percent`` longer: {"pending": true} until it exists."""
+        from . import pace_audition as pa
+
+        if percent not in pa.LADDER:
+            raise ConsoleError(400, "that is not a step of the ladder")
+        spot = self._pace_spot(job, run, str(speaker))
+        if spot is None:
+            raise ConsoleError(404, "no stretch to audition for that speaker")
+        name = self._pace_name(job, spot, percent)
+        if (self.audio_dir / name).is_file():
+            return {"ready": True, "url": f"/audio/{name}", "percent": percent}
+        running = self.__dict__.setdefault("_pace_running", set())
+        errors = self.__dict__.setdefault("_pace_errors", {})
+        with self._lock:
+            error = errors.pop(name, None)
+            if error:
+                raise ConsoleError(502, error)
+            if name in running:
+                return {"pending": True}
+            path, state = self._budget()
+            if int(state.get("draws") or 0) >= self.DRAWS_PER_DAY:
+                raise ConsoleError(429, f"today's limit of {self.DRAWS_PER_DAY} new draws is used; a version heard before is free")
+            state["draws"] = int(state.get("draws") or 0) + 1
+            path.write_text(json.dumps(state), encoding="utf-8")
+            running.add(name)
+        threading.Thread(target=self._pace_make, args=(job, run, spot, percent, name), daemon=True).start()
+        return {"pending": True}
+
+    def _pace_make(self, job: str, run: str, spot: dict[str, Any], percent: int, name: str) -> None:
+        from .speech_density import pace_syllables
+
+        try:
+            corpus, group, spans, gaps, _ref = self._draw_unit(job, run, spot["unit"])
+            backend = self._omni_with({**(self._run_voice(job, run) or {}), "no_pace_ceiling": True})
+            asked = dict(group)
+            asked["stretch_override"] = 1.0 + percent / 100.0
+            span = spot["span"]
+            lo, hi = max(0, span - 1), min(len(spans), span + 2)
+            audio, rate, answer, _report, _r = backend.speak(asked, spans[lo:hi], gaps[lo:hi - 1], corpus, retakes={span - lo: 0})
+            starts = answer.get("span_starts_s") or []
+            k = span - lo
+            a = int(float(starts[k]) * rate) if k < len(starts) else 0
+            z = int(float(starts[k + 1]) * rate) if k + 1 < len(starts) else len(audio)
+            import soundfile as sf
+
+            piece = audio[a:z]
+            sf.write(str(self.audio_dir / name), piece, rate)
+            seconds = len(piece) / float(rate)
+            (self.audio_dir / (name[:-4] + ".json")).write_text(json.dumps({"seconds": round(seconds, 2), "rate": round(pace_syllables(spot["text"]) / seconds, 2) if seconds > 0 else None,
+                                                                               "percent": percent}), encoding="utf-8")
+            try:                                          # the words of this version, read now so that the Words view of the ladder is free later
+                self._pace_rows(name, spot["text"])
+            except Exception:                             # noqa: BLE001 - the version is made; its words are read when asked for
+                pass
+        except Exception as exc:                                          # noqa: BLE001 - the page is told, the server goes on
+            sys.stderr.write(f"console pace error: {type(exc).__name__}: {exc}\n")
+            self.__dict__.setdefault("_pace_errors", {})[name] = f"the voice could not make that version ({type(exc).__name__}); try again in a moment"
+        finally:
+            with self._lock:
+                self.__dict__.setdefault("_pace_running", set()).discard(name)
+
+    def _pace_rows(self, name: str, text: str) -> list[dict[str, Any]]:
+        """The words of one version of a pace sentence (word_response.word_rows), read once and kept in the version's own file."""
+        from . import delivery, word_align, word_response
+
+        meta_path = self.audio_dir / (name[:-4] + ".json")
+        meta = self._pace_meta(name)
+        if isinstance(meta.get("words"), list):
+            return meta["words"]
+        import soundfile as sf
+
+        audio, rate = sf.read(str(self.audio_dir / name), dtype="float32", always_2d=True)
+        aligner = self.__dict__.get("_pace_aligner")
+        if aligner is None:
+            aligner = self.__dict__["_pace_aligner"] = word_align.load("cpu")
+        rows = word_response.word_rows(text, audio.mean(axis=1), int(rate), aligner, delivery.track)
+        meta["words"] = rows
+        meta_path.write_text(json.dumps(meta), encoding="utf-8")
+        return rows
+
+    def pace_words(self, job: str, run: str, speaker: Any) -> dict[str, Any]:
+        """Which words of the speaker's audition sentence open up when it is made longer, from the versions heard so far (word_response.response)."""
+        from . import pace_audition as pa
+        from . import word_response
+
+        spot = self._pace_spot(job, run, str(speaker))
+        if spot is None:
+            raise ConsoleError(404, "no stretch to audition for that speaker")
+        versions = []
+        for percent in pa.LADDER:
+            name = self._pace_name(job, spot, percent)
+            if (self.audio_dir / name).is_file():
+                versions.append({"percent": percent, "words": self._pace_rows(name, spot["text"])})
+        answer = word_response.response(versions)
+        answer["speaker"], answer["text"] = str(speaker), spot["text"]
+        if len(versions) < 2:
+            answer["note"] = "Hear the natural draw and at least one longer version first. " + answer.get("note", "")
+        return answer
+
+    def pace_commit(self, job: str, run: str, speaker: Any, person: Any, percent: Any, note: str = "") -> dict[str, Any]:
+        """Keep the step the listener chose as the first that is not rushed, for this person's future jobs (pace_audition.commit)."""
+        from . import pace_audition as pa
+
+        if percent not in pa.LADDER:
+            raise ConsoleError(400, "that is not a step of the ladder")
+        person = str(person or "").strip() or str(speaker)
+        spot = self._pace_spot(job, run, str(speaker))
+        if spot is None:
+            raise ConsoleError(404, "no stretch to audition for that speaker")
+        natural = self._pace_meta(self._pace_name(job, spot, 0)).get("rate")
+        chosen = self._pace_meta(self._pace_name(job, spot, int(percent)))
+        if not natural or not chosen:
+            raise ConsoleError(409, "hear the natural draw and the step you commit first")
+        pa.commit(self._pace_path(), pa.record(person=person, job=job, speaker=str(speaker), english=spot["region"], zulu_text=spot["text"], natural_rate=float(natural), percent=int(percent), rate_ok=chosen.get("rate"), note=note))
+        return self.pace_view(job, run)
+
     def _studio_worker(self) -> None:
         """The units of the studio are made one after another: the voice is one GPU, and one unit at a time is what it answers fastest."""
         while True:
@@ -776,6 +979,19 @@ class Console:
         except Exception:                      # noqa: BLE001 - a marker only; never stops the studio
             return False
 
+    @staticmethod
+    def _stretch_tag(group: dict[str, Any]) -> str:
+        """The unit's ~stretchN in its name: the spans are the text without the marker, and a stretched unit is not the same unit."""
+        from .omnivoice_tts import unit_stretch
+
+        stretch = unit_stretch(group)
+        return f"|stretch{round((stretch - 1.0) * 100)}" if stretch != 1.0 else ""
+
+    def _pace_tag(self) -> str:
+        """What the voice's pace ceiling adds to a unit's name: a unit made with the voice held to a pace (omnivoice_tts.OmniVoiceClient._paced) is not the unit made without it."""
+        ceiling = getattr(getattr(self._omni(), "client", None), "pace_ceiling", 0.0)
+        return f"|pace-ceiling-{float(ceiling):g}-pinned-duration-v1" if isinstance(ceiling, (int, float)) and ceiling else ""
+
     def studio_run(self, job: str, run: str, *, make: bool = True) -> dict[str, Any]:
         """The whole dub of a run as ONE audio on its real timeline, with every word's time, so the listener can work through it from start to finish.  Each unit is made (or found, when its text, draws
         and reference clip are unchanged) and the units are laid at their start like the render does.  {"pending": true, "ready": n, "total": N} until all of them exist."""
@@ -790,7 +1006,7 @@ class Console:
             pins = [draws.take_for(store, text, ref.start_s, ref.end_s) for text in spans]
             generation = self._run_voice(job, run)
             steps = json.dumps(getattr(getattr(self._omni(), "client", None), "default_generation", None), sort_keys=True)
-            name = hashlib.sha256((f"studio2|tone{room_tone.VERSION}|steps{steps}|{job}|{index}|{spans}|{retakes}|{pins}|{ref.start_s:.2f}-{ref.end_s:.2f}" + (f"|voice={json.dumps(generation, sort_keys=True)}" if generation else "") + ("|names-from-primed-sentence-longest-name-picked-stretch-guard-by-word-prefixed-words-whole-word-glued-in-sentence-spaced-in-primed-trailing-follow-connector-names-restored-everywhere-mixed-in-at-quiet-points-synced-clear-of-the-name-clarity-draws-commits-found-by-clip-edges-letters-must-agree-primer-cut-by-aligner-each-name-primed-alone-figures-primed-unheard-sayings-respelled-leaked-onset-trimmed-tail-cut-from-the-signal-room-tone-between-units-stray-sounds-removed-reference-by-fidelity-per-unit-option-pace-from-match-reference-old-score-slowest-above-12-slack-in-pauses-vowel-initial-next-word-is-not-the-follow-word-breath-after-the-last-word-is-cut-take-chosen-without-holes-in-words-reference-is-the-best-clip-under-the-pace-ceiling-a-zulu-word-does-not-take-a-restored-name-by-a-lowered-bar-names-are-the-english-phases-list" if generation and generation.get("span_sentences") else "") + ("|title-with-any-glued-prefix-is-written-out-v1" if generation and generation.get("span_sentences") and abbreviations.glued_titles(" ".join(spans)) else "") + ("|name-with-its-figure-is-written-out-v1" if generation and generation.get("span_sentences") and abbreviations.name_figures(" ".join(spans)) else "") + ("|figures-in-plain-english-v1" if generation and generation.get("span_sentences") and re.search(r"\d", " ".join(spans)) else "") + ("|english-months-are-not-primed-as-names-v1" if generation and generation.get("span_sentences") and re.search(r"(?i)\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\b", " ".join(spans)) else "") + ("|a-year-after-a-month-is-spoken-in-groups-v1" if generation and generation.get("span_sentences") and abbreviations.bare_figures(" ".join(spans)) else "") + ("|a-swallowed-doubled-syllable-is-mended-by-more-takes-v1" if generation and generation.get("span_sentences") and any(draw_defects.doubled_syllable_word(w) for w in " ".join(spans).split()) else "") + (f"|spoken-spellings-v1={json.dumps(spelling_state, sort_keys=True)}" if generation and generation.get("span_sentences") and (spelling_state := omnivoice_tts.respelling_state(" ".join(spans))) else "") + ("|an-acronym-said-as-a-word-is-written-in-title-case-v1" if generation and generation.get("span_sentences") and omnivoice_tts.word_case_acronyms(" ".join(spans)) != " ".join(spans) else "") + ("|a-capital-i-prefix-is-written-in-lower-case-v1" if generation and generation.get("span_sentences") and re.search(r"\bI-[A-Za-z]", " ".join(spans)) else "") + ("|a-three-letter-english-word-after-a-prefix-is-primed-v2" if generation and generation.get("span_sentences") and re.search(r"[A-Za-z]+-[a-z]{3}(?![A-Za-z])", " ".join(spans)) else "") + ("|takes-with-a-splice-gap-lose-and-an-end-click-is-dropped-v2" if generation and generation.get("span_sentences") else "") + ("|a-name-ends-into-the-hosts-pause-v1" if generation and generation.get("span_sentences") else "") + ("|a-break-in-a-word-is-mended-by-more-takes-and-picked-before-the-splice-marks-and-a-closure-inside-the-last-word-is-not-its-pause-v2" if generation and generation.get("span_sentences") else "") + ("|name-heard-as-two-words-is-restored-whole-v1" if generation and self._absorbed_name(generation, corpus, group) else "")).encode("utf-8")).hexdigest()[:32]          # a cluster's names are taken from the primed sentence and put in (omnivoice_tts speak)
+            name = hashlib.sha256((f"studio2|tone{room_tone.VERSION}|steps{steps}|{job}|{index}|{spans}|{retakes}|{pins}|{ref.start_s:.2f}-{ref.end_s:.2f}" + (f"|voice={json.dumps(generation, sort_keys=True)}" if generation else "") + ("|names-from-primed-sentence-longest-name-picked-stretch-guard-by-word-prefixed-words-whole-word-glued-in-sentence-spaced-in-primed-trailing-follow-connector-names-restored-everywhere-mixed-in-at-quiet-points-synced-clear-of-the-name-clarity-draws-commits-found-by-clip-edges-letters-must-agree-primer-cut-by-aligner-each-name-primed-alone-figures-primed-unheard-sayings-respelled-leaked-onset-trimmed-tail-cut-from-the-signal-room-tone-between-units-stray-sounds-removed-reference-by-fidelity-per-unit-option-pace-from-match-reference-old-score-slowest-above-12-slack-in-pauses-vowel-initial-next-word-is-not-the-follow-word-breath-after-the-last-word-is-cut-take-chosen-without-holes-in-words-reference-is-the-best-clip-under-the-pace-ceiling-a-zulu-word-does-not-take-a-restored-name-by-a-lowered-bar-names-are-the-english-phases-list" if generation and generation.get("span_sentences") else "") + ("|title-with-any-glued-prefix-is-written-out-v1" if generation and generation.get("span_sentences") and abbreviations.glued_titles(" ".join(spans)) else "") + ("|name-with-its-figure-is-written-out-v1" if generation and generation.get("span_sentences") and abbreviations.name_figures(" ".join(spans)) else "") + ("|figures-in-plain-english-v1" if generation and generation.get("span_sentences") and re.search(r"\d", " ".join(spans)) else "") + ("|english-months-are-not-primed-as-names-v1" if generation and generation.get("span_sentences") and re.search(r"(?i)\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\b", " ".join(spans)) else "") + ("|a-year-after-a-month-is-spoken-in-groups-v1" if generation and generation.get("span_sentences") and abbreviations.bare_figures(" ".join(spans)) else "") + ("|a-swallowed-doubled-syllable-is-mended-by-more-takes-v1" if generation and generation.get("span_sentences") and any(draw_defects.doubled_syllable_word(w) for w in " ".join(spans).split()) else "") + (f"|spoken-spellings-v1={json.dumps(spelling_state, sort_keys=True)}" if generation and generation.get("span_sentences") and (spelling_state := omnivoice_tts.respelling_state(" ".join(spans))) else "") + ("|an-acronym-said-as-a-word-is-written-in-title-case-v1" if generation and generation.get("span_sentences") and omnivoice_tts.word_case_acronyms(" ".join(spans)) != " ".join(spans) else "") + ("|a-capital-i-prefix-is-written-in-lower-case-v1" if generation and generation.get("span_sentences") and re.search(r"\bI-[A-Za-z]", " ".join(spans)) else "") + ("|a-three-letter-english-word-after-a-prefix-is-primed-v2" if generation and generation.get("span_sentences") and re.search(r"[A-Za-z]+-[a-z]{3}(?![A-Za-z])", " ".join(spans)) else "") + ("|takes-with-a-splice-gap-lose-and-an-end-click-is-dropped-v2" if generation and generation.get("span_sentences") else "") + ("|a-name-ends-into-the-hosts-pause-v1" if generation and generation.get("span_sentences") else "") + ("|a-break-in-a-word-is-mended-by-more-takes-and-picked-before-the-splice-marks-and-a-closure-inside-the-last-word-is-not-its-pause-v2" if generation and generation.get("span_sentences") else "") + ("|name-heard-as-two-words-is-restored-whole-v1" if generation and self._absorbed_name(generation, corpus, group) else "") + ("|a-hole-of-silence-inside-a-word-is-cut-to-a-closure-the-take-is-picked-before-it-v2" if getattr(self._omni(), "close_word_holes", False) else "") + ("|the-voices-pause-at-a-comma-is-lengthened-to-the-speakers-hold-v9-an-ellipsis-where-he-held-nothing-is-put-into-the-audio" if generation and generation.get("anchor_blocks") else "") + self._pace_tag() + self._stretch_tag(group)).encode("utf-8")).hexdigest()[:32]          # a cluster's names are taken from the primed sentence and put in (omnivoice_tts speak)
             prepared.append((name, corpus, group, spans, gaps, pins, store, ref, generation))
         missing = [p for p in prepared if not ((self.audio_dir / f"{p[0]}.wav").is_file() and (self.audio_dir / f"{p[0]}.json").is_file())]
         if missing and not make:                      # only reading: nothing is queued and no GPU is spent
@@ -818,11 +1034,21 @@ class Console:
         import soundfile as sf
 
         pieces, sentences, units, rate = [], [], [], 24000
+        previous_end = 0.0
         for index, (name, _corpus, group, spans, _gaps, pins, store, ref, _generation) in enumerate(prepared):
             data = json.loads((self.audio_dir / f"{name}.json").read_text(encoding="utf-8"))
             audio, rate = sf.read(str(self.audio_dir / f"{name}.wav"), dtype="float32")
             audio = audio.mean(axis=1) if audio.ndim > 1 else audio
             offset = int(group["start_ms"]) / 1000.0
+            if _generation and _generation.get("anchor_blocks"):          # a window opened on a word the recogniser timed inside a silence: the unit begins where the speaker's mouth does (block_sync.late_start_shift)
+                from . import block_sync
+
+                heard = self._omni_with(_generation).speech_window(group, _corpus)
+                if heard:
+                    offset += block_sync.late_start_shift(offset, heard[0], heard[1], offset + len(audio) / rate)
+            lead = min((float(w["start_s"]) for w in data["words"]), default=0.0)          # the voice keeps about 0.18 s before a unit's first word (its 100 ms edge pad and the word's own start): the unit is put that much earlier so its first word begins where the speaker's does (a unit's window starts at his first word), never into the unit before it
+            offset = min(offset, max(offset - lead, (previous_end + 0.02) if pieces else 0.0, 0.0))
+            previous_end = offset + len(audio) / rate
             pieces.append((int(offset * rate), audio))
             units.append({"index": index, "id": group["group_id"], "start_s": round(offset, 2), "end_s": round(offset + len(audio) / rate, 2)})
             by_span: dict[int, list[dict[str, Any]]] = {}
@@ -835,7 +1061,7 @@ class Console:
                                   "primed": [[{"url": f"/audio/{x['file']}", "text": x["text"], "names": x.get("names") or [], "stretched": bool(x.get("stretched"))} for x in ((data.get("primed") or {}).get(str(k)) or {}).get(str(t), [])] for t in range(3)],
                                   "marked": pins[k] is not None,
                                   "start": words[0]["start"] if words else offset, "end": words[-1]["end"] if words else offset})
-        key = hashlib.sha256(("|".join(p[0] for p in prepared) + "|speech-level-matched-v2-phrases|" + room_tone.FLOOR_TAG).encode("utf-8")).hexdigest()[:32]
+        key = hashlib.sha256(("|".join(p[0] for p in prepared) + "|speech-level-matched-v3-quiet-stretches|first-word-at-window-start|begins-where-the-speakers-mouth-does-v1|" + room_tone.FLOOR_TAG).encode("utf-8")).hexdigest()[:32]
         target = self.audio_dir / f"{key}.wav"
         if not target.is_file():
             leveled = speech_level.match([a for _, a in pieces], rate)          # every unit at one speech level: a quiet reference clip no longer makes a quiet voice
@@ -886,10 +1112,23 @@ class Console:
         try:
             takes_out: list[Any] = []
             raw_out: list[dict[str, Any]] = []
-            audio, rate, _answer, report, _ref = self._omni_with(generation).speak(group, spans, gaps, corpus, takes_out=takes_out, all_takes=True, raw_out=raw_out)
+            drawn = generation          # the speakers a run lets the pace ceiling go ("no_pace_ceiling_speakers" in its voice.json): their units are drawn as the voice speaks them, with a ~stretchN as the only length they are asked for
+            if isinstance(generation, dict) and str(group.get("speaker_id") or "") in [str(x) for x in [*(generation.get("no_pace_ceiling_speakers") or []), *(generation.get("pace_percent_speakers") or {})]]:
+                drawn = {**generation, "no_pace_ceiling": True}
+            elif isinstance(generation, dict) and str(group.get("speaker_id") or "") in (generation.get("pace_ceiling_speakers") or {}):
+                drawn = {**generation, "pace_ceiling": float(generation["pace_ceiling_speakers"][str(group.get("speaker_id"))])}
+            backend = self._omni_with(drawn)
+            audio, rate, _answer, report, _ref = backend.speak(group, spans, gaps, corpus, takes_out=takes_out, all_takes=True, raw_out=raw_out)
             import soundfile as sf
 
             audio, strays = self._remove_strays(generation, corpus, spans, audio, rate)
+            if getattr(backend, "anchor_blocks", None) and len(spans) > 1:          # the blocks go where the English phrases begin (block_sync): only the silence at the joins changes
+                from . import block_sync
+
+                targets, room = backend.block_targets(group, spans, corpus)
+                if any(t is not None for t in targets):
+                    audio, moved, changes = block_sync.retime(audio, rate, report.get("words") or [], targets, room, floor_s=backend.anchor_blocks / 1000.0)
+                    report = {**report, "words": moved, "block_changes_s": changes}
 
             files: dict[str, list[str]] = {}
             for k, takes in enumerate(takes_out):                          # the three draws of every sentence, kept so that they can be played at once
@@ -1800,6 +2039,14 @@ class Console:
                 return reply(200, self.reference_find_stop(str(data.get("job")), str(data.get("run"))))
             if method == "POST" and path == "/api/reference-bookmark":
                 return reply(200, self.reference_bookmark(str(data.get("job")), str(data.get("run")), data.get("speaker"), data.get("start"), data.get("on"), str(data.get("note") or "")))
+            if method == "GET" and path == "/api/pace":
+                return reply(200, self.pace_view(query.get("job", ""), query.get("run", "")))
+            if method == "GET" and path == "/api/pace-words":
+                return reply(200, self.pace_words(query.get("job", ""), query.get("run", ""), query.get("speaker", "")))
+            if method == "POST" and path == "/api/pace-hear":
+                return reply(200, self.pace_hear(str(data.get("job")), str(data.get("run")), data.get("speaker"), data.get("percent")))
+            if method == "POST" and path == "/api/pace-commit":
+                return reply(200, self.pace_commit(str(data.get("job")), str(data.get("run")), data.get("speaker"), data.get("person"), data.get("percent"), str(data.get("note") or "")[:300]))
             if method == "GET" and path == "/api/book":
                 return reply(200, self.book_view())
             if method == "POST" and path == "/api/book/revoke":

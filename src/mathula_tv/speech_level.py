@@ -68,6 +68,9 @@ PHRASE_MIN_SPEECH_S = 0.25      # a phrase with less speech than this has no lev
 PHRASE_NATURAL_DB = 1.5         # a step this small is how speech is; only what is beyond it is a fault
 PHRASE_HOLD = 0.15              # how strongly a phrase is held to its own level against closing the steps beside it (0 = only the steps matter)
 PHRASE_MAX_GAIN_DB = 8.0
+PHRASE_QUIET_TRIGGER_DB = 4.0   # a phrase this far under the dub's usual speech level is a quiet stretch, not a natural dip
+PHRASE_QUIET_WEIGHT = 4.0       # how strongly that is asked for against the steps and the hold beside it
+PHRASE_QUIET_TOLERANCE_DB = 2.0 # and is raised to within this of the usual level (never above it)
 PHRASE_RAMP_S = 0.05            # the gain changes inside the pause, over at most this long (centred in it)
 _LEVEL_BLOCK = 100              # the speech level around a frame is taken per second, over a few seconds either side
 _LEVEL_REACH = 300
@@ -130,11 +133,21 @@ def level_phrases(audio: np.ndarray, rate: int) -> tuple[np.ndarray, list[dict[s
         row = np.zeros(count)
         row[k], row[k + 1] = -1.0, 1.0                                         # g[k+1] - g[k] = -step: the gains that cancel it
         rows.append(row), target.append(-np.sign(step) * beyond), weight.append(1.0)
-    if not any(t for t in target):
+    levels = []                                                                # each phrase's own speech level; a phrase far under the dub's usual level is raised toward it (job 4eb19c34: the last 7 s at -28/-34 dB against -21)
+    for p in phrases:
+        seg = db[p["a"]: p["b"]]
+        seg = seg[seg > seg.max() - SPEECH_BELOW_LOUDEST_DB]
+        levels.append(float(seg.mean()))
+    seconds = np.array([max(0.0, (p["b"] - p["a"]) * PHRASE_FRAME_S) for p in phrases])
+    usual = float(np.average(levels, weights=seconds)) if seconds.sum() > 0 else 0.0
+    wanted = [max(0.0, usual - lv - PHRASE_QUIET_TOLERANCE_DB) if usual - lv > PHRASE_QUIET_TRIGGER_DB else 0.0 for lv in levels]
+    if not any(t for t in target) and not any(wanted):
         return audio, []
     for k in range(count):
         row = np.zeros(count)
         row[k] = 1.0
+        if wanted[k]:
+            rows.append(row.copy()), target.append(wanted[k]), weight.append(PHRASE_QUIET_WEIGHT)
         rows.append(row), target.append(0.0), weight.append(PHRASE_HOLD)
     w = np.sqrt(np.array(weight))[:, None]
     gains = np.clip(np.linalg.lstsq(np.array(rows) * w, np.array(target) * w[:, 0], rcond=None)[0], -PHRASE_MAX_GAIN_DB, PHRASE_MAX_GAIN_DB)

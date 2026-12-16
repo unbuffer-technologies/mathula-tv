@@ -293,11 +293,11 @@ function login() {
 function header() {
   const tab = (id, label) => h("button", { "aria-current": state.tab === id ? "page" : null, onclick: () => { state.tab = id; state.message = null; loadTab(); } }, label);
   const open = state.questions ? state.questions.open : 0;
-  return h("header", {}, h("h1", {}, "Pronunciation Console"), h("nav", {}, tab("review", "Review"), tab("questions", h("span", {}, "Questions", open ? h("span", { class: "count" }, open) : null)), tab("studio", "Studio"), tab("draws", "Draws"), tab("voices", "Voices"), tab("smith", "Wordsmith"), tab("book", "Book"), tab("rules", "Rules")), h("div", { class: "spacer" }),
+  return h("header", {}, h("h1", {}, "Pronunciation Console"), h("nav", {}, tab("review", "Review"), tab("questions", h("span", {}, "Questions", open ? h("span", { class: "count" }, open) : null)), tab("studio", "Studio"), tab("draws", "Draws"), tab("pace", "Pace"), tab("voices", "Voices"), tab("smith", "Wordsmith"), tab("book", "Book"), tab("rules", "Rules")), h("div", { class: "spacer" }),
     h("button", { class: "btn", onclick: async () => { await api("/api/logout", "POST"); state.signedIn = false; render(); } }, "Sign out"));
 }
 async function loadTab() {
-  try { if (state.tab === "book") state.book = await api("/api/book"); if (state.tab === "rules") state.rules = await api("/api/rules"); if (state.tab === "questions") await loadQuestions(); if (state.tab === "draws") await loadDraws(); if (state.tab === "voices") await loadVoices(); if (state.tab === "studio" && !studio.data && !studio.loading) loadStudio(); } catch (e) { say(e.message); }
+  try { if (state.tab === "book") state.book = await api("/api/book"); if (state.tab === "rules") state.rules = await api("/api/rules"); if (state.tab === "questions") await loadQuestions(); if (state.tab === "draws") await loadDraws(); if (state.tab === "pace") await loadPace(); if (state.tab === "voices") await loadVoices(); if (state.tab === "studio" && !studio.data && !studio.loading) loadStudio(); } catch (e) { say(e.message); }
   render();
 }
 
@@ -655,6 +655,75 @@ function drawsTab() {
 }
 
 
+const pacePerson = {};                  // who each speaker is, typed by the listener, kept while the page redraws
+async function loadPace() {
+  state.pace = null;
+  if (!state.job) return;
+  try { state.pace = await api(`/api/pace?job=${state.job}&run=${encodeURIComponent(state.run)}`); } catch (e) { say(e.message); }
+}
+async function paceMake(sp, r) {            // one step is made (a minute) and waited for; resolves with its url
+  for (let i = 0; i < 80; i++) {
+    const a = await api("/api/pace-hear", "POST", { job: state.job, run: state.run, speaker: sp.speaker, percent: r.percent });
+    if (a.url) return a.url;
+    await new Promise((ok) => setTimeout(ok, 3000));
+  }
+  throw new Error("The voice took too long. Try again in a moment.");
+}
+async function paceHear(sp, r, btn) {
+  const label = btn.textContent; btn.disabled = true; btn.textContent = "Making it…";
+  try { const url = await paceMake(sp, r); await loadPace(); render(); await playUrl(url); return; } catch (e) { say(e.message); }
+  btn.textContent = label; btn.disabled = false;
+}
+async function paceMakeAll(sp, btn) {
+  btn.disabled = true;
+  try {
+    for (const r of sp.rungs) { if (r.url) continue; btn.textContent = `Making ${r.percent === 0 ? "the natural draw" : "+" + r.percent + "%"}…`; await paceMake(sp, r); await loadPace(); render(); }
+    say("All eleven versions are made. Play them in order and commit the first that does not sound rushed.", true);
+  } catch (e) { say(e.message); }
+  btn.disabled = false; render();
+}
+async function paceCommit(sp, r) {
+  try { state.pace = await api("/api/pace-commit", "POST", { job: state.job, run: state.run, speaker: sp.speaker, person: pacePerson[sp.speaker] || sp.speaker, percent: r.percent }); say(`Kept: ${r.percent === 0 ? "the natural draw is not rushed" : "+" + r.percent + "% is the first step that is not rushed"} for ${pacePerson[sp.speaker] || sp.speaker}.`, true); } catch (e) { say(e.message); }
+  render();
+}
+const paceWords = {};                    // the words view of each speaker, once asked for
+async function paceShowWords(sp, btn) {
+  btn.disabled = true; btn.textContent = "Listening to every word…";
+  try { paceWords[sp.speaker] = await api(`/api/pace-words?job=${state.job}&run=${encodeURIComponent(state.run)}&speaker=${encodeURIComponent(sp.speaker)}`); } catch (e) { say(e.message); }
+  render();
+}
+function paceWordsCard(sp) {
+  const w = paceWords[sp.speaker];
+  const button = h("button", { class: "btn", onclick: (e) => paceShowWords(sp, e.currentTarget) }, w ? "Read the words again" : "Show the words");
+  const head = h("div", { class: "alt" }, h("div", {}, h("div", { class: "sp" }, "Which words open up when it is made longer?"), h("div", { class: "muted small" }, w ? w.note : "Needs the natural draw and at least one longer version. A display for your ear, not a verdict.")), h("div", { class: "plays" }, button));
+  if (!w || !w.words.length) return head;
+  const rows = w.words.map((x) => h("div", { class: "alt" }, h("div", {}, h("div", { class: x.verdict === "clear" || x.verdict === "unmeasured" ? "muted" : "sp" }, x.word), h("div", { class: "muted small" }, x.say)), h("div", { class: "muted small" }, x.strip)));
+  return h("div", {}, head, rows,
+    w.stays_low && w.stays_low.length ? h("p", { class: "msg" }, "Not helped by a longer sentence: " + w.stays_low.join(", ") + ". These need time of their own (a comma, a hold or a span of their own), not a longer sentence.") : null);
+}
+function paceCard(sp) {
+  if (sp.none) return h("div", { class: "card" }, h("h2", {}, sp.speaker), h("p", { class: "muted" }, sp.none));
+  const k = sp.kept;
+  const rows = sp.rungs.map((r) => h("div", { class: "alt" }, h("div", {}, h("div", { class: "sp" }, r.percent === 0 ? "The natural draw" : `+${r.percent}% longer`), h("div", { class: "muted small" }, r.seconds ? `${r.seconds} s, ${r.rate} syllables a second` : "Not made yet")),
+    h("div", { class: "plays" }, h("button", { class: "btn", onclick: (e) => paceHear(sp, r, e.currentTarget) }, r.url ? "▶ Hear" : "Make and hear"),
+      h("button", { class: "btn primary", disabled: !r.url, onclick: () => paceCommit(sp, r) }, "First one that is not rushed"))));
+  const person = h("input", { type: "text", placeholder: "Who is this? (their name, kept for their other videos)", value: pacePerson[sp.speaker] || "", oninput: (e) => { pacePerson[sp.speaker] = e.target.value; } });
+  const all = h("button", { class: "btn", onclick: (e) => paceMakeAll(sp, e.currentTarget) }, "Make all eleven versions");
+  return h("div", { class: "card" }, h("h2", {}, `${sp.speaker} · their fastest four seconds, ${sp.region.rate} syllables a second`),
+    sp.stale ? h("p", { class: "msg" }, "Hear this one again: " + sp.stale + ".") : null,
+    k ? h("p", { class: "muted" }, `Kept for ${k.person}: ${k.percent === 0 ? "the natural draw" : "+" + k.percent + "%"}, so up to ${k.zulu_rate_ok} syllables a second in Zulu (${k.ratio_to_english} of their English rate).`) : null,
+    h("div", { class: "alt" }, h("div", {}, h("div", { class: "sp" }, sp.region.text), h("div", { class: "muted small" }, `English, ${sp.region.start}–${sp.region.end} s`)), h("div", { class: "plays" }, h("button", { class: "btn", onclick: () => playUrl(sp.english_url) }, "▶ English"))),
+    h("div", { class: "alt" }, h("div", {}, h("div", { class: "sp" }, sp.text), h("div", { class: "muted small" }, "The sentence of the dub that covers it")), h("div", { class: "plays" }, person, all)),
+    rows, paceWordsCard(sp));
+}
+function paceTab() {
+  const d = state.pace;
+  if (!d) return h("div", { class: "empty" }, "Loading the speakers… (the first time takes a moment)");
+  return h("div", { class: "qs" }, state.message && h("div", { class: "msg" + (state.message.ok ? " ok" : "") }, state.message.text),
+    h("p", { class: "muted" }, "For each speaker, the four seconds of their English with the most syllables in it, and the Zulu sentence that covers it, said by the voice as it naturally does and then made 5, 10 and up to 50 percent longer. Hear the English, then each version in order, and keep the first one that no longer sounds rushed. That step is the speaker's pace for their future videos: the agent lengthens any of their sentences that run faster than it. A speaker with a faster stretch in a later video is heard again."),
+    d.speakers.map(paceCard));
+}
+
 async function loadVoices() {
   state.voices = null;
   if (!state.job) return;
@@ -937,7 +1006,7 @@ function render() {
   buttons = [];
   app.replaceChildren();
   if (!state.signedIn) { app.append(login()); return; }
-  app.append(header(), h("main", {}, state.tab === "review" ? reviewTab() : state.tab === "questions" ? questionsTab() : state.tab === "studio" ? studioTab() : state.tab === "draws" ? drawsTab() : state.tab === "voices" ? voicesTab() : state.tab === "smith" ? smithTab() : state.tab === "book" ? bookTab() : rulesTab()));
+  app.append(header(), h("main", {}, state.tab === "review" ? reviewTab() : state.tab === "questions" ? questionsTab() : state.tab === "studio" ? studioTab() : state.tab === "draws" ? drawsTab() : state.tab === "pace" ? paceTab() : state.tab === "voices" ? voicesTab() : state.tab === "smith" ? smithTab() : state.tab === "book" ? bookTab() : rulesTab()));
   if (state.tab === "review" && state.detail) watchReady();
 }
 start();

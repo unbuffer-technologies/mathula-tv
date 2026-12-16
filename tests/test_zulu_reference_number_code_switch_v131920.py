@@ -55,11 +55,18 @@ def test_isizulu_prefixed_cardinal_is_not_overridden_by_english_code_switch() ->
     assert "ezingu-twenty-four" in result.tts_text
 
 
-def test_rand_million_amount_is_not_overridden_by_english_code_switch() -> None:
-    result = _zulu_dictionary().apply("u-R31 million.")
-    assert "izigidi" in result.tts_text
-    assert "wan" not in result.tts_text
-    assert "triiy" not in result.tts_text
+def test_rand_million_amount_is_code_switched_the_way_isolezwe_writes_it() -> None:
+    # 2026-12-09: the corpus convention (u-R28 million: 169 in Isolezwe against 2 for izigidi ezingama-28 zamarandi) replaces the Azure-era native reading.
+    dictionary = _zulu_dictionary()
+    result = dictionary.apply("u-R31 million.")
+    assert "izigidi" not in result.tts_text and "million rand" in result.tts_text
+    assert result.tts_text.startswith("u-") and "R31" not in result.tts_text
+    assert "wan" not in result.tts_text and "triiy" not in result.tts_text
+    other = dictionary.apply("Ngakho ngo-R250 million, ku-R14.6 million nobhiliyoni engu-R2 billion.").tts_text
+    assert "million rand" in other and "billion rand" in other and "R250" not in other and "R14" not in other and "izigidi" not in other
+    for written in ("izigidi ezingu-28 zamaRandi", "izigidi ezingama-28 zamarandi", "izigidi ezi-28 zamaRandi"):          # the native form is the long reading: the written form chooses
+        native = dictionary.apply(f"Ngakho {written} ezongiwe.").tts_text
+        assert "izigidi ezingamashumi amabili nesishiyagalombili zamaRandi" in native and "twenty" not in native and "million" not in native
 
 
 def test_space_grouped_thousand_reads_as_a_magnitude_not_digit_spelled() -> None:

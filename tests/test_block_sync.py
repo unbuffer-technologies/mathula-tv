@@ -1,0 +1,190 @@
+"""Blocks of a unit placed where the English phrases begin: only the silence at a join changes."""
+import numpy as np
+import pytest
+
+from mathula_tv import block_sync
+
+RATE = 1000
+
+
+def _unit(*blocks):
+    """(audio, words): each block is (start_s, end_s) of a tone, silence between; one word per block."""
+    length = int(max(b for _, b in blocks) * RATE) + 500
+    audio = np.zeros(length, dtype="float32")
+    words = []
+    for k, (a, b) in enumerate(blocks):
+        audio[int(a * RATE):int(b * RATE)] = 0.5
+        words.append({"span": k, "text": f"w{k}", "start_s": a, "end_s": b})
+    return audio, words
+
+
+def _start_of_second_block(audio):
+    loud = np.flatnonzero(np.abs(audio) > 0.1)
+    gaps = np.flatnonzero(np.diff(loud) > 50)
+    return loud[gaps[0] + 1] / RATE
+
+
+def test_a_block_that_starts_late_is_moved_earlier_by_taking_silence_out():
+    audio, words = _unit((0.0, 2.0), (3.5, 5.0))
+    new, moved, changes = block_sync.retime(audio, RATE, words, [2.6], 6.0, floor_s=0.45)
+    assert changes == [pytest.approx(-0.9, abs=0.01)]
+    assert _start_of_second_block(new) == pytest.approx(2.6, abs=0.01)
+    assert moved[1]["start_s"] == pytest.approx(2.6, abs=0.01) and moved[0]["start_s"] == 0.0
+    assert len(new) == len(audio) - 900
+
+
+def test_a_block_that_starts_early_gets_silence_put_in_but_never_past_the_window():
+    audio, words = _unit((0.0, 2.0), (2.5, 4.0))
+    new, moved, _ = block_sync.retime(audio, RATE, words, [3.4], 5.0, floor_s=0.45)
+    assert _start_of_second_block(new) == pytest.approx(3.4, abs=0.01)
+    audio, words = _unit((0.0, 2.0), (2.5, 4.0))
+    new, moved, changes = block_sync.retime(audio, RATE, words, [4.9], 5.0, floor_s=0.45)          # would end at 6.4 s: the window is 5.0 s (+0.2)
+    assert moved[1]["end_s"] <= 5.0 + 0.2 + 0.001 and changes[0] > 0
+
+
+def test_a_join_is_never_made_shorter_than_the_floor_and_a_missing_target_changes_nothing():
+    audio, words = _unit((0.0, 2.0), (3.0, 4.0), (5.0, 6.0))
+    new, moved, changes = block_sync.retime(audio, RATE, words, [2.1, None], 8.0, floor_s=0.45)
+    assert changes[0] == pytest.approx(-0.55, abs=0.01)          # 1.0 s of silence cut to the 0.45 s floor
+    assert changes[1] == 0.0
+    assert moved[2]["start_s"] == pytest.approx(5.0 - 0.55, abs=0.01)
+
+
+def test_sound_is_never_cut():
+    audio, words = _unit((0.0, 2.0), (3.5, 5.0))
+    audio[int(2.7 * RATE):int(2.9 * RATE)] = 0.4          # a breath in the middle of the join
+    new, _, changes = block_sync.retime(audio, RATE, words, [2.6], 6.0, floor_s=0.45)
+    assert changes == [0.0] and len(new) == len(audio)
+
+
+def _english(*words):
+    return [{"text": t, "start": a, "end": b} for t, a, b in words]
+
+
+def test_the_target_of_a_join_is_where_the_english_phrase_after_it_begins():
+    inside = _english(("The", 1.0, 1.2), ("criticism", 1.2, 1.9), ("of", 1.9, 2.0), ("you", 2.0, 2.3), ("Advocate", 3.0, 3.6), ("Mothibi", 3.6, 4.2))
+    aligner = lambda e, z: [(4, 3), (5, 4)]          # Advocate / Mothibi are the 4th and 5th Zulu word
+    targets = block_sync.boundary_targets(["Ukugxekwa kwakho kwakho.", "Advocate Mothibi."], inside, aligner)
+    assert targets == [pytest.approx(2.0)]          # "Advocate" begins 2.0 s after his first word (1.0 s)
+
+
+def test_nothing_aligned_means_no_target():
+    inside = _english(("a", 0.0, 0.2), ("b", 0.2, 0.4), ("c", 0.4, 0.6), ("d", 0.6, 0.8))
+    assert block_sync.boundary_targets(["Sawubona baba.", "Hamba kahle."], inside, lambda e, z: []) == [None]
+    assert block_sync.boundary_targets(["Sawubona baba."], inside, lambda e, z: [(0, 0)]) == []
+
+
+def test_a_hold_inside_a_sentence_becomes_a_join_at_the_comma_that_answers_it():
+    inside = _english(("You", 0.0, 0.2), ("were", 0.2, 0.4), ("new,", 0.4, 0.8), ("maybe", 1.5, 1.9), ("you", 1.9, 2.1), ("did", 2.1, 2.3), ("not", 2.3, 2.5), ("know", 2.5, 2.9))
+    zulu = "Wawumusha, mhlawumbe wawungazi lutho yena."
+    aligner = lambda e, z: [(2, 0), (3, 1)]
+    marked = block_sync.hold_markers(zulu, inside, aligner)
+    assert marked == "Wawumusha, ~pause700 mhlawumbe wawungazi lutho yena."          # his hold of 0.7 s
+    assert block_sync.hold_markers(zulu, _english(*[(t, a, b) for t, a, b in [("You", 0.0, 0.2), ("were", 0.2, 0.4), ("new,", 0.4, 0.8), ("maybe", 0.9, 1.3), ("you", 1.3, 1.5)]]), aligner) == zulu          # a 0.1 s gap is no hold
+    assert block_sync.hold_markers(zulu, inside, None) == zulu
+
+
+def test_a_hold_after_a_lone_opening_connective_is_a_hold_to_insert_not_a_mark():
+    """"But ... that was in relation": the Zulu "Kodwa" has no comma to stop on, so the silence goes into the finished audio (job e323ddc4, 0:14)."""
+    inside = _english(("But", 14.54, 14.68), ("that", 15.55, 15.74), ("was", 15.74, 15.88), ("in", 15.88, 16.06), ("relation", 16.06, 16.42), ("to", 16.42, 16.78), ("arrests", 16.78, 17.08))
+    zulu = "Kodwa lokho kwakumayelana nokuboshwa ngoJuni odlule."
+    aligner = lambda e, z: [(6, 3)]
+    assert block_sync.lone_holds(zulu, inside, aligner) == [(0, 0.45)]          # his 0.87 s, at most LONE_HOLD_MAX_S
+    assert "~pause" not in block_sync.hold_markers(zulu, inside, aligner)
+
+
+def test_a_hold_after_a_word_inside_a_clause_with_no_comma_is_left_alone():
+    inside = _english(("Now", 0.0, 0.3), ("you", 0.3, 0.5), ("have", 0.5, 0.7), ("a", 2.0, 2.1), ("commissioner", 2.1, 2.9))
+    zulu = "Manje unoKhomishana omkhulu kakhulu."
+    aligner = lambda e, z: [(4, 2)]
+    assert block_sync.lone_holds(zulu, inside, aligner) == []
+    assert "~pause" not in block_sync.hold_markers(zulu, inside, aligner)
+
+
+def test_insert_holds_lengthens_the_gap_between_two_words_and_moves_the_rest():
+    audio, words = _unit((0.0, 0.3), (0.34, 0.7), (0.74, 1.0))
+    out, moved, added = block_sync.insert_holds(audio, RATE, words, [(0, 0.6)])
+    assert added == [pytest.approx(0.56, abs=0.01)]          # the gap was 0.04 s, it is now 0.6 s
+    assert moved[0]["start_s"] == words[0]["start_s"] and moved[1]["start_s"] == pytest.approx(words[1]["start_s"] + 0.56, abs=0.01)
+    assert moved[2]["end_s"] == pytest.approx(words[2]["end_s"] + 0.56, abs=0.01)
+    assert len(out) == pytest.approx(len(audio) + 0.56 * RATE, abs=5)
+    assert float(np.max(np.abs(out[int(0.33 * RATE):int(0.34 * RATE) + 500]))) < 0.5          # the new silence lies between the words
+    assert block_sync.insert_holds(audio, RATE, words, [(2, 0.6)])[2] == [0.0]          # nothing after the last word
+
+
+def test_a_lone_opening_connective_gets_a_comma_where_he_held_a_silence_after_his():
+    inside = _english(("But", 14.54, 14.68), ("that", 15.55, 15.74), ("was", 15.74, 15.88), ("in", 15.88, 16.06), ("relation", 16.06, 16.42), ("to", 16.42, 16.78), ("arrests", 16.78, 17.08))
+    zulu = "Kodwa lokho kwakumayelana nokuboshwa ngoJuni odlule."
+    aligner = lambda e, z: [(6, 3)]
+    assert block_sync.lone_commas(zulu, inside, aligner) == "Kodwa, lokho kwakumayelana nokuboshwa ngoJuni odlule."
+    assert block_sync.lone_commas("Kodwa, lokho kwakumayelana nokuboshwa ngoJuni odlule.", inside, aligner) == "Kodwa, lokho kwakumayelana nokuboshwa ngoJuni odlule."
+    assert block_sync.lone_commas(zulu, inside, None) == zulu
+
+
+def test_a_hold_at_a_comma_is_a_hold_to_lengthen_in_the_audio_not_a_split_of_the_generation():
+    inside = _english(("You", 0.0, 0.2), ("were", 0.2, 0.4), ("new,", 0.4, 0.8), ("maybe", 1.9, 2.3), ("you", 2.3, 2.5), ("did", 2.5, 2.7), ("not", 2.7, 2.9), ("know", 2.9, 3.3))
+    zulu = "Wawumusha, mhlawumbe wawungazi lutho yena."
+    aligner = lambda e, z: [(2, 0), (3, 1)]
+    assert block_sync.comma_holds(zulu, inside, aligner) == [(0, 0.9)]          # his 1.1 s, at most COMMA_HOLD_MAX_S
+    assert block_sync.pause_holds(zulu, inside, aligner) == [(0, 0.9)]
+    assert block_sync.hold_markers(zulu, inside, aligner).startswith("Wawumusha, ~pause1100 mhlawumbe")          # the older split, kept for callers that ask for it
+
+
+def test_pause_holds_joins_a_comma_hold_and_a_lone_connective_hold():
+    inside = _english(("But", 0.0, 0.14), ("that", 0.9, 1.1), ("was", 1.1, 1.3), ("new,", 1.3, 1.7), ("maybe", 2.5, 2.9), ("you", 2.9, 3.1))
+    zulu = "Kodwa lokho bekuyisha, mhlawumbe wena."
+    aligner = lambda e, z: [(1, 1), (3, 2), (4, 3)]
+    got = dict(block_sync.pause_holds(zulu, inside, aligner))
+    assert got.get(0) == 0.45 and got.get(2) == 0.8
+
+
+def test_a_unit_whose_window_opened_in_a_silence_begins_where_the_speaker_does():
+    """job e323ddc4 unit 4: the window opens at 64.8 s, his phrase at 65.77 s; the unit is 15.7 s long, the window ends at 81.8 s."""
+    assert block_sync.late_start_shift(64.8, 65.77, 81.8, 64.8 + 15.7) == pytest.approx(0.97)
+    assert block_sync.late_start_shift(64.8, 65.77, 81.8, 64.8 + 16.9) == pytest.approx(0.3)          # only as much as the 0.2 s tail allows
+    assert block_sync.late_start_shift(64.8, 65.77, 81.8, 64.8 + 17.3) == 0.0          # no room: it would end 0.3 s after the window
+    assert block_sync.late_start_shift(64.8, 64.9, 81.8, 70.0) == 0.0                                  # 0.1 s is within the noise
+    assert block_sync.late_start_shift(64.8, 70.0, 81.8, 70.0) == pytest.approx(1.5)                   # never more than MAX_START_SHIFT_S
+
+
+def test_a_short_word_that_opens_a_sentence_and_has_a_comma_takes_the_shorter_silence():
+    inside = _english(("But", 14.54, 14.68), ("that", 15.55, 15.74), ("was", 15.74, 15.88), ("in", 15.88, 16.06), ("relation", 16.06, 16.42), ("to", 16.42, 16.78), ("arrests", 16.78, 17.08))
+    zulu = "Kodwa, lokho kwakumayelana nokuboshwa ngoJuni odlule."
+    aligner = lambda e, z: [(6, 3)]
+    assert block_sync.pause_holds(zulu, inside, aligner) == [(0, 0.45)]
+
+
+def test_the_whole_gap_between_two_words_becomes_exact_silence_of_the_length_asked():
+    rng = np.random.default_rng(1)
+    audio = (0.02 * rng.standard_normal(int(2.0 * RATE))).astype("float32")          # the voice's own low noise, also between the words
+    audio[int(0.2 * RATE):int(0.6 * RATE)] += 0.3 * np.sin(np.linspace(0, 400 * np.pi, int(0.4 * RATE))).astype("float32")
+    audio[int(0.7 * RATE):int(1.0 * RATE)] += 0.3 * np.sin(np.linspace(0, 360 * np.pi, int(0.3 * RATE))).astype("float32")
+    words = [{"span": 0, "text": "a", "start_s": 0.2, "end_s": 0.6}, {"span": 0, "text": "b", "start_s": 0.7, "end_s": 1.0}]
+    out, moved, added = block_sync.insert_holds(audio, RATE, words, [(0, 0.5)])
+    assert added == [pytest.approx(0.4, abs=0.01)] and moved[1]["start_s"] == pytest.approx(0.7 + 0.4, abs=0.01)
+    assert len(out) == pytest.approx(len(audio) + 0.4 * RATE, abs=3)
+    silent = np.abs(out) == 0.0
+    run = np.flatnonzero(np.diff(np.concatenate(([0], silent.astype(int), [0]))) != 0)
+    assert (run[1] - run[0]) / RATE == pytest.approx(0.5 - 2 * block_sync.EDGE_S, abs=0.01)          # the whole gap, less the sound each word keeps
+    assert run[0] / RATE == pytest.approx(0.6 + block_sync.EDGE_S, abs=0.01)
+    assert float(np.max(np.abs(out[int(0.2 * RATE):int(0.55 * RATE)]))) > 0.2                       # the words are as they were
+    assert float(np.max(np.abs(out[int(1.15 * RATE):int(1.4 * RATE)]))) > 0.2
+
+
+def test_the_inserted_pause_is_the_fill_the_studio_gives():
+    audio, words = _unit((0.0, 0.3), (0.34, 0.7))
+    out, moved, added = block_sync.insert_holds(audio, RATE, words, [(0, 0.6)], lambda n: np.full(n, 0.004, dtype="float32"))
+    middle = out[int(0.4 * RATE):int(0.8 * RATE)]
+    assert float(np.min(middle)) == pytest.approx(0.004) and float(np.max(middle)) == pytest.approx(0.004)
+    assert len(out) == pytest.approx(len(audio) + added[0] * RATE, abs=3)
+
+
+def test_a_hold_of_the_speaker_is_written_as_an_ellipsis_after_the_word_that_answers_it():
+    inside = _english(("But", 14.54, 14.68), ("that", 15.55, 15.74), ("was", 15.74, 15.88), ("in", 15.88, 16.06), ("relation", 16.06, 16.42), ("to", 16.42, 16.78), ("arrests", 16.78, 17.08))
+    zulu = "Kodwa lokho kwakumayelana nokuboshwa ngoJuni odlule."
+    aligner = lambda e, z: [(6, 3)]
+    assert block_sync.ellipsis_holds(zulu, inside, aligner) == "Kodwa... lokho kwakumayelana nokuboshwa ngoJuni odlule."
+    assert block_sync.ellipsis_holds("Kodwa, lokho kwakumayelana nokuboshwa ngoJuni odlule.", inside, aligner) == "Kodwa... lokho kwakumayelana nokuboshwa ngoJuni odlule."
+    assert block_sync.ellipsis_holds(zulu, inside, None) == zulu
+    short = _english(("But", 14.54, 14.68), ("that", 14.9, 15.1), ("was", 15.1, 15.3), ("in", 15.3, 15.5), ("relation", 15.5, 15.9), ("to", 15.9, 16.1), ("arrests", 16.1, 16.4))
+    assert block_sync.ellipsis_holds(zulu, short, aligner) == zulu                          # a hold under ELLIPSIS_FROM_S is left to the voice

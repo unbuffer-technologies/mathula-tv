@@ -1007,8 +1007,10 @@ def test_a_short_stock_line_inside_its_breath_is_told_to_stay_short_and_a_unit_a
     assert "add_about_syllables" not in gap
     # a unit more than its breath short, with room in the budget, is still given a number to add
     assert "add_about_syllables" in length_gap("uku " * 20, {"measured_ms": 12000, "window_ms": 20000})      # 40 syllables, 6.5 s of room beyond the breath, a budget of 70
-    # the breath is a tenth of the window, 0.3 to 1.5 s
-    assert "leave_short" in length_gap("ba " * 20, {"measured_ms": 9000, "window_ms": 10000})        # 1.0 s short of 10 s: its breath
+    # the breath is a tenth of the window, 0.3 to 1.5 s; half a second short is left, a second short is closed with words (a courteous closer when the English is all said)
+    assert "leave_short" in length_gap("ba " * 20, {"measured_ms": 9500, "window_ms": 10000})
+    closing = length_gap("ba " * 20, {"measured_ms": 9000, "window_ms": 10000})                     # 1.0 s short of 10 s: its breath, but the lips move over silence
+    assert "leave_short" not in closing and closing["close_about_syllables"] == 2 and "Closing the window" in closing["close_note"]       # (1000 - 300) ms at 450 ms a syllable
     # a unit already holding its budget gets nothing to add however short it is
     full = length_gap("ba " * 50, {"measured_ms": 9000, "window_ms": 20000})                            # 50 syllables against a budget of 70: room for 20
     assert "add_about_syllables" in full
@@ -1021,7 +1023,7 @@ def test_the_agent_prompt_forbids_padding_to_fill_a_window_and_asks_for_comprehe
     from mathula_tv import dub_agent
 
     prompt = dub_agent._SYSTEM_PROMPT_TEMPLATE
-    assert "Never add a word" in prompt and "leave_short" in prompt and "syllable_budget_about" in prompt and "Broadcast brevity" in prompt and "Syllable density" in prompt
+    assert "Closing the window" in prompt and "DISCOURSE" in prompt and "close_about_syllables" in prompt and "leave_short" in prompt and "syllable_budget_about" in prompt and "Broadcast brevity" in prompt and "Syllable density" in prompt
     assert "Comprehension and fluidity" in prompt
     assert "ntambama" not in prompt        # a rule for the failure (padding), not for one word it showed up in
     assert "Length by grammar" in prompt and "measure_tts_batch" in prompt

@@ -898,9 +898,9 @@ def test_the_studio_makes_every_unit_once_and_lays_them_on_one_timeline_with_the
         assert answer["pending"] and answer["total"] == 2
         time.sleep(0.05)
     assert answer.get("ready"), answer
-    assert answer["url"].startswith("/audio/") and [u["start_s"] for u in answer["units"]] == [0.0, 10.0] and answer["seconds"] >= 11.0
+    assert answer["url"].startswith("/audio/") and [u["start_s"] for u in answer["units"]] == [0.0, 9.9] and answer["seconds"] >= 10.9          # the second unit is put its own 0.1 s lead-in earlier: its first word begins at the window start
     second = [s for s in answer["sentences"] if s["unit"] == 1]
-    assert second and second[0]["words"][0]["start"] == pytest.approx(10.1)                  # the unit's words are shifted to where the unit is laid
+    assert second and second[0]["words"][0]["start"] == pytest.approx(10.0)                  # the unit's words are shifted to where the unit is laid
     assert len(drawn.omni.calls) == 2                                                          # one synthesis per unit
     call(drawn, "POST", "/api/studio-run", {"job": JOB, "run": "prod-1"}, cookie=cookie)
     assert len(drawn.omni.calls) == 2                                                          # asked again: nothing is made again
@@ -1018,6 +1018,8 @@ def test_a_run_can_ask_for_its_own_decoding_settings_and_its_studio_is_a_differe
     (runs / "prod-1-pt1" / CLIP / "voice.json").write_text(json.dumps({"span_sentences": "fill", "splice": False}), encoding="utf-8")
     assert drawn._run_voice(JOB, "prod-1-pt1") == {"span_sentences": 99, "splice_names": False}                                                  # a run can ask for no splicing
     assert drawn._omni_with({"span_sentences": 99, "splice_names": False}).splice_names is False and drawn._omni_with({"span_sentences": 99}).splice_names is True
+    (runs / "prod-1-pt1" / CLIP / "voice.json").write_text(json.dumps({"span_sentences": 1}), encoding="utf-8")
+    assert drawn._run_voice(JOB, "prod-1-pt1") == {"span_sentences": 1} and drawn._omni_with({"span_sentences": 1}).span_sentences == 1          # one sentence per generation is recorded, so a process whose environment says fill still renders what the agent measured
     (runs / "prod-1-pt1" / CLIP / "voice.json").write_text(json.dumps({"primer_syllables": 1.5}), encoding="utf-8")
     assert drawn._run_voice(JOB, "prod-1-pt1") == {"primer_syllables": 1.5} and drawn._omni_with({"primer_syllables": 1.5}).match_primer_syllables == 1.5
     (runs / "prod-1-pt1" / CLIP / "voice.json").write_text(json.dumps({"pin_to_reference": True}), encoding="utf-8")

@@ -31,6 +31,7 @@ import numpy as np
 import soundfile as sf
 
 from . import omnivoice_duration as od
+from .delivery import STRETCH_MARKER
 from . import abbreviations
 from . import reference_library
 
@@ -49,6 +50,7 @@ NAME_CONNECTORS = frozenset({"and", "&", "of", "the", "in", "at"})          # a 
 NUMBER_SIMILARITY = 0.95     # a number the speaker says must be said as the dub spells it: "four" and the word "for" are 0.86 alike, "seven" and "even" 0.89, and are not the same word
 NUMBER_RESPELLED = abbreviations.NUMBER_RESPELLED          # how the dub spells an English number word for the voice -> the word the speaker says
 NUMBER_WORDS = abbreviations.NUMBER_WORDS
+PRIME_FIGURES = (os.environ.get("OMNIVOICE_PRIME_FIGURES") or "0").strip().lower() in {"1", "true", "yes", "on"}          # a year or a figure after a Zulu prefix ("ngo-nineteen-ninety-four", "angu-ninety-seven") is not primed from the speaker's saying of it: the model reads the English number words itself (OMNIVOICE_PRIME_FIGURES=1 brings the priming back)
 
 
 def number_phrase(core: str) -> list[str] | None:
@@ -170,6 +172,13 @@ REFERENCE_RATE = 24000
 DEFAULT_NUM_STEP = 64         # refinement steps of every synthesis: the agent's measurements, its submissions, the render and the Studio (32 is the model's default; 64 gave the tightest draws and a slower reading of a rushed word, and one setting everywhere means the first measurement is the final audio)
 SECONDS_PER_COPY = 20.0       # a copy of the voice service (one GPU) for each cluster's worth of speech (CLUSTER_MAX_S) of source audio, held for the length of a job (omnivoice_scale): a unit's spans are spoken side by side, one per copy
 MAX_COPIES = 4                # the service's own cap (--max-instances), well under the project's L4 quota
+PACE_CEILING = float(os.environ.get("OMNIVOICE_PACE_CEILING") or 5.8)          # syllables a second: a span the voice speaks faster than this is spoken again with its duration pinned to its syllables at this pace (2026-12-09: the speed setting made the voice sluggish; the pinned length stretches the model's own plan).  0 switches it off
+PACE_MIN_SYLLABLES = 8          # a shorter span is left as it is: its pace is not a measure
+PACE_OWN_ELASTICITY = 0.8          # first guess: a generation asked for 10% longer gives its sentence about 8% more; measured per request after the first draw (a long lead sentence takes most of a pin: job 379b79a7 u2 s3 asked +4 s, got +0.3 s)
+PACE_OWN_AIM = 0.985          # the length is asked for at 1.5% under the ceiling's pace: a pin lands within a few hundredths of a second either side (14 syllables asked at 5.8 came back 5.9)
+PACE_OWN_OVERSHOOT = 1.2          # a draw whose own words came out more than this much longer than asked is a failed draw (job 379b79a7 u2 s3: asked 5.6 s, third draw 9.7 s = 3.3 syllables a second)
+PACE_OWN_TOLERANCE = 0.99          # a sentence's own words must reach this much of the length the ceiling asks for (a sentence is not allowed to stay above 5.8: the span mean was lenient at 0.97)
+PACE_TOLERANCE = 0.97          # a redraw that reaches this much of the target length is accepted
 DEFAULT_SPEED = 1.0           # the voice speaks at the pace of its reference clip, which is the speaker's own: no slowing, no stretching
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-ZÀ-ɏ\"'(])")
 MAX_SPAN_CHARS = 280          # about 15-20 s of speech: what one generation was judged to hold; a longer sentence is still one span
@@ -253,6 +262,18 @@ class ReferenceBank:
         self._tone: tuple[np.ndarray, float] | None = None
         self.library_folder: Path | None = None
         self.external: list[dict[str, Any]] = []          # clips of the speaker's voice fetched from another recording (reference_library): never chosen on their own, only when pinned
+
+    def refined_words(self) -> list[dict[str, Any]]:
+        """The source's timed words with their edges moved out of the stretches where the audio is silent (mouth_map): the recogniser gives the word after a pause the pause as its own length and drops a short
+        "So,", so the gaps between ITS word times miss a hold that the audio shows (job e323ddc4: "But" 14.54-15.26 s with the speaker silent from 14.7 to 15.4 s).  Used where a hold or a join is placed against
+        the speaker's mouth; the words themselves (``self.words``) are untouched."""
+        cached = getattr(self, "_refined", None)
+        if cached is None:
+            from . import mouth_map
+
+            cached = mouth_map.refine_words(self.words, mouth_map.silences_of(self.audio_path), mouth_map.runs_of(self.audio_path))
+            self._refined = cached
+        return cached
 
     @staticmethod
     def _speaker_pace(candidates: Sequence[Mapping[str, Any]], words: Sequence[Mapping[str, Any]] = (), speaker_of_raw: Mapping[str, str] | None = None) -> dict[str, float]:
@@ -462,7 +483,22 @@ class ReferenceBank:
         enough to say something about the voice."""
         usual = self._pace.get(str(candidate["speaker"])) or self._pace.get("") or float(candidate["wps"])
         return (float(candidate["confidence"]) - 1.0 * abs(float(candidate["wps"]) / usual - 1.0) - 0.3 * int(candidate["gaps"])
-                - 0.02 * abs((candidate["end"] - candidate["start"]) - CLIP_TARGET_S) - self.HESITATION_WEIGHT * (1.0 - self._fluency(candidate)))
+                - 0.02 * abs((candidate["end"] - candidate["start"]) - CLIP_TARGET_S) - self.HESITATION_WEIGHT * (1.0 - self._fluency(candidate)) - self._ending_cost(candidate))
+
+    ENDS_MID_SENTENCE_COST = 0.15          # a clip that stops in the middle of a sentence: the voice carries on from where it stopped ("...of", "...you")
+    TRAILING_EXTENDER_COST = 0.4           # a clip that ends on a vague extender ("and stuff", "or something", "you know"): the voice puts it on the end of its own sentences (job 379b79a7)
+    _EXTENDER = re.compile(r"(?:\band\s+(?:stuff|things?(?:\s+like\s+that)?|so\s+on(?:\s+and\s+so\s+forth)?|so\s+forth|all\s+that|what\s?not)|\bor\s+(?:something|whatever|anything|so)|\byou\s+know|\bet\s+cetera|\betc)\W*$", re.I)
+
+    def _ending_cost(self, candidate: Mapping[str, Any]) -> float:
+        """What the end of a clip costs as a reference: the clip's last words are what a voice that has more room than its words need tends to add at the end of a sentence, so a clip should end where a
+        sentence ends, on a word that carries meaning (a general extender is the kind of tail that leaks)."""
+        text = str(candidate.get("text") or "").strip()
+        if not text:
+            return 0.0
+        cost = 0.0 if text[-1] in ".?!…" else self.ENDS_MID_SENTENCE_COST
+        if self._EXTENDER.search(text):
+            cost += self.TRAILING_EXTENDER_COST
+        return cost
 
     HESITATION_WEIGHT = 1.0               # what a clip full of hesitation costs against one with none: the recogniser reports almost no word gaps (its times run on), so "gaps" never saw "to, you know, to, you know,"
 
@@ -505,7 +541,8 @@ class ReferenceBank:
             if figure:                                                           # a year or a figure the Zulu prefix is glued to: all of its words are one run, as the speaker says them
                 if current:
                     runs.append(current)
-                runs.append(figure)
+                if PRIME_FIGURES:                                                # off since 2026-12-09 (the user): the model says an English number by itself, so the speaker's saying of it is not copied; it is still not read as a name or an English word
+                    runs.append(figure)
                 current = []
                 continue
             if spaced or ("-" in core and stem.isalpha() and stem.islower() and len(stem) >= 3):          # an English word kept in English after a Zulu class prefix ("ama-details", "ezingu-forty"): when the speaker says it, its audio is the pronunciation, as a name's is (prod-x1: the voice dropped the t of "details" in every draw; three letters since 2026-12-15, for "i-mic": the speaker says "mic" and the voice read it as English "mike")
@@ -943,47 +980,15 @@ class ReferenceBank:
             return (0, step, -fidelity, middle)
         return (1, step, middle, -fidelity)
 
-    def _letters_a_second(self, c: Mapping[str, Any]) -> float:
-        """The pace of a clip in letters a second, the measure the voice's length formula takes from its reference."""
-        return sum(ch.isalpha() for ch in str(c["text"])) / max(float(c["end"]) - float(c["start"]), 0.1)
-
-    REFERENCE_PACE_CEILING = 12.0          # letters a second: above this the recogniser's pick is not cloned, the speaker's slowest believed clip is
-    REFERENCE_TRUST = 0.75                 # a clip's pace is believed when the aligner hears its transcript at least this share as well as the speaker's best clip
-
-    def _fidelity(self, c: Mapping[str, Any]) -> float:
-        q = self._quality(c)
-        return float(q["fidelity"]) if q is not None and q.get("fidelity") is not None else 0.0
-
-    def _slowest_wanted(self, speaker_id: str) -> tuple[bool, float]:
-        """(whether this speaker's reference is their slowest believed clip, the share of the best fidelity a clip needs to be believed).  It is when the clip the old score likes best (_score: clearly
-        transcribed, fluent, at the speaker's usual pace, a good length) runs above REFERENCE_PACE_CEILING letters a second: the voice copies its reference's pace one for one, and a quick one made the anchor
-        rush (the 3 s clip at 14.2 letters a second read 217 letters in 15 s: 14.0 a second against 13.0 for the 99th percentile of isiZulu speakers)."""
-        memo = self.__dict__.setdefault("_slowest_memo", {})
-        if speaker_id not in memo:
-            mine = [x for x in self._candidates if x["speaker"] == speaker_id]
-            liked = min(mine, key=lambda x: (-self._score(x), x["start"])) if mine else None
-            best = max([self._fidelity(x) for x in mine] or [0.0])
-            memo[speaker_id] = (liked is not None and round(self._letters_a_second(liked), 1) > self.REFERENCE_PACE_CEILING, best)
-        return memo[speaker_id]
-
     def _rank_key(self, speaker_id: str, c: Mapping[str, Any]) -> tuple[Any, ...]:
-        """How a speaker's clips are put in order (smallest first), every clip in the one list: the clip the listener chose; then the old score's order (_score, best first), except for a speaker whose best-liked
-        clip is quicker than REFERENCE_PACE_CEILING: for them the clips that are not too quick come first, in the old score's order, and the ones that are too quick come after them, slowest first.  The voice copies its reference's pace
-        AND its pauses, and nothing is pinned per unit any more, so the reference sets the speaking pace of the whole dub.  A clip's pace is its transcript's letters over its seconds, so it is only believed where the transcript is what is said: a clip the aligner hears under
-        REFERENCE_TRUST of the speaker's best comes after the believed ones (the second speaker's slowest 'clip', 5.1 letters a second, was a mis-heard line at fidelity 0.55).  Nothing is dropped.
-        Job b0656945: the SLOWEST clip first picked the speaker's most hesitant one (8.3 letters a second, four pauses, fluency 0.38: the pauses are what made it slow; the speaker says 12.8 letters a second between them), and the dub dragged."""
+        """How a speaker's clips are put in order (smallest first): the clip the listener chose, then _score (best first): clearly transcribed, FLUENT, at the speaker's usual pace, a good length, and ending where a
+        sentence ends.  The voice copies its reference's pace AND its pauses AND the way it ends.  Until 2026-12-09 a speaker whose best clip was quick (over 12 letters a second) was cloned from their SLOWEST clip, so
+        that the dub would not rush; the pace ceiling (PACE_CEILING: a span faster than it is spoken again with its duration pinned) does that now, and the slowest clip is the hesitant one (job 379b79a7: the
+        speaker's slowest, 8.9 letters a second, a stalling clip ending 'and stuff', was the reference, and the dub stalled mid-sentence and said 'stuff' at the end of sentences).  Nothing is dropped."""
         chosen = self.reference_overrides.get(speaker_id)
         if chosen is not None and abs(float(c["start"]) - chosen) < 0.06:
             return (-2, 0.0, 0.0, 0.0, c["start"])
-        slowest, best = self._slowest_wanted(speaker_id)
-        if not slowest:
-            return (0, 0.0, 0.0, -self._score(c), c["start"])
-        fidelity = self._fidelity(c)
-        believed = 0 if fidelity >= self.REFERENCE_TRUST * best else 1
-        pace = round(self._letters_a_second(c), 1)
-        if pace <= self.REFERENCE_PACE_CEILING:                          # a clip that is not too quick is chosen as any speaker's is: the old score (clear, FLUENT, the speaker's usual pace)
-            return (believed, 0, 0.0, -self._score(c), c["start"])
-        return (believed, 1, pace, -fidelity, -self._score(c), c["start"])        # only the clips that ARE too quick are put slowest first, after those that are not
+        return (0, 0.0, 0.0, -self._score(c), c["start"])
 
     PAUSE_CLIPS = 40                      # the longest clips of the speaker, looked at for their pauses
     PAUSE_MIN_RUNS = 8                    # fewer pauses than this say nothing about the speaker
@@ -1213,7 +1218,10 @@ def protect_names(text: str, tokens: Sequence[str]) -> tuple[str, dict[str, str]
     out = text
     for number, token in enumerate(tokens):
         placeholder = "Zqprot" + "".join(chr(97 + int(digit)) for digit in f"{number:02d}")          # letters only: no number or figure rule touches it
-        pattern = re.compile(rf"(?:\b|(?<=[a-z]))({re.escape(token)})(?![A-Za-z'\u2019])")          # after a word boundary, or glued to a Zulu prefix of any length (kwamaHawks, ngowayengu-Superintendent)
+        from .pronunciation import _ZU_MONTH_BY_ALIAS
+
+        before_year = r"(?!\s*,?\s*(?:19|20)[0-9]{2}(?![0-9]))" if token.casefold() in _ZU_MONTH_BY_ALIAS else ""          # a month with a year after it is left to the date rules: behind a placeholder the year is read as digits ("ngo-April 2026" -> "two zero two six", job e323ddc4)
+        pattern = re.compile(rf"(?:\b|(?<=[a-z]))({re.escape(token)})(?![A-Za-z'\u2019]){before_year}")          # after a word boundary, or glued to a Zulu prefix of any length (kwamaHawks, ngowayengu-Superintendent)
 
         def put(match: "re.Match[str]", placeholder: str = placeholder, token: str = token) -> str:
             mapping[placeholder] = token
@@ -1271,6 +1279,9 @@ class OmniVoiceClient:
         self._slots: Any = None
         self.default_generation: dict[str, float] = {"num_step": DEFAULT_NUM_STEP}          # decoding settings of every request unless the caller sets its own
         self._token: tuple[str, float] | None = None
+        self.pace_ceiling = PACE_CEILING         # see PACE_CEILING
+        self.pace_parts: dict[str, tuple[str | None, str | None]] = {}          # generation text -> (the lead sentence spoken in front of it, what follows it): speak() fills it, _paced reads it to hold the sentence ITSELF to the ceiling
+        self.pace_log: list[dict[str, Any]] = []          # every span that was spoken again to hold the ceiling: its text, the natural and the target length, what the pinned draws gave
 
     def _id_token(self) -> str:
         if self._token and time.time() < self._token[1]:
@@ -1330,9 +1341,154 @@ class OmniVoiceClient:
             progress(f"[voice] {len(seen)} copy of the voice answered after {time.time() - started:.0f} s" if len(seen) == 1 else f"[voice] {len(seen)} copies of the voice answered after {time.time() - started:.0f} s")
         return sorted(seen)
 
-    def synthesize(self, *, spans: Sequence[str], gaps_ms: Sequence[int], reference: Reference | None, durations_s: Sequence[float | None] | None = None,
-                   speed: float = 1.0, lora: bool = True, align: bool = False, languages: Sequence[str | None] | None = None,
-                   generation: Mapping[str, float] | None = None, seeds: Sequence[int | None] | None = None) -> dict[str, Any]:
+    def synthesize(self, **ask: Any) -> dict[str, Any]:
+        """The service's reply for these spans (``_synthesize_plain``), with every span that runs faster than the pace ceiling spoken again at its relative duration (``_paced``)."""
+        stretch = float(ask.pop("stretch", 1.0) or 1.0)          # the unit's ~stretchN as a factor (unit_stretch)
+        ceiling = 0.0 if ask.pop("ceiling_off", False) else self.pace_ceiling          # a speaker with a percentage of their own is held by that percentage, not by the global ceiling
+        reply = self._synthesize_plain(**ask)
+        if not ceiling and stretch == 1.0:
+            return reply
+        try:
+            return self._paced(reply, ask, stretch, ceiling)
+        except Exception as exc:             # noqa: BLE001 - holding the pace is an improvement: whatever goes wrong in it, the draw as the voice made it stands (and the log says it did)
+            self.pace_log.append({"error": f"{type(exc).__name__}: {str(exc)[:160]}"})
+            return reply
+
+    @staticmethod
+    def _between_sentences_s(reply: Mapping[str, Any], index: int, count: int, text: str = "") -> float:
+        """The silence the voice left between the sentences of one span (from the word times of its draw), 0.0 when the reply has none: a span's average pace includes it, a sentence's pace does not (2026-12-09: sentences
+        ran at 6.3 syllables a second inside spans held to 5.8 on average).  The reply's words are the aligner's (start, end, no text): they are paired with the span's own words, in order, when the counts agree."""
+        try:
+            from . import speech_density as sd
+
+            words = reply.get("words")
+            if not isinstance(words, list) or len(words) != count or not isinstance(words[index], list):
+                return 0.0
+            timed = words[index]
+            tokens = str(text).split()
+            if tokens and len(tokens) == len(timed) and all(isinstance(w, Mapping) for w in timed):
+                timed = [{"text": t, "start": w.get("start", w.get("start_s")), "end": w.get("end", w.get("end_s"))} for t, w in zip(tokens, timed)]
+            rows = sd.sentence_rates(timed)
+            if len(rows) < 2:
+                return 0.0
+            return max(0.0, (rows[-1]["end_s"] - rows[0]["start_s"]) - sum(r["seconds"] for r in rows))
+        except Exception:                                                  # noqa: BLE001 - a refinement of the ceiling: without it the span's mean stands
+            return 0.0
+
+    def _own_pace(self, reply: Mapping[str, Any], index: int, count: int, text: str) -> tuple[float, int, float] | None:
+        """The span's OWN words inside a generation that also carries a lead sentence in front and a follow word after (speak() registers them in ``pace_parts``): (seconds from its first word to its last,
+        its syllables, the silence between its sentences), or None when the word times cannot be paired with the text.  2026-12-10 (job 379b79a7 u2): the ceiling was held on lead + sentence together, and a
+        short slow lead pulled the average to 5.8 while the sentence itself ran 7.5; it is the sentence that has to be at the ceiling."""
+        try:
+            from . import speech_density as sd
+
+            lead, follow = self.pace_parts.get(text, (None, None))
+            words = reply.get("words")
+            if not isinstance(words, list) or len(words) != count or not isinstance(words[index], list):
+                return None
+            tokens, timed = str(text).split(), words[index]
+            if len(tokens) != len(timed) or not all(isinstance(w, Mapping) for w in timed):
+                return None
+            first = len(lead.split()) if lead else 0
+            last = len(tokens) - (len(str(follow).split()) if follow else 0)
+            if last - first < 1:
+                return None
+            own = [{"text": tok, "start": w.get("start", w.get("start_s")), "end": w.get("end", w.get("end_s"))} for tok, w in zip(tokens[first:last], timed[first:last])]
+            rows = sd.sentence_rates(own)
+            if not rows:
+                return None
+            seconds = rows[-1]["end_s"] - rows[0]["start_s"]
+            return seconds, sum(int(r["syllables"]) for r in rows), max(0.0, seconds - sum(r["seconds"] for r in rows))
+        except Exception:                                                  # noqa: BLE001 - a refinement: without it the whole generation's mean stands
+            return None
+
+    def _paced(self, reply: dict[str, Any], ask: Mapping[str, Any], stretch: float = 1.0, ceiling: float | None = None) -> dict[str, Any]:
+        """A span the voice said faster than ``pace_ceiling`` syllables a second is drawn again with its duration pinned to its syllables at that pace (relative duration: the length asked for is the length the
+        pace needs, not a multiple of the draw, and the voice keeps its own speed).  The pin does not answer one to one (x1.41 gave +28% on one reference, +40% on another), so a draw that falls short is
+        asked once more with the pin scaled by what it missed; the draw nearer the target is kept.  A span with a duration of its own (the pinned stretches) and a short span are left alone.
+        ``stretch`` (the unit's ~stretchN, 1.0 = none) asks for a span that is under the ceiling to be spoken that much longer by the same pin: the agent's tool for a unit a little short of its window."""
+        from . import omnivoice_cache as oc
+
+        ceiling = self.pace_ceiling if ceiling is None else ceiling
+        spans = list(ask["spans"])
+        pinned = list(ask.get("durations_s") or [])
+        parts, rate = oc.split_reply(reply)
+        if len(parts) != len(spans):
+            return reply
+        todo: dict[int, float] = {}
+        own_goal: dict[int, tuple[float, float]] = {}          # span -> (the seconds its own words need at the ceiling, the seconds they had): the generation is lengthened by the difference
+        for index, text in enumerate(spans):
+            if (index < len(pinned) and pinned[index]) or syllables(text) < PACE_MIN_SYLLABLES:
+                continue
+            speech = len(parts[index]) / rate - od.EDGE_PAD_S
+            own = self._own_pace(reply, index, len(spans), text) if ceiling else None
+            if own is not None:
+                need = own[1] / (ceiling * PACE_OWN_AIM) + own[2]
+                if own[0] < (own[1] / ceiling + own[2]) * 0.995:          # the sentence is above the ceiling: pin it to the aimed length (a sentence already under the ceiling is left as it is)
+                    todo[index] = speech * (need / max(own[0], 0.1)) ** (1.0 / PACE_OWN_ELASTICITY)          # the generation is asked for as many times longer as the sentence's own words need to be (the model spreads a pin over lead, sentence and follow alike)
+                    own_goal[index] = (need, own[0])
+                    continue
+                target = 0.0
+            else:
+                target = syllables(text) / ceiling + self._between_sentences_s(reply, index, len(spans), text) if ceiling else 0.0          # the sentences' own speech is held to the ceiling; the silence between them is not counted against it
+            if own is None and ceiling and speech < target * PACE_TOLERANCE:
+                todo[index] = target
+            elif stretch != 1.0 and (not ceiling or syllables(text) / max(speech, 0.1) < ceiling):          # under the ceiling already: the agent's stretch or compress
+                todo[index] = max(speech * stretch, syllables(text) / ceiling) if (stretch < 1.0 and ceiling) else speech * stretch          # a compress never lifts the pace past the ceiling
+        if not todo:
+            return reply
+        align = bool(ask.get("align"))
+        words = list(reply["words"]) if align and isinstance(reply.get("words"), list) and len(reply["words"]) == len(spans) else None
+        if align and words is None:
+            return reply
+        seeds, languages = list(ask.get("seeds") or []), list(ask.get("languages") or [])
+        new_parts, gpu = list(parts), float(reply.get("gpu_s") or 0.0)
+        for index, target in todo.items():
+            natural = len(parts[index]) / rate
+            shorter = target < natural - od.EDGE_PAD_S                    # a compress: the pin is below the draw, and a draw within the tolerance on either side is enough
+            pin, best, tries, best_score = target + od.EDGE_PAD_S, None, [], None
+            goal = own_goal.get(index)
+            seen_gen, seen_own, elastic = natural - od.EDGE_PAD_S, (goal[1] if goal else 0.0), PACE_OWN_ELASTICITY
+            for _attempt in range(3 if goal is not None else 2):          # a sentence held by its own words gets a third draw: the pin's answer is learned from the first two
+                one = self._synthesize_plain(spans=[spans[index]], gaps_ms=[], reference=ask["reference"], durations_s=[round(pin, 3)], speed=ask.get("speed", 1.0), lora=ask.get("lora", True), align=align,
+                                             languages=[languages[index]] if index < len(languages) else None, generation=ask.get("generation"), seeds=[seeds[index]] if index < len(seeds) else None)
+                got_parts, got_rate = oc.split_reply(one)
+                if got_rate != rate or len(got_parts) != 1 or (align and not (isinstance(one.get("words"), list) and one["words"])):
+                    break
+                got = len(got_parts[0]) / rate - od.EDGE_PAD_S
+                tries.append({"pin_s": round(pin, 2), "got_s": round(got, 2)})
+                gpu += float(one.get("gpu_s") or 0.0)
+                if goal is not None:
+                    mine = self._own_pace(one, 0, 1, spans[index])
+                    if mine is not None:
+                        tries[-1]["own_s"] = round(mine[0], 2)
+                        score = (not goal[0] * PACE_OWN_TOLERANCE <= mine[0] <= goal[0] * PACE_OWN_OVERSHOOT, abs(mine[0] - goal[0]))          # a draw that reaches the ceiling beats one that stays above it; then the nearer
+                        if best is None or score < best_score:
+                            best, best_score = (got, got_parts[0], one["words"][0] if align else None), score
+                        if goal[0] * PACE_OWN_TOLERANCE <= mine[0] <= goal[0] * PACE_OWN_OVERSHOOT or got <= 0:
+                            break
+                        if got > seen_gen * 1.02 and mine[0] > seen_own > 0:
+                            elastic = min(max(math.log(mine[0] / seen_own) / math.log(got / seen_gen), 0.3), 1.5)          # how much of the extra length reached the sentence
+                        seen_gen, seen_own = got, mine[0]
+                        pin = min(max(got * (goal[0] / max(mine[0], 0.1)) ** (1.0 / elastic) + od.EDGE_PAD_S, 0.5 * natural), 2.5 * natural)
+                        continue
+                if best is None or abs(got - target) < abs(best[0] - target):
+                    best = (got, got_parts[0], one["words"][0] if align else None)
+                if got <= 0 or (target * PACE_TOLERANCE <= got <= target / PACE_TOLERANCE if shorter else got >= target * PACE_TOLERANCE):
+                    break
+                pin = min(max(pin * target / got, 0.5 * natural), 2.2 * natural)
+            was = len(parts[index]) / rate - od.EDGE_PAD_S
+            if best is not None and ((best_score is not None and best_score < (goal[1] < goal[0] * PACE_OWN_TOLERANCE, abs(goal[1] - goal[0]))) if goal is not None and best_score is not None else abs(best[0] - target) < abs(was - target)):          # kept only when nearer the target than the draw it replaces
+                new_parts[index] = best[1]
+                if words is not None:
+                    words[index] = best[2]
+            self.pace_log.append({"text": spans[index][:60], "natural_s": round(natural - od.EDGE_PAD_S, 2), "target_s": round(target, 2), **({"own_need_s": round(goal[0], 2), "own_was_s": round(goal[1], 2)} if goal else {}), "tries": tries, "kept_s": round(len(new_parts[index]) / rate - od.EDGE_PAD_S, 2)})
+        made = oc.assemble(new_parts, rate, [int(g) for g in ask["gaps_ms"]][: len(spans) - 1], words, gpu)
+        return {**reply, **made}
+
+    def _synthesize_plain(self, *, spans: Sequence[str], gaps_ms: Sequence[int], reference: Reference | None, durations_s: Sequence[float | None] | None = None,
+                          speed: float = 1.0, lora: bool = True, align: bool = False, languages: Sequence[str | None] | None = None,
+                          generation: Mapping[str, float] | None = None, seeds: Sequence[int | None] | None = None) -> dict[str, Any]:
         """The service's reply for these spans, where a span that was said before (same text, reference, settings and seed) is taken from the cache and only the others are asked for (omnivoice_cache)."""
         ask = dict(spans=spans, gaps_ms=gaps_ms, reference=reference, durations_s=durations_s, speed=speed, lora=lora, align=align, languages=languages, generation=generation, seeds=seeds)
         cache = self.cache
@@ -1590,6 +1746,42 @@ def split_marked_pauses(text: str) -> list[str | int]:
     if text[position:].strip():
         pieces.append(text[position:])
     return pieces
+
+
+CLAUSE_END = re.compile(r"[,;:]['\"”]*$")
+SENTENCE_FINAL = re.compile(r"[.?!]['\"”]*$")
+
+
+def clause_pause_markers(text: str, comma_ms: int, stop_ms: int) -> str:
+    """The text with a ``~pauseN`` after every word that ends a clause (comma, semicolon, colon: ``comma_ms``) or a sentence (full stop, question or exclamation mark: ``stop_ms``), where the text has no marker of its own there.
+    Real isiZulu speakers pause about 0.58 s after a comma and 0.74 s after a full stop (the median over the African Next Voices recordings, working/anv_matrices/pause_by_punct.json), while the source speaker's own pause
+    (span_cuts) is often shorter or none: a run's voice setting ``clause_pauses`` asks for these as the least silence at a clause end.  A pause is silence between two generations, so it needs one sentence to a generation (a run
+    speaking ``fill`` loses every join shorter than span_cuts.HELD_JOIN_MS).  The last word of the text gets none.
+    A comma pause cuts the sentence into separate generations, each ending on its own falling intonation: on 2026-12-16 (job e323ddc4) Gemini scored a unit cut at its three commas 3.7 for flow (choppy in 2 of 3 calls, at
+    "Mothibi | wukuthi" and "kwakho | Advocate") against 5.0 for the same unit kept whole, so the run setting is ``0/740``: the comma stays the voice's own, the pause is at sentence ends."""
+    tokens = str(text).split()
+    out: list[str] = []
+    for index, token in enumerate(tokens):
+        out.append(token)
+        following = tokens[index + 1] if index + 1 < len(tokens) else ""
+        if not following or following.lower().startswith("~pause") or token.lower().startswith("~pause"):
+            continue
+        if SENTENCE_FINAL.search(token) and stop_ms:
+            out.append(f"~pause{int(stop_ms)}")
+        elif CLAUSE_END.search(token) and comma_ms:
+            out.append(f"~pause{int(comma_ms)}")
+    return " ".join(out)
+
+
+def unit_stretch(group: Mapping[str, Any]) -> float:
+    """How much longer (above 1) or shorter (below 1) the unit's speech is asked for: 1 + the ``~stretchN`` its text carries, or 1 - its ``~compressN`` (N percent; delivery.stretch_pct, compress_pct)."""
+    from .delivery import compress_pct, stretch_pct
+
+    override = group.get("stretch_override")          # the pace audition (pace_audition.py): a length the console asks for directly, past the 15% the agent's marker is held to
+    if isinstance(override, (int, float)) and not isinstance(override, bool) and 0.5 <= override <= 2.0:
+        return float(override)
+    text = " ".join(str(p.get("text") or "") for p in group.get("parts") or [] if p.get("type") != "break")
+    return 1.0 + stretch_pct(text) / 100.0 if stretch_pct(text) else 1.0 - compress_pct(text) / 100.0
 
 
 def flatten_parts(parts: Sequence[Any]) -> list[str | int]:
@@ -2445,6 +2637,10 @@ class OmniVoiceTTSBackend:
         self.match_primer_syllables = 0.0          # 0: the names are put in front of the reference as the speaker said them; 1.5 (say): a name said faster than the reference clip is slowed toward its syllable speed, at most this many times longer
         self.splice_names = True         # a cluster's names are cut from their primed sentences and put in; False: the whole span is spoken primed (every name of the span in front of the reference) and used as it is, with no splice
         self.repair_defects = True       # a take with a hole inside a word or a dragged-out word is spoken once more and the span of the better take is kept (one repair, voice_takes.word_defects)
+        self.anchor_blocks: int | None = None          # ms: the blocks of a unit are placed where the English phrases begin (block_sync), their joins no shorter than this; None = the joins as the voice made them
+        self.clause_pauses: tuple[int, int] | None = None          # (after a comma, after a sentence) in ms, the least silence at a clause end (clause_pause_markers); None = the source speaker's own pauses only
+        self.speaker_pace: dict[str, float] = {}          # {speaker: percent longer than the voice's own draw}: ONE adjustment for every span of a speaker in a job (set by ear, or by Gemini listening: pace_gemini.py), see _unit_stretch
+        self.close_word_holes = (os.environ.get("OMNIVOICE_CLOSE_HOLES") or "1").strip().lower() not in {"0", "false", "no", "off"}          # a silence of 0.15 s or more inside a word is cut down to a stop's closure (draw_defects.close_word_holes); the repair above only speaks it again
         self.nameless_draws = 1          # how many draws the Studio makes of a unit that carries no names (the draws of a name are the ones listened to; a draw of the speech around it is a call for nothing)
         self.span_sentences = 1          # how many sentences one generation speaks (1 = each its own; an experiment can ask for 2 or 3, see merge_spans)
         self.generation: dict[str, float] | None = None          # the model's decoding settings (position_temperature, guidance_scale, num_step ...); None = the model's own defaults
@@ -2482,6 +2678,16 @@ class OmniVoiceTTSBackend:
         backend.host_per_draw = (env.get("OMNIVOICE_HOST_PER_DRAW") or "").strip().lower() in {"1", "true", "yes", "on"}
         backend.splice_refine = (env.get("OMNIVOICE_SPLICE_REFINE") or "").strip().lower() in {"1", "true", "yes", "on"}
         backend.primer_align = (env.get("OMNIVOICE_PRIMER_ALIGN") or "1").strip().lower() not in {"0", "false", "no", "off"}
+        for pair in (env.get("OMNIVOICE_PACE_PERCENT_SPEAKERS") or "").split(","):          # "SPEAKER_00=30,SPEAKER_01=10": the agent's measurements are made with the speaker's number too
+            who, _, share = pair.partition("=")
+            if who.strip() and share.strip().replace(".", "", 1).isdigit():
+                backend.speaker_pace[who.strip()] = float(share)
+        wanted = re.fullmatch(r"\s*(\d{1,4})\s*/\s*(\d{1,4})\s*", env.get("OMNIVOICE_CLAUSE_PAUSES") or "")          # "0/740": ms after a comma (0 = the voice's own) / after a sentence
+        if wanted:
+            backend.clause_pauses = (int(wanted.group(1)), int(wanted.group(2)))
+        floor = (env.get("OMNIVOICE_ANCHOR_BLOCKS") or "").strip()          # "450": place the blocks of a unit where the English phrases begin, no join shorter than 450 ms (block_sync)
+        if floor.isdigit() and 100 <= int(floor) <= 1000:
+            backend.anchor_blocks = int(floor)
         backend.splice_mix = (env.get("OMNIVOICE_SPLICE_MIX") or "1").strip().lower() not in {"0", "false", "no", "off"}
         backend.reference_per_unit = (env.get("OMNIVOICE_REFERENCE_PER_UNIT") or "0").strip().lower() in {"1", "true", "yes", "on"}
         spread = (env.get("OMNIVOICE_SPREAD_SLACK") or "").strip()          # "all", or the ids of the units whose shortfall goes into pauses ("u-03,u-04")
@@ -2516,7 +2722,7 @@ class OmniVoiceTTSBackend:
                 self._banks[key].reference_overrides = {str(k): float(v) for k, v in chosen.items()}
             except (OSError, ValueError, IndexError, TypeError):
                 pass
-            if (os.environ.get("OMNIVOICE_AUTO_PIN") or "1").strip().lower() not in {"0", "false", "no", "off"}:
+            if (os.environ.get("OMNIVOICE_AUTO_PIN") or "0").strip().lower() in {"1", "true", "yes", "on"}:          # OFF by default (2026-12-08): a clip from an older job has another mic and room, and the English the voice code-switches into then sounds off against the source; opt in with OMNIVOICE_AUTO_PIN=1
                 try:                                       # a speaker who is a saved person (recognised by voice) is pinned to that person's preferred clip, once, unless the listener pinned one (reference_library.auto_pin)
                     for made in reference_library.auto_pin(Path(job_root), self._banks[key]):
                         print(f"[reference] {made['speaker']} is {made['person']} (voice match {made['score']}): " + (f"pinned their preferred clip {made['clip']}" if made.get("clip") else "no preferred clip saved"), flush=True)
@@ -2634,7 +2840,12 @@ class OmniVoiceTTSBackend:
             if part["type"] == "break":
                 pieces.append(int(part["duration_ms"]))
                 continue
-            for piece in split_marked_pauses(str(part["text"])):
+            marked = STRETCH_MARKER.sub(" ", str(part["text"]))
+            if self.clause_pauses:
+                marked = clause_pause_markers(marked, *self.clause_pauses)
+            if self.anchor_blocks:          # a hold the English speaker took inside a sentence is a join at the comma that answers it (block_sync.hold_markers)
+                marked = self._hold_markers(group, marked, job_root)
+            for piece in split_marked_pauses(marked):
                 if isinstance(piece, int):
                     pieces.append(piece)
                     continue
@@ -2656,6 +2867,66 @@ class OmniVoiceTTSBackend:
                 fits = None
             return merge_spans(spans, gaps, self.span_sentences, fits=fits)
         return spans, gaps
+
+    def _hold_markers(self, group: Mapping[str, Any], text: str, job_root: Path | str | None) -> str:
+        try:
+            from . import block_sync, span_cuts
+            from .comma_check import _window
+
+            start = int(group.get("start_ms") or 0)
+            end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
+            inside = _window(self.bank_for(job_root).refined_words(), start, end)
+            root = Path(str(job_root))
+            aligner = span_cuts.get_aligner(str(root.parents[2])) if len(root.parents) > 2 else None
+            return block_sync.ellipsis_holds(text, inside, aligner)          # his holds are an ellipsis after the word that answers them: the voice pauses itself (a silence inserted into its run was heard as a splice)
+        except Exception:                      # noqa: BLE001 - the holds are an improvement, never a reason a unit cannot be spoken
+            return text
+
+    def block_targets(self, group: Mapping[str, Any], spans: Sequence[str], job_root: Path | str | None) -> tuple[list[float | None], float]:
+        """(for each join between this unit's spans, the seconds after the speaker's first word at which the English phrase answering the next span begins, and the seconds the window has from that first word),
+        for ``block_sync.retime``; ([], 0.0) when the unit cannot be read against its English."""
+        try:
+            from . import block_sync, span_cuts
+            from .comma_check import _window
+
+            start = int(group.get("start_ms") or 0)
+            end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
+            inside = _window(self.bank_for(job_root).refined_words(), start, end)
+            if len(inside) < 3:
+                return [], 0.0
+            root = Path(str(job_root))
+            aligner = span_cuts.get_aligner(str(root.parents[2])) if len(root.parents) > 2 else None
+            return block_sync.boundary_targets(spans, inside, aligner), max(0.0, end / 1000.0 - float(inside[0]["start"]))
+        except Exception:                      # noqa: BLE001 - the placement is an improvement, never a reason a unit cannot be spoken
+            return [], 0.0
+
+    def speech_window(self, group: Mapping[str, Any], job_root: Path | str | None) -> tuple[float, float] | None:
+        """(seconds at which the English speaker's first word of the unit's window sounds, where the window ends), the words read against the audio's silences (mouth_map); None when it cannot be told."""
+        try:
+            from .comma_check import _window
+
+            start = int(group.get("start_ms") or 0)
+            end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
+            inside = _window(self.bank_for(job_root).refined_words(), start, end)
+            return (float(inside[0]["start"]), end / 1000.0) if inside else None
+        except Exception:                      # noqa: BLE001 - an improvement, never a reason a unit cannot be placed
+            return None
+
+    def pause_holds(self, group: Mapping[str, Any], spans: Sequence[str], job_root: Path | str | None) -> list[tuple[int, float]]:
+        """[(position of a Zulu word among the unit's words, seconds the silence after it is to last)] for the holds the English speaker took inside the unit (block_sync.pause_holds): the unit is spoken whole and the
+        voice's own pause at the comma is lengthened in the finished audio (block_sync.insert_holds).  [] when the unit cannot be read against its English."""
+        try:
+            from . import block_sync, span_cuts
+            from .comma_check import _window
+
+            start = int(group.get("start_ms") or 0)
+            end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
+            inside = _window(self.bank_for(job_root).refined_words(), start, end)
+            root = Path(str(job_root))
+            aligner = span_cuts.get_aligner(str(root.parents[2])) if len(root.parents) > 2 else None
+            return block_sync.pause_holds(" ".join(str(s) for s in spans), inside, aligner)
+        except Exception:                      # noqa: BLE001 - the holds are an improvement, never a reason a unit cannot be spoken
+            return []
 
     def sentence_gaps(self, group: Mapping[str, Any], job_root: Path | str | None) -> list[float] | None:
         """How long the source speaker paused after each sentence of this unit's text (span_cuts), or None when it cannot be told: the spans are then cut for length alone."""
@@ -2725,6 +2996,16 @@ class OmniVoiceTTSBackend:
             out[i] = int(round(out[i] + min(room[i], 1000.0 * self.SLACK_SHARE * slack * weights[i] / total)))
         return out
 
+    def _unit_stretch(self, group: Mapping[str, Any]) -> float:
+        """How much longer than the voice's own draw this unit's speech is asked for: the unit's own ~stretchN / ~compressN when it has one, otherwise the ONE percentage its speaker has in this job (``speaker_pace``).
+        The speaker's number is for a speaker whose English runs above what Zulu can follow: every span of the speaker is lengthened by the same share, so the voice keeps one rhythm from sentence to sentence;
+        it is not a way to fit a window (the words do that) and it is not set per span."""
+        own = unit_stretch(group)
+        if own != 1.0:
+            return own
+        percent = self.speaker_pace.get(str(group.get("speaker_id") or ""))
+        return 1.0 + float(percent) / 100.0 if percent else 1.0
+
     def unit_speed(self, group: Mapping[str, Any], job_root: Path | str | None) -> float:
         """The speed every unit is asked for: the plain speed (1.0).  Nothing is pinned from a matching clip: the voice's pace and cadence are those of its reference clip, and the choice of that clip is what sets them."""
         return self.speed
@@ -2743,6 +3024,7 @@ class OmniVoiceTTSBackend:
         ranked = bank.ranked(str(group.get("speaker_id") or ""), int(group.get("start_ms") or 0),
                              int(group.get("source_end_ms") or (int(group.get("start_ms") or 0) + int(group.get("source_span_ms") or 0))), first=self.unit_reference_start(group, job_root))
         unit_speed = self.unit_speed(group, job_root)
+        stretch_factor = self._unit_stretch(group)                           # the agent's ~stretchN: every request of this unit says so, and the client speaks the spans under the pace ceiling that much longer
         clip_edges = (float(ranked[0]["start"]), float(ranked[0]["end"]))          # a draw the listener committed belongs to the clip as the Studio names it (the clip's own edges), not to where this render snaps them to the quiet: the lookup by the snapped edges missed by 0.06 s and no commit ever applied
         tone, delta = bank.room_tone()
         pause_ok = bank.natural_pause_s(str(group.get("speaker_id") or ""))          # the longest pause the speaker themself makes inside a sentence: shorter ones are not held against a take
@@ -2767,6 +3049,10 @@ class OmniVoiceTTSBackend:
             """One request to the voice.  An English word kept after a glued Zulu prefix ("ama-details") is sent as two words, because the voice reads the glued form as one Zulu word and drops the
             word's consonants; the word times come back folded to the words of the text, so nothing else sees the difference.  A word in ``keep[i]`` (the names of span i the speaker says: they are cut out of
             a primed sentence and put in) stays glued: the voice then leaves the word after it whole, and the word itself is the speaker's (abbreviations.separate_stems)."""
+            if stretch_factor != 1.0:
+                ask = {**ask, "stretch": stretch_factor}
+                if unit_stretch(group) == 1.0:          # the stretch is the speaker's one percentage: the global ceiling does not also hold this speaker
+                    ask["ceiling_off"] = True
             texts = list(ask["spans"])
             spaced = [abbreviations.separate_stems(text, keep[i] if keep and i < len(keep) and keep[i] else ()) for i, text in enumerate(texts)]
             if all(all(g == 1 for g in groups) for _, groups in spaced):
@@ -2954,6 +3240,10 @@ class OmniVoiceTTSBackend:
             def ask(with_words: bool) -> tuple[dict[str, Any], int]:
                 heard = [] if with_words else [lead for lead in leads if lead]
                 sent = [" ".join(part for part in (lead, span, follow if with_words else None) if part) for lead, span, follow in zip(leads, spans, follows)] + heard
+                registry = getattr(self.client, "pace_parts", None)
+                if isinstance(registry, dict):
+                    for text_, lead_, follow_ in zip(sent, leads, follows):
+                        registry[text_] = (lead_, follow_ if with_words else None)
                 if with_words and any(ref is not reference for ref in refs):
                     return ask_per_reference(sent), 0
                 reply = synth(spans=sent, gaps_ms=[max(0, g) for g in gaps] + [0] * len(heard), reference=reference, speed=unit_speed, lora=self.lora, generation=self.generation, **({"align": True} if with_words else {}),
@@ -3084,9 +3374,14 @@ class OmniVoiceTTSBackend:
                 lead_pad, tail_pad = lead_pad + head_cut, tail_pad + tail_cut
                 marks = sentence_marks(spans[index], answer["words"][index] if use_words else None, len(leads[index].split()) if leads[index] else 0, model_pad_s + head_cut_s + head_cut / rate)
                 word_list = word_marks(spans[index], answer["words"][index] if use_words else None, len(leads[index].split()) if leads[index] else 0, model_pad_s + head_cut_s + head_cut / rate)
-                cores.append((core, lead_pad, tail_pad))
                 defects = vt.word_defects(core, rate, word_list, index)           # a hole inside a word, a word dragged out: the ear hears a hitch, and another take of this span is likely to have none
-                scores.append({**vt.score_span(core, rate, pause_ok), "uncertain_cut": bool(extra), "defects": [(d["kind"], d["word"]) for d in defects], "stray_removed_s": round((head_cut + tail_cut) / rate, 3), "sentence_marks": marks, "word_marks": word_list,
+                span_score = vt.score_span(core, rate, pause_ok)                  # both are judged on the take as the voice made it: a take with fewer holes still wins its span, so closing them changes no pick (and no length) the agent measured
+                closed_s = 0.0
+                if self.close_word_holes and len(word_list) >= 3:
+                    from . import draw_defects as _dd
+                    core, closed_s = _dd.close_word_holes(core, rate, word_list, [marks, word_list])          # a 0.15 s silence inside a word is the voice breaking (jobs 697457bd, 831d12b8: 35 and 11 of them): cut to a stop's own closure, nothing re-spoken
+                cores.append((core, lead_pad, tail_pad))
+                scores.append({**span_score, "uncertain_cut": bool(extra), "defects": [(d["kind"], d["word"]) for d in defects], "stray_removed_s": round((head_cut + tail_cut) / rate, 3), "holes_closed_s": closed_s, "sentence_marks": marks, "word_marks": word_list,
                                "kept_head_s": entry.get("kept_head_s") if not head_cut else None, "kept_tail_s": entry.get("kept_tail_s") if not tail_cut else None,
                                "natural_gap_s": None if natural[index] is None else round(natural[index], 3), "target_after_s": round(target[index], 3) if index < len(target) else None})
                 scores[-1]["score"] = round(scores[-1]["score"] + extra + vt.DEFECT_COST * len(defects), 3)
@@ -3197,7 +3492,16 @@ class OmniVoiceTTSBackend:
         spans, gaps = self.plan(group, voice_info, job_root)
         reference = self.reference_for(group, job_root)
         speed = self.unit_speed(group, job_root)                         # the pace the voice will be asked for in this unit
-        return od.estimate_seconds(spans, gaps, reference.text, reference.seconds, speed, acronym_factor=od.ACRONYM_FACTOR)          # a spelled acronym counts as the time its letters take (od.ACRONYM_FACTOR); a span with names runs about 6% longer than this (the names slow the voice); the measurement has the real length
+        estimate = od.estimate_seconds(spans, gaps, reference.text, reference.seconds, speed, acronym_factor=od.ACRONYM_FACTOR)
+        stretch = self._unit_stretch(group)
+        if stretch != 1.0:                                               # ~stretchN / ~compressN: the speech (not the pauses between its sentences) is that much longer or shorter
+            estimate += max(0.0, estimate - sum(max(0, g) for g in gaps[: max(0, len(spans) - 1)]) / 1000.0 - od.EDGE_PAD_S) * (stretch - 1.0)
+        ceiling = getattr(self.client, "pace_ceiling", 0.0)
+        held = unit_stretch(group) != 1.0 or not self.speaker_pace.get(str(group.get("speaker_id") or ""))          # a speaker with a percentage of their own is not held by the ceiling (see speak)
+        if isinstance(ceiling, (int, float)) and ceiling and held:                                                      # the voice is held to the pace ceiling (OmniVoiceClient._paced): a unit is never shorter than its syllables at that pace
+            floor = sum(max(syllables(s) / ceiling, 0.0) if syllables(s) >= PACE_MIN_SYLLABLES else 0.0 for s in spans) + sum(max(0, g) for g in gaps[: max(0, len(spans) - 1)]) / 1000.0 + od.EDGE_PAD_S
+            estimate = max(estimate, floor)
+        return estimate          # a spelled acronym counts as the time its letters take (od.ACRONYM_FACTOR); a span with names runs about 6% longer than this (the names slow the voice); the measurement has the real length
 
     def synthesize_group(self, *, group: Mapping[str, Any], voice_info: Mapping[str, Any], output_path: Path, preferred_ms: int, maximum_ms: int,
                          force: bool, job_root: Path | str | None = None) -> Any:
@@ -3212,7 +3516,7 @@ class OmniVoiceTTSBackend:
         from . import draws as dr
 
         marked = dr.load(job_root)
-        request_hash = hashlib.sha256(json.dumps({"spans": spans, "gaps": gaps, "ref": [reference.start_s, reference.end_s], "speed": unit_speed, "lora": self.lora,
+        request_hash = hashlib.sha256(json.dumps({"spans": spans, "gaps": gaps, "ref": [reference.start_s, reference.end_s], "speed": unit_speed, "stretch": self._unit_stretch(group), "lora": self.lora,
                                                   "natural": 10, "generation": {**getattr(self.client, "default_generation", {}), **(self.generation or {})}, "retakes": [dr.retake_for(marked, sp, reference.start_s, reference.end_s) for sp in spans], "primers": [None if p is None else [p["names"], p["reps"]] for p in self.span_primers(group, spans, job_root)]},
                                                  ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         manifest = output_path.with_suffix(".omnivoice.json")

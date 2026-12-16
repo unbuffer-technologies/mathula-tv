@@ -797,7 +797,7 @@ _ZU_CARDINAL_TENS = {
 }
 
 
-_PAUSE_MARKER = re.compile(r"~pause\d+")
+_PAUSE_MARKER = re.compile(r"~(?:pause|stretch|compress)\d+")
 _ZU_PERCENT_UNIT = " wamaphesenti"
 
 
@@ -902,7 +902,13 @@ def _figure_words(match: re.Match[str], text: str, override: Mapping[str, str] |
 
 
 _ZU_CODE_SWITCH_RAND_MILLION = re.compile(
-    r"(?<!\w)(?P<prefix>u-)?R\s*(?P<number>[2-9][0-9])\s*million(?!\w)",
+    r"(?<![\w.,])R\s?(?P<number>[1-9][0-9]{0,2})(?:\.(?P<decimals>[0-9]{1,2}))?\s?(?P<unit>million|billion)(?!\w)",
+    re.IGNORECASE | re.UNICODE,
+)          # "u-R28 million", "ngo-R250 million", "ku-R14.6 million": how Isolezwe writes a rand amount (169 times in its crawl; "izigidi ezingama-28 zamarandi" twice); the prefix stays in front of what the match is replaced by
+# The written form chooses the reading (the user, 2026-12-09: code-switching money is for compacting speech, native is for filling a window): "u-R28 million" is the short English reading,
+# "izigidi ezingu-28 zamaRandi" (the concord is any: ezi-, ezingu-, ezingama-, eziyi-) is the long native one, "izigidi ezingamashumi amabili nesishiyagalombili zamaRandi".  20 to 99 only: the reviewed range.
+_ZU_NATIVE_RAND_MILLION = re.compile(
+    r"(?<![\w-])izigidi\s+(?:ezi(?:ngu|ngama|yi)?|ezingama)\s*-\s*(?P<number>[2-9][0-9])\s+zama[Rr]andi(?!\w)",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -960,22 +966,34 @@ def _zulu_dynamic_currency_candidates(
     *,
     language: str,
 ) -> list[tuple[int, int, PronunciationEntry]]:
-    """Normalize compact rand-million code switches in the hidden TTS layer.
-
-    Semantic timing repair can legitimately shorten a native isiZulu amount to
-    a compact written form such as ``u-R31 million``.  The zu-ZA neural voices
-    do not reliably pronounce that mixed token.  Keep the approved/display text
-    untouched, but synthesize the amount as native isiZulu.  Only the reviewed
-    20--99 million range is handled here; unknown morphology remains unchanged.
-    """
+    """Rand millions and billions in the hidden TTS layer, two readings and the written form chooses (the user, 2026-12-09: code-switching money compacts speech, native fills a window):
+    ``u-R28 million`` (how Isolezwe writes it, 169 times in its crawl) is said as English after its prefix, "u-twenty-eight million rand"; ``izigidi ezingu-28 zamaRandi`` is said in isiZulu,
+    "izigidi ezingamashumi amabili nesishiyagalombili zamaRandi", the longer one.  The approved/display text is left untouched.  Thousands (``R4,500``) are not changed here."""
 
     if language.casefold() != "zu-za":
         return []
     candidates: list[tuple[int, int, PronunciationEntry]] = []
+    for match in _ZU_NATIVE_RAND_MILLION.finditer(text):
+        candidates.append(
+            (
+                match.start(),
+                match.end(),
+                PronunciationEntry(
+                    display_text=match.group(0),
+                    spoken_text=match.group(0),
+                    tts_text="izigidi " + _zulu_class10_two_digit_cardinal(int(match.group("number"))) + " zamaRandi",
+                    language=language,
+                    source="application_default",
+                    confidence=1.0,
+                    kind="currency",
+                    notes=("Application-controlled isiZulu rand-million reading (written as izigidi ezingu-N zamaRandi)", ZU_RAND_MILLION_CODE_SWITCH_VERSION,
+                           "Approved/display text remains immutable"),
+                ),
+            )
+        )
     for match in _ZU_CODE_SWITCH_RAND_MILLION.finditer(text):
-        number = int(match.group("number"))
         before = match.group(0)
-        after = "izigidi " + _zulu_class10_two_digit_cardinal(number) + " zamaRandi"
+        after = f"{figure_spelling(match.group('number'), match.group('decimals') or '')} {match.group('unit').lower()} rand"          # code-switched English after the Zulu prefix, as the corpus writes it: "u-R28 million" -> "u-twenty-eight million rand"
         candidates.append(
             (
                 match.start(),
@@ -989,7 +1007,7 @@ def _zulu_dynamic_currency_candidates(
                     confidence=1.0,
                     kind="currency",
                     notes=(
-                        "Application-controlled isiZulu rand-million reading",
+                        "Application-controlled English (code-switched) rand-million reading",
                         ZU_RAND_MILLION_CODE_SWITCH_VERSION,
                         "Approved/display code switch remains immutable",
                     ),

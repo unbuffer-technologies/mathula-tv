@@ -135,4 +135,6 @@ class 6 e-, class 9 e-, the rest as the indicative. Negative: a + concord (angi-
 Remote past: the concord joins -a: ngi -> nga, si -> sa, ni -> na, u -> wa, i -> ya, li -> la, zi -> za, ba -> ba, lu -> lwa, ku -> kwa.
 A root that begins with a vowel changes its concord (ngi + enza -> ngenza, u + enza -> wenza); build such forms from words you know.
 Auxiliary ba/be ("was", "to be"): kube, babe, ibe, ube; kuze "until"; ngeke "will not"; sekufanele "it is now necessary". Imperative: the bare root + a (hamba), yi- + root
-before a one-syllable root (yiya), plural -ni; negative imperative: musa ukuhamba. {NEWS_NOTE}"""
+before a one-syllable root (yiya), plural -ni; negative imperative: musa ukuhamba.
+Mood after a conjunction (a slip found in finished dubs): "there is no / not" is akukho in a main clause, but the PARTICIPIAL kungekho after ukuthi, uma, noma, lapho and
+other clause-openers: wathi kungekho emthethweni (he said it is not lawful), uma kungekho mali. {NEWS_NOTE}"""

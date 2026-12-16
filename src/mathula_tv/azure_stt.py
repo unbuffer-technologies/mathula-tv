@@ -309,6 +309,38 @@ def _seconds(value: Any) -> float:
     return float(value or 0) / 1000.0
 
 
+FRAGMENT_WORDS = 3          # a few words ...
+FRAGMENT_S = 1.2            # ... said in about this long ...
+_BACKCHANNEL = frozenset({"yes", "yeah", "yep", "no", "ok", "okay", "right", "mm", "mhm", "hmm", "uh-huh", "mm-hmm", "sure", "indeed", "exactly", "true", "absolutely", "thanks", "thank", "wow", "oh", "ah"})
+_TERMINAL = ".?!,;:"
+
+
+def fragment_speakers(phrases: list[dict[str, Any]]) -> dict[int, Any]:
+    """{phrase index: the speaker it belongs to} for the fragments the diarizer put in another voice in the middle of one speaker's sentence.
+
+    A few words, said in about a second, with the SAME speaker on both sides, that stop short of the end of a sentence (no full stop, question mark or comma) and are followed by words that go on in
+    lower case, are the start of the speaker's own sentence ("You" | "have now put them in government", "And so" | "our analysis suggests", job 3eccd6b4 at 6:23 and 6:31): in the dub they were
+    translated as a unit of their own and spoken in the other speaker's voice ("Nina", then "Ngakho" in the host's voice).  A yes, no or other acknowledgement is a real interjection and is left alone."""
+    def words_of(phrase: dict[str, Any]) -> list[str]:
+        return str(phrase.get("text") or "").split()
+
+    out: dict[int, Any] = {}
+    for index in range(1, len(phrases) - 1):
+        before, middle, after = phrases[index - 1], phrases[index], phrases[index + 1]
+        around = before.get("speaker")
+        if around is None or around != after.get("speaker") or middle.get("speaker") == around:
+            continue
+        said, following = words_of(middle), words_of(after)
+        if not said or not following or len(said) > FRAGMENT_WORDS or float(middle.get("durationMilliseconds") or 0) / 1000.0 > FRAGMENT_S:
+            continue
+        if said[-1][-1] in _TERMINAL or not following[0][:1].islower():
+            continue
+        if any(w.strip(".,!?").lower() in _BACKCHANNEL for w in said):
+            continue
+        out[index] = around
+    return out
+
+
 def normalize(
     raw: dict[str, Any],
     *,
@@ -319,11 +351,12 @@ def normalize(
     words: list[dict[str, Any]] = []
     phrases: list[dict[str, Any]] = []
     turns: list[dict[str, Any]] = []
+    joined = fragment_speakers(list(raw["phrases"]))
     for index, phrase in enumerate(raw["phrases"]):
         phrase_id = f"phrase_{index + 1:05d}"
         start = _seconds(phrase.get("offsetMilliseconds"))
         duration = _seconds(phrase.get("durationMilliseconds"))
-        speaker_number = phrase.get("speaker")
+        speaker_number = joined.get(index, phrase.get("speaker"))
         speaker = f"AZURE_{speaker_number}" if speaker_number is not None else "UNKNOWN"
         normalized_phrase = {
             "phrase_id": phrase_id,

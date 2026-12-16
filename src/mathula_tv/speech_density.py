@@ -52,17 +52,54 @@ def _syllables(text: str) -> int:
 def text_syllables(text: str) -> int:
     """The syllables a Zulu text is spoken with, counted exactly the way the density view counts them (one vowel one syllable; a spelled acronym its letters, the prefix before its hyphen as a word); a ~pauseN
     marker and a [bracket] are not spoken.  A count the writer can read before anything is spoken: the model writing the Zulu does not count syllables reliably (its own '53' was 61)."""
-    from .delivery import PAUSE_MARKER
+    from .delivery import PAUSE_MARKER, STRETCH_MARKER
 
-    clean = re.sub(r"~|\[[^\]]*\]", "", PAUSE_MARKER.sub(" ", str(text or "")))
+    clean = re.sub(r"~|\[[^\]]*\]", "", PAUSE_MARKER.sub(" ", STRETCH_MARKER.sub(" ", str(text or ""))))
     return sum(_syllables(word) for word in clean.split())
+
+
+PACE_PAUSE_S = 0.35          # a gap this long between two words is a pause, not part of the talking
+
+
+def english_pace(words: list[dict[str, Any]], start_s: float, end_s: float) -> dict[str, Any]:
+    """How fast the English speaker talks in a window, from the source's own word times: words a second and syllables a second over the stretch from their first word to their last (pauses counted), the syllables
+    a second while they are talking (gaps of 0.35 s or more left out), and the share of the stretch that is pause.  Empty when the window holds fewer than four timed words.  Syllables are counted by groups of
+    vowels (omnivoice_tts.syllables), the same count that is used for the Zulu in dub_pace, so the two are comparable."""
+    from .omnivoice_tts import syllables
+
+    ws = [w for w in words if start_s - 0.05 <= float(w["start"]) < end_s]
+    if len(ws) < 4:
+        return {}
+    span = float(ws[-1]["end"]) - float(ws[0]["start"])
+    if span <= 0:
+        return {}
+    talking = 0.0
+    for i, w in enumerate(ws):
+        talking += float(w["end"]) - float(w["start"])
+        if i + 1 < len(ws):
+            gap = float(ws[i + 1]["start"]) - float(w["end"])
+            if 0 < gap < PACE_PAUSE_S:
+                talking += gap
+    syl = sum(syllables(str(w["text"])) for w in ws)
+    return {"words_per_s": round(len(ws) / span, 2), "syllables_per_s": round(syl / span, 2), "talking_syllables_per_s": round(syl / max(talking, 0.1), 2), "pause_share_pct": round(max(0.0, 1.0 - talking / span) * 100.0)}
+
+
+def dub_pace(text: str, seconds: float) -> dict[str, Any]:
+    """The same figures for the Zulu a unit was measured at: its words and syllables (vowel groups, as english_pace) over the seconds of speech the voice took, pauses counted."""
+    from .omnivoice_tts import syllables
+
+    clean = re.sub(r"~|\[[^\]]*\]", "", re.sub(r"~(?:pause|stretch|compress)\d+", " ", str(text or "")))
+    words = clean.split()
+    if not words or seconds <= 0:
+        return {}
+    return {"words_per_s": round(len(words) / seconds, 2), "syllables_per_s": round(syllables(clean) / seconds, 2)}
 
 
 def sentence_syllables(text: str) -> list[dict[str, Any]]:
     """[{"starts", "syllables"}] for each sentence of a text (a full stop, question mark or exclamation mark followed by a space and a capital ends one): where in the text the syllables are."""
-    from .delivery import PAUSE_MARKER
+    from .delivery import PAUSE_MARKER, STRETCH_MARKER
 
-    clean = PAUSE_MARKER.sub(" ", str(text or ""))
+    clean = PAUSE_MARKER.sub(" ", STRETCH_MARKER.sub(" ", str(text or "")))
     parts = [p.strip() for p in re.split(r"(?<=[.!?])\s+(?=[A-ZÀ-ɏ\"'(])", clean) if p.strip()]
     return [{"starts": p[:28], "syllables": text_syllables(p)} for p in parts]
 
@@ -170,3 +207,160 @@ def stretches(words: Sequence[Mapping[str, Any]], unit_s: float, *, window_s: fl
 
 def note() -> str:
     return NOTE.format(ref=REFERENCE_PER_S)
+
+
+DENSE_MARGIN = 1.15          # a sentence is dense when the voice speaks it this much faster than the pace ceiling (the unit's average is held to the ceiling, so what is above it is a sentence the others are paying for)
+_SENTENCE_END = re.compile(r"[.?!\u2026][\"'\u2019\u201d)]*$")
+
+
+def _word_span(word: Mapping[str, Any]) -> tuple[float, float] | None:
+    a = word.get("start_s", word.get("start"))
+    b = word.get("end_s", word.get("end"))
+    if a is None or b is None:
+        return None
+    return float(a), float(b)
+
+
+def pace_syllables(text: str) -> int:
+    """The syllables of a text as the PACE CEILING counts them (omnivoice_tts.syllables: groups of vowels, an acronym its letters), markers taken out: the ceiling's 5.8 is a rate in this count, and the density view's
+    count (one vowel one syllable) runs about 15% higher, so a rate against the ceiling must use this one."""
+    from .delivery import PAUSE_MARKER, STRETCH_MARKER
+    from .omnivoice_tts import syllables
+
+    return syllables(re.sub(r"~|\[[^\]]*\]", "", PAUSE_MARKER.sub(" ", STRETCH_MARKER.sub(" ", str(text or "")))))
+
+
+def sentence_rates(words: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The sentences of a measured take with how fast the voice said each: syllables over the time from its first word to its last (the pauses inside it count; the silence between sentences does not).
+    ``words`` carry ``text`` and ``start_s``/``end_s`` (or ``start``/``end``); a sentence ends on a word that ends in . ? ! or an ellipsis, with its closing quotes."""
+    out: list[dict[str, Any]] = []
+    current: list[Mapping[str, Any]] = []
+
+    def close() -> None:
+        spans = [x for x in (_word_span(w) for w in current) if x is not None]
+        if not spans:
+            return
+        text = " ".join(str(w.get("text") or "") for w in current)
+        start, end = spans[0][0], spans[-1][1]
+        syl = pace_syllables(text)
+        if end > start and syl:
+            out.append({"text": text, "syllables": syl, "start_s": round(start, 2), "end_s": round(end, 2), "seconds": round(end - start, 2), "syllables_per_s": round(syl / (end - start), 1)})
+
+    for word in words:
+        if not isinstance(word, Mapping) or word.get("text") is None:
+            continue
+        current.append(word)
+        if _SENTENCE_END.search(str(word["text"]).strip()):
+            close()
+            current = []
+    if current:
+        close()
+    return out
+
+
+RUN_MARGIN = 1.1          # a run of words between two pauses is rushed when the voice says it this much faster than the pace ceiling
+RUN_PAUSE_S = 0.25          # a silence this long (or a sentence end) closes a run
+RUN_MIN_SYLLABLES = 10          # a shorter run is a phrase, not a stretch of speech
+
+
+def rushed_runs(words: Sequence[Mapping[str, Any]], ceiling: float) -> list[dict[str, Any]]:
+    """The stretches of a take between two pauses (a silence of RUN_PAUSE_S or a sentence end) that the voice says faster than the pace ceiling allows (RUN_MARGIN), fastest first.  The sentence rate counts the
+    pauses inside the sentence, so a sentence with two held commas can average 5.4 syllables a second while every run between them is said at 6.8 (job 6baff641 u1, 0:10 to 0:20: the voice hurries the words it
+    has between its holds).  A display and a scoring term, never a gate."""
+    if not ceiling or ceiling <= 0:
+        return []
+    runs: list[list[Mapping[str, Any]]] = [[]]
+    previous_end: float | None = None
+    for word in words:
+        if not isinstance(word, Mapping) or word.get("text") is None:
+            continue
+        span = _word_span(word)
+        if span is None:
+            continue
+        if previous_end is not None and span[0] - previous_end >= RUN_PAUSE_S and runs[-1]:
+            runs.append([])
+        runs[-1].append(word)
+        previous_end = span[1]
+        if _SENTENCE_END.search(str(word["text"]).strip()):
+            runs.append([])
+    found = []
+    for run in runs:
+        spans = [x for x in (_word_span(w) for w in run) if x is not None]
+        if not spans:
+            continue
+        start, end = spans[0][0], spans[-1][1]
+        text = " ".join(str(w.get("text") or "") for w in run)
+        syl = pace_syllables(text)
+        if syl >= RUN_MIN_SYLLABLES and end > start and syl / (end - start) >= ceiling * RUN_MARGIN:
+            found.append({"text": text, "syllables": syl, "start_s": round(start, 2), "end_s": round(end, 2), "seconds": round(end - start, 2), "syllables_per_s": round(syl / (end - start), 1)})
+    return sorted(found, key=lambda r: -r["syllables_per_s"])
+
+
+ARTICULATION_BASELINE = 6.7          # syllables per second of WORD time (the forced aligner's word start to word end, the space between words and the pauses left out): the pace of the anchor Heidi Giokos (6.69) and the female reporter (6.60), the speakers the user holds up as the optimum fast pace; the Zulu dub is read the same way
+ARTICULATION_TOLERANCE = 0.05          # a reading is over the baseline only when it clears it by more than the rounding of the word times
+
+
+def word_time_rate(words: Sequence[Mapping[str, Any]]) -> float | None:
+    """Syllables over the sum of the words' own durations (not the clock from the first word to the last): how fast the words are said.  Needs the aligner's word times."""
+    spans = [x for x in (_word_span(w) for w in words) if x is not None]
+    if not spans:
+        return None
+    seconds = sum(max(b - a, 0.0) for a, b in spans)
+    syl = pace_syllables(" ".join(str(w.get("text") or "") for w in words))
+    return round(syl / seconds, 2) if seconds >= 0.3 and syl else None
+
+
+def word_time_dense(words: Sequence[Mapping[str, Any]], baseline: float = ARTICULATION_BASELINE, *, min_syllables: int = 8) -> list[dict[str, Any]]:
+    """The sentences and the runs between two pauses of a take whose words are said faster than the baseline (word time, ``word_time_rate``), fastest first.  Each carries ``window_syllables_per_s``, the
+    old reading over the clock, so the agent sees both.  A display and a scoring term, never a gate."""
+    out = []
+    seen: set[tuple[float, float]] = set()
+    for kind, rows in (("sentence", sentence_rates(words)), ("run between two pauses", rushed_runs(words, 0.01))):
+        for row in rows:
+            key = (row["start_s"], row["end_s"])
+            if key in seen or row["syllables"] < min_syllables:
+                continue
+            inside = [w for w in words if isinstance(w, Mapping) and (_word_span(w) or (None, None))[0] is not None and row["start_s"] - 0.005 <= _word_span(w)[0] and _word_span(w)[1] <= row["end_s"] + 0.005]
+            value = word_time_rate(inside)
+            if value is None or value <= baseline + ARTICULATION_TOLERANCE:
+                continue
+            seen.add(key)
+            out.append({"text": row["text"], "syllables": row["syllables"], "start_s": row["start_s"], "end_s": row["end_s"], "seconds": row["seconds"], "syllables_per_s": value,
+                        "window_syllables_per_s": row["syllables_per_s"], "kind": kind})
+    return sorted(out, key=lambda r: -r["syllables_per_s"])
+
+
+def voiced_dense(words: Sequence[Mapping[str, Any]], samples: Any, rate: int, ceiling: float, *, min_syllables: int = 8) -> list[dict[str, Any]]:
+    """The sentences and the runs between pauses of a take that the voice says denser than the pace ceiling allows, read over the VOICED sound (speaker_pacing.articulation): syllables a second of the words
+    themselves, with the space between words and the pauses left out.  The source baseline is read the same way (Heidi Giokos 5.8 over her voiced sound against 4.4 over her turns), so a take is held to the
+    ceiling on the same footing; read over the window a Zulu sentence of 5.4 was 7.5 over its voiced sound (job 6baff641 u1).  Densest first; ``window_syllables_per_s`` is the old reading."""
+    from . import speaker_pacing as sp
+
+    if not ceiling or ceiling <= 0:
+        return []
+    candidates = [(dict(r), "sentence") for r in sentence_rates(words)] + [(dict(r), "run between two pauses") for r in rushed_runs(words, 0.01)]
+    seen: set[tuple[float, float]] = set()
+    unique = []
+    for row, kind in candidates:          # a run that is a whole sentence is listed once, as the sentence
+        key = (row["start_s"], row["end_s"])
+        if key in seen or row["syllables"] < min_syllables:
+            continue
+        seen.add(key)
+        unique.append((row, kind))
+    if not unique:
+        return []
+    rates = sp.articulation(samples, rate, [(r["start_s"], r["end_s"]) for r, _ in unique], [r["syllables"] for r, _ in unique], reference_spans=[(float(words[0].get("start_s", words[0].get("start"))), float(words[-1].get("end_s", words[-1].get("end"))))] if words else None)
+    found = []
+    for (row, kind), value in zip(unique, rates):
+        if value is not None and value >= ceiling * DENSE_MARGIN:
+            found.append({"text": row["text"], "syllables": row["syllables"], "start_s": row["start_s"], "end_s": row["end_s"], "seconds": row["seconds"], "syllables_per_s": value,
+                          "window_syllables_per_s": row["syllables_per_s"], "kind": kind})
+    return sorted(found, key=lambda r: -r["syllables_per_s"])
+
+
+def dense_sentences(words: Sequence[Mapping[str, Any]], ceiling: float, *, min_syllables: int = 12) -> list[dict[str, Any]]:
+    """The sentences of a take that run denser than the pace ceiling allows for (``DENSE_MARGIN``), densest first: what the agent restructures (split, shorter words, fewer long nouns in a row)."""
+    if not ceiling or ceiling <= 0:
+        return []
+    found = [r for r in sentence_rates(words) if r["syllables"] >= min_syllables and r["syllables_per_s"] >= ceiling * DENSE_MARGIN]
+    return sorted(found, key=lambda r: -r["syllables_per_s"])

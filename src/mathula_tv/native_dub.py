@@ -4551,6 +4551,11 @@ def _measure_temporal_candidate(
         # A job-specific pronunciation dictionary changes the audio, so it must change the cache key; with no
         # job_root the key is byte-identical to before.
         digest_inputs["pronunciation_dictionary_job"] = str(job_root)
+    if getattr(tts, "name_draws", False) is True:
+        # The voice drew the unit's names several times and kept the clearest take (the take the render keeps): a different audio from the single take, so it is cached apart from it.
+        digest_inputs["draws"] = "final"
+    if getattr(tts, "close_word_holes", False) is True:
+        digest_inputs["holes"] = "closed"          # a hole inside a word is cut to a closure: a shorter audio than the one measured before it was
     digest = _hash_payload(digest_inputs)[:12]
     candidate_id = str(candidate["candidate_id"])
     output_path = Path(output_root) / str(group["group_id"]) / f"r{int(round_number)}_{candidate_id}_{digest}.wav"

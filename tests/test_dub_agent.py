@@ -102,8 +102,17 @@ class StubWorkbench:
     def measure_tts_batch(self, requests):
         return {}
 
+    def measure_units(self, edits):
+        return {}
+
+    def neighbours(self, item_id, reach=1):
+        return {}
+
     def grammar_review(self, item_ids=None):
         return {"units": [], "reviewed": []}
+
+    def tag_text(self, item_ids=None, sentences=None, detail="alerts"):
+        return {"units": [], "reading_note": "stub"}
 
     def estimate_fit(self, requests):
         return {"results": [], "note": "stub"}
@@ -235,6 +244,18 @@ def test_with_no_submission_the_history_stays_bounded_and_no_draft_is_lost(tmp_p
     assert all(f"draft number {i}" in visible for i in range(14))               # every draft is somewhere the model can read: in the ledger, or verbatim in the last steps
     assert sum(1 for m in last if m["role"] == "assistant") <= KEEP_RECENT_STEPS + 4         # bounded by construction: the opening step, the last few steps and the closing replies
     assert len(client.seen[-1]) < len(client.seen[10]) + 4                      # and not growing turn after turn
+
+
+def test_after_a_compaction_the_agent_is_shown_the_free_lookups_it_already_made_once_and_only_once(tmp_path):
+    from mathula_tv.draft_ledger import LOOKUP_NOTE_PREFIX
+
+    script = [_reply(calls=[_call("o", "open_clip", {"clip_id": "c1"})]), _reply(calls=[_call("s", "say_it", {"text": "ukusuka ku-R6 billion kuya ku-R2 billion"})])]
+    script += [_reply(calls=[_call(f"m{i}", "measure_tts", {"text": f"draft number {i}", "start_ms": i * 1000, "end_ms": i * 1000 + 900})]) for i in range(10)]
+    script += [_reply(content="done"), _reply(content="still done")]
+    summary, client, _ = _run(tmp_path, script, compact_after_tokens=50)
+    assert summary["compactions"] > 1
+    notes = [m["content"] for m in client.seen[-1] if str(m.get("content") or "").startswith(LOOKUP_NOTE_PREFIX)]
+    assert len(notes) == 1 and "say_it('ukusuka ku-R6 billion kuya ku-R2 billion'): spoken as" in notes[0]          # one digest, not one per compaction
 
 
 def _names(tools):
@@ -1076,7 +1097,7 @@ def test_a_unit_that_ends_seconds_before_its_window_is_a_wrapup_point_even_when_
 
     result = {"headline": {"residual_dead_air_pct": 1.9}, "flagged_units": [
         {"item_id": "u14", "gates": [], "flags": ["dead_air"], "ends_early_ms": 5087},
-        {"item_id": "u07", "gates": [], "flags": ["dead_air"], "ends_early_ms": 1500},          # under 2 s: not a point
+        {"item_id": "u07", "gates": [], "flags": ["dead_air"], "ends_early_ms": 900},           # under 1 s: not a point
         {"item_id": "u03", "gates": [], "flags": ["overrun"]}]}
     points = dub_agent.open_listener_points(result)
     assert len(points) == 1 and points[0].startswith("u14: the Zulu ends 5.1 s before") and "61 more characters" in points[0]
@@ -1169,7 +1190,7 @@ def test_every_key_the_workbench_puts_in_a_submit_result_has_a_route_to_the_agen
     assert len(keys) >= 18, keys
     assert not keys - set(SUBMIT_KEY_ROUTES), f"computed by the workbench but never shown to the agent: {sorted(keys - set(SUBMIT_KEY_ROUTES))}"
     full = {"accepted": True, "warnings": ["w"], "headline": {"group_count": 3, "gate_failures": 0}, "gates": {"a": {"failed": False, "n": 1}}, "merged": {"sent": 1}, "regressions_accepted": [1],
-            "note": "n", "meaning": {"loss": [{"u": 1}], "claims": [{"u": 2}]}, "timing_lock": {"fitting_segments": 1}, "turn_padding": [{"turn_id": "t", "residual_ms": 500, "units": ["u1"]}],
+            "note": "n", "meaning": {"loss": [{"u": 1}], "claims": [{"u": 2}]}, "timing_lock": {"fitting_segments": 1}, "measured_with": "the take the render keeps", "auto_reverted": "u3 went back", "whole_speech": {"runs": [{"units": ["u1", "u2"]}]}, "speech_breaks": [{"unit": "u1", "breaks": []}], "turn_padding": [{"turn_id": "t", "residual_ms": 500, "units": ["u1"]}],
             "flagged_units": [{"item_id": "u1", "gates": [], "flags": ["x"]}], "listening_load": [{"item_id": "u1"}], "text_checks": [{"item_id": "u1", "ok": True, "problems": [{"flag": "english_leakage"}]}], "spoken_form_gaps": [{"item_id": "u1"}],
             "voice_limit_words": [{"item_id": "u1"}], "held_pauses": [{"item_id": "u1", "points": ["x"]}], "figures_as_spoken": [{"item_id": "u1"}], "decisions_so_far": [{"english": "a"}], "settled_units": ["u2"], "units_overview": ["u1 1ch 0"],
             "naturalness": [{"item_id": "u1"}], "speaker_rates_chars_per_s": {"A": 12.0}, "sentence_timing": [{"unit": "u1", "behind_the_mouth": [{"sentence": 2}]}],
