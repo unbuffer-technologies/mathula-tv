@@ -1662,3 +1662,11 @@ def test_a_hold_the_render_does_not_make_is_an_open_listener_point_and_the_note_
     slim = slim_submit({"accepted": True, "headline": {}, "held_pauses": held})
     assert slim["held_pauses"] == held and slim["held_pauses_note"] == HELD_PAUSES_NOTE
     assert "0.9 s" in HELD_PAUSES_NOTE and "not a gate" in HELD_PAUSES_NOTE
+
+
+def test_the_agent_is_told_the_render_makes_a_hold_inside_a_sentence_and_not_to_fake_it():
+    from mathula_tv import dub_agent
+    prompt = dub_agent.SYSTEM_PROMPT if hasattr(dub_agent, "SYSTEM_PROMPT") else " ".join(str(v) for v in vars(dub_agent).values() if isinstance(v, str) and len(v) > 5000)
+    assert "written by the render itself as an ellipsis" in prompt and "never write ~pauseN, a dash, a semicolon" in prompt
+    assert "An ellipsis is ignored" not in prompt
+    assert "writes an ellipsis itself" in dub_agent.HELD_PAUSES_NOTE and "write ~pauseN (the TOTAL silence" not in dub_agent.HELD_PAUSES_NOTE
