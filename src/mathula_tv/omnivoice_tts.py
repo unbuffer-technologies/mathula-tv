@@ -168,6 +168,7 @@ PRIMER_ALIGN_TAIL_S = 0.10   # behind it (the aligner puts a word's edges a litt
 PRIMER_GAP_S = 0.05          # the least silence between the copies (more reads to the model as a slower speaker: 0.25 s made the sentence 13% longer, 0.05 s 6%); ReferenceBank.primed sets the real gap from the clip's pace
 PRIMER_GAP_MAX_S = 0.6       # and the most
 CLIP_TARGET_S = 8.0          # a longer clip says more about the voice; 3-10 s is what the model asks for
+LENGTH_WEIGHT = 0.05          # the price of a second away from CLIP_TARGET_S in a clip's score (was 0.02, which a 3.6 s clip paid 0.09 for: nothing next to a pace or a hesitation term); a clip cut from the same passage repeats better the longer it is, up to the README's 10 s
 REFERENCE_RATE = 24000
 DEFAULT_NUM_STEP = 64         # refinement steps of every synthesis: the agent's measurements, its submissions, the render and the Studio (32 is the model's default; 64 gave the tightest draws and a slower reading of a rushed word, and one setting everywhere means the first measurement is the final audio)
 SECONDS_PER_COPY = 20.0       # a copy of the voice service (one GPU) for each cluster's worth of speech (CLUSTER_MAX_S) of source audio, held for the length of a job (omnivoice_scale): a unit's spans are spoken side by side, one per copy
@@ -453,8 +454,25 @@ class ReferenceBank:
             current.append(word)
         found: list[dict[str, Any]] = []
         order = {id(w): i for i, w in enumerate(words)}
+
+        def emit(part: list[Mapping[str, Any]]) -> None:
+            start, end = float(part[0]["start"]), float(part[-1]["end"])
+            if end - start < CLIP_MIN_S or end - start > CLIP_MAX_S:          # trimming stops at three words: a run still longer than the most a clip may be (a few words the recogniser stretched over half a minute) is dropped
+                return
+            raw = str(part[0]["raw_speaker"])
+            at = order.get(id(part[0]), 0)
+            last_at = order.get(id(part[-1]), len(words) - 1)
+            prev_end = float(words[at - 1]["end"]) if at > 0 else start - 0.3
+            next_start = float(words[last_at + 1]["start"]) if last_at + 1 < len(words) else end + 0.3
+            gaps = sum(1 for a, b in zip(part, part[1:]) if float(b["start"]) - float(a["end"]) > 0.25)
+            found.append({"start": start, "end": end, "text": " ".join(str(w["text"]) for w in part), "wps": len(part) / max(end - start, 0.1), "gaps": gaps,
+                          "prev_end": min(prev_end, start), "next_start": max(next_start, end),
+                          "confidence": float(np.mean([float(w.get("confidence") or 0.0) for w in part])),
+                          "speaker": speaker_of_raw.get(raw, raw)})
+
         for run in runs:
             first = 0
+            sentences: list[list[Mapping[str, Any]]] = []
             for index, word in enumerate(run):
                 if str(word["text"]).rstrip().endswith((".", "?", "!")) or index == len(run) - 1:
                     part = list(run[first:index + 1])
@@ -463,19 +481,19 @@ class ReferenceBank:
                         part.pop()
                     if not part:
                         continue
-                    start, end = float(part[0]["start"]), float(part[-1]["end"])
-                    if end - start < CLIP_MIN_S or end - start > CLIP_MAX_S:          # trimming stops at three words: a run still longer than the most a clip may be (a few words the recogniser stretched over half a minute) is not a clip of anyone's voice
-                        continue
-                    raw = str(part[0]["raw_speaker"])
-                    at = order.get(id(part[0]), 0)
-                    last_at = order.get(id(part[-1]), len(words) - 1)
-                    prev_end = float(words[at - 1]["end"]) if at > 0 else start - 0.3
-                    next_start = float(words[last_at + 1]["start"]) if last_at + 1 < len(words) else end + 0.3
-                    gaps = sum(1 for a, b in zip(part, part[1:]) if float(b["start"]) - float(a["end"]) > 0.25)
-                    found.append({"start": start, "end": end, "text": " ".join(str(w["text"]) for w in part), "wps": len(part) / max(end - start, 0.1), "gaps": gaps,
-                                  "prev_end": min(prev_end, start), "next_start": max(next_start, end),
-                                  "confidence": float(np.mean([float(w.get("confidence") or 0.0) for w in part])),
-                                  "speaker": speaker_of_raw.get(raw, raw)})
+                    sentences.append(part)
+                    emit(part)
+            # A fluent stretch of several sentences is a reference too: the model asks for 3-10 s (README), and a longer clip gives draws that repeat (the same passage cut at 1.8 / 3.0 / 3.7 / 5.4 / 8.5 s: the spread
+            # between seeds fell from 0.018 to 0.005, the pace from 4.6 to 5.8 syllables a second).  A recogniser that punctuates finely (gemini-transcribe-1 closes a sentence at every question mark) leaves
+            # only 3-5 s sentence clips, so each sentence also starts the longest run of sentences after it that stays within CLIP_MAX_S.
+            for i in range(len(sentences) - 1):
+                joined = list(sentences[i])
+                for nxt in sentences[i + 1:]:
+                    if float(nxt[-1]["end"]) - float(joined[0]["start"]) > CLIP_MAX_S:
+                        break
+                    joined = joined + list(nxt)
+                if len(joined) > len(sentences[i]) and float(joined[-1]["end"]) - float(joined[0]["start"]) <= CLIP_MAX_S:
+                    emit(joined)
         return found
 
     def _score(self, candidate: Mapping[str, Any]) -> float:
@@ -483,7 +501,7 @@ class ReferenceBank:
         enough to say something about the voice."""
         usual = self._pace.get(str(candidate["speaker"])) or self._pace.get("") or float(candidate["wps"])
         return (float(candidate["confidence"]) - 1.0 * abs(float(candidate["wps"]) / usual - 1.0) - 0.3 * int(candidate["gaps"])
-                - 0.02 * abs((candidate["end"] - candidate["start"]) - CLIP_TARGET_S) - self.HESITATION_WEIGHT * (1.0 - self._fluency(candidate)) - self._ending_cost(candidate))
+                - LENGTH_WEIGHT * abs((candidate["end"] - candidate["start"]) - CLIP_TARGET_S) - self.HESITATION_WEIGHT * (1.0 - self._fluency(candidate)) - self._ending_cost(candidate))
 
     ENDS_MID_SENTENCE_COST = 0.15          # a clip that stops in the middle of a sentence: the voice carries on from where it stopped ("...of", "...you")
     TRAILING_EXTENDER_COST = 0.4           # a clip that ends on a vague extender ("and stuff", "or something", "you know"): the voice puts it on the end of its own sentences (job 379b79a7)

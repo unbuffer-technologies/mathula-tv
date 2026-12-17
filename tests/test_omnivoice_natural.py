@@ -2136,3 +2136,19 @@ def test_a_three_letter_english_word_the_speaker_says_exactly_is_matched_for_pri
     (tmp_path / "x").mkdir()
     other = _bank_where_the_speaker_says(tmp_path / "x", "mac")
     assert other.name_matches("SPEAKER_00", 0.0, 40.0, "I-mic ibicishiwe.") == []             # a word that merely sounds like it is not
+
+
+def test_a_fluent_stretch_of_sentences_is_also_a_reference_and_a_longer_one_is_preferred(tmp_path):
+    """gemini-transcribe-1 closes a sentence at every question mark, which left only 3-5 s clips; the same passage as one 7 s clip repeats better (spread between seeds 0.018 at 1.8 s, 0.005 at 5.4 s)."""
+    rate = 48000
+    path = tmp_path / "mix.wav"
+    sf.write(str(path), np.zeros((rate * 40, 2), dtype=np.float32), rate, subtype="PCM_16")
+    words = _sentence(0.0, 10, 0.35) + _sentence(3.5, 10, 0.35) + _sentence(7.0, 10, 0.35)
+    bank = ot.ReferenceBank(words, {"AZURE_1": "SPEAKER_00"}, path, cache_dir=tmp_path / "cache")
+    spans = sorted((round(c["start"], 2), round(c["end"], 2)) for c in bank._candidates)
+    lengths = sorted(round(e - s, 1) for s, e in spans)
+    assert lengths == [3.5, 3.5, 3.5, 7.0, 7.0]                         # three sentences; A+B and B+C (A+B+C would be 10.5 s, over the 9 s a clip may be)
+    assert all(e - s <= ot.CLIP_MAX_S for s, e in spans)
+    two = [c for c in bank._candidates if c["end"] - c["start"] > 6]
+    assert all(c["text"].count(".") == 2 for c in two)
+    assert bank.ranked("SPEAKER_00", 0, 11000)[0]["end"] - bank.ranked("SPEAKER_00", 0, 11000)[0]["start"] > 6
