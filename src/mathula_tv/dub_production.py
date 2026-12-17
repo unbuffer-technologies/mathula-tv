@@ -357,6 +357,13 @@ def run_production(
             who, _, share = pair.partition("=")
             if who.strip() and share.strip().replace(".", "", 1).isdigit():
                 speaker_pace[who.strip()] = float(share)
+        if not speaker_pace and start is None and (os.environ.get("OMNIVOICE_PACE_DECIDE") or "1").strip().lower() not in {"0", "off", "false", "no"} and ws.current_voice_provider() == "omnivoice" and hasattr(client, "_headers"):
+            try:          # no percentage was set for the job: Gemini listens to each speaker's fastest stretch at each percentage and picks one (pace_decision.py); a decision the job already has is reused
+                from . import pace_decision
+
+                speaker_pace = pace_decision.load_decision(Path(settings.work_dir) / "jobs" / job_id) or pace_decision.decide_for_job(settings, job_id, client, create_tts_backend(settings))
+            except Exception as exc:        # noqa: BLE001 - the voice's own pace stays, the run goes on
+                print(f"[pace] not decided: {type(exc).__name__}: {str(exc)[:160]}")
         clause = re.fullmatch(r"\s*(\d{1,4})\s*/\s*(\d{1,4})\s*", os.environ.get("OMNIVOICE_CLAUSE_PAUSES") or "")          # "0/740": the least silence after a comma (0 = the voice's own) / a sentence (omnivoice_tts clause_pause_markers)
         anchor_floor = (os.environ.get("OMNIVOICE_ANCHOR_BLOCKS") or "").strip()          # "450": the blocks of a unit are placed where the English phrases begin, no join shorter than 450 ms (block_sync)
         if (per_span or splice_off or spread_units or spread_all or speaker_pace or clause or anchor_floor.isdigit()) and ws.current_voice_provider() == "omnivoice":
