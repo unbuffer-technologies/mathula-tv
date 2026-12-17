@@ -1625,12 +1625,12 @@ def test_a_unit_that_ends_more_than_a_second_early_is_an_unmet_target_and_the_pu
     assert not unmet_targets({**result, "units_ending_early": []}, max_dead_air_pct=2.0)
 
 
-def test_the_workbench_lists_only_units_ending_more_than_a_second_and_a_half_early_after_the_spread_longest_first():
+def test_the_workbench_lists_only_units_ending_more_than_a_second_and_a_half_early_with_no_credit_for_the_spread_longest_first():
     from mathula_tv.dub_workbench import Workbench
 
     card = {"groups": [{"group_id": "a", "shortfall_ms": 1500}, {"group_id": "b", "shortfall_ms": 2306}, {"group_id": "c", "shortfall_ms": 1501}, {"group_id": "d", "shortfall_ms": 0},
                        {"group_id": "e", "shortfall_ms": 6000, "spread_pause_ms": 4200}, {"group_id": "f", "shortfall_ms": 6000, "spread_pause_ms": 3000}]}
-    assert Workbench.__new__(Workbench)._units_ending_early(card) == [{"item_id": "f", "ends_early_ms": 3000}, {"item_id": "b", "ends_early_ms": 2306}, {"item_id": "e", "ends_early_ms": 1800}, {"item_id": "c", "ends_early_ms": 1501}]
+    assert Workbench.__new__(Workbench)._units_ending_early(card) == [{"item_id": "e", "ends_early_ms": 6000}, {"item_id": "f", "ends_early_ms": 6000}, {"item_id": "b", "ends_early_ms": 2306}, {"item_id": "c", "ends_early_ms": 1501}]
 
 
 def test_a_rare_built_word_kept_without_a_reason_is_an_unmet_target_and_the_pushback_says_how_to_close_it():
@@ -1670,3 +1670,13 @@ def test_the_agent_is_told_the_render_makes_a_hold_inside_a_sentence_and_not_to_
     assert "written by the render itself as an ellipsis" in prompt and "never write ~pauseN, a dash, a semicolon" in prompt
     assert "An ellipsis is ignored" not in prompt
     assert "writes an ellipsis itself" in dub_agent.HELD_PAUSES_NOTE and "write ~pauseN (the TOTAL silence" not in dub_agent.HELD_PAUSES_NOTE
+
+
+def test_a_speaker_turn_ending_early_is_an_unmet_target_whatever_padding_is_planned():
+    from mathula_tv.dub_agent import unmet_targets
+
+    result = {"headline": {"residual_dead_air_pct": 1.0}, "turn_padding": [{"turn_id": "item-00001", "units": ["item-00001", "item-00003"], "shortfall_ms": 6107, "mechanism": "gap_widening", "padded_ms": 3000, "residual_ms": 1826},
+                                                                             {"turn_id": "item-00004", "shortfall_ms": 1200, "padded_ms": 0, "residual_ms": 1200}]}
+    unmet = unmet_targets(result, max_dead_air_pct=2.0)
+    assert len(unmet) == 1 and "item-00001 (6.1 s early)" in unmet[0] and "item-00004" not in unmet[0]
+    assert not unmet_targets({**result, "turn_padding": [{"turn_id": "t", "shortfall_ms": 1500}]}, max_dead_air_pct=2.0)

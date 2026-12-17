@@ -75,6 +75,28 @@ class CloudSTTBackend:
             options["phrases"] = [p for p in self.phrase_list if str(p).strip()]
         return options
 
+    def _with_gemini_words(self, raw: dict[str, Any], audio: Path, locale: str) -> dict[str, Any]:
+        """MATHULA_STT_WORDS=gemini: the words (and where each begins) come from gemini-transcribe-1, joined to the speaker turns the service returned with the same stt_merge; Whisper's phrases stay in ``whisper_phrases``.
+        Any failure leaves Whisper's answer as it is, with the reason in ``words_engine``."""
+        import os
+
+        if (os.getenv("MATHULA_STT_WORDS") or "whisper").strip().lower() != "gemini":
+            return raw
+        try:
+            from . import gemini_stt, stt_merge
+
+            duration = float(raw.get("durationMilliseconds") or 0) / 1000.0
+            words = gemini_stt.words_for(Path(audio), api_key=os.getenv("GEMINI_TRANSCRIBE_API_KEY") or "", phrases=self.phrase_list, locale=locale, duration_s=duration or None)
+            merged = stt_merge.to_azure_raw(words, raw.get("diarization_turns") or [], duration_s=duration, locale=locale)
+        except Exception as exc:        # noqa: BLE001 - the recogniser's own words are the answer when the other cannot be had
+            raw["words_engine"] = f"whisper (gemini-transcribe-1 failed: {type(exc).__name__}: {str(exc)[:160]})"
+            return raw
+        merged["engine"] = {**(raw.get("engine") or {}), "words_from": gemini_stt.MODEL, "words": len(words)}
+        merged["diarization_turns"] = raw.get("diarization_turns") or []
+        merged["words_engine"] = gemini_stt.MODEL
+        merged["whisper_phrases"] = raw.get("phrases") or []
+        return merged
+
     def transcribe(self, audio: Path, locale: str = "en-ZA") -> dict[str, Any]:
         audio = Path(audio)
         options = self._options(locale)
@@ -103,7 +125,7 @@ class CloudSTTBackend:
                         raise AzureSpeechError("STT service returned malformed JSON") from exc
                     validate_raw_response(raw)
                     self.request_duration_seconds = time.perf_counter() - started
-                    return raw
+                    return self._with_gemini_words(raw, audio, locale)
                 except (requests.Timeout, requests.ConnectionError) as exc:
                     last = exc
                     if attempt >= self.retries:

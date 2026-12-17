@@ -845,7 +845,7 @@ class Workbench:
         makes, not the unit stopping).  It is what the finish gate (dub_agent.unmet_targets) holds the agent to: the bar's percentage of dead air over the whole clip cannot see a 2 s hole in a 7-minute video
         (prod-w6, w7, w8 all finished with holes of 2 s or more and 1.3-1.9% residual)."""
         def early(g: dict[str, Any]) -> int:
-            return max(0, int(g.get("shortfall_ms") or 0) - int(g.get("spread_pause_ms") or 0))
+            return max(0, int(g.get("shortfall_ms") or 0))          # no credit for the time the render spreads between sentences: a translation leaves facts out, so a window is never short of speech to fill it (the user, 2026-12-17: job e323ddc4 r58 left 5.6 s of silence at the end of a turn that the spread was credited with closing)
 
         holes = [{"item_id": str(g["group_id"]), "ends_early_ms": early(g)} for g in card.get("groups") or [] if early(g) > self.UNIT_HOLE_MS]
         return sorted(holes, key=lambda h: -h["ends_early_ms"])

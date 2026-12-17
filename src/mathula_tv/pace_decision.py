@@ -4,9 +4,9 @@ The one per-speaker adjustment (``omnivoice_tts`` ``speaker_pace``: the percent 
 
 * the speaker's fastest 4 seconds of English are found (``pace_audition.fastest_region``) and the turn that holds them is put into isiZulu (one plain translation, a draft: the pace of the voice does not
   depend on the exact words);
-* the sentence that covers the stretch is drawn at each rung of ``RUNGS`` through the production path, with no pace ceiling;
+* the sentence that covers the stretch is drawn once at each rung of ``RUNGS`` through the production path, with no pace ceiling;
 * Gemini hears the English and the rungs in three blind calls, the rungs in a different order each time, and says for each whether it matches the English pace and whether it rushes or drags, and which is best;
-* ``choose`` turns the three answers into one rung: the one named best most often among the rungs most calls did not hear as rushed or sluggish.
+* ``choose`` turns the three answers into one rung: the lowest that at least one call named best, among those most calls did not hear as rushed or sluggish; failing that, the lowest one most calls named acceptable.
 
 The evidence is kept beside the job (``native_dub/pace_decision.json``: every answer, the clips' lengths) so the listener can check it by ear, and a percentage the person set for the job (the environment or the
 voice settings) always wins.  Our own audio only goes to the model.  A listener's opinion that picks a setting, because the user asked for it; nothing else here is a gate.
@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 RUNGS = (15, 20, 25, 30, 35, 40, 45)          # percent longer than the voice's own draw, in steps of 5: below +15 rushed, +40 and up drags in the listening tests of 2026-12-16
-CALLS = 3                          # the calls of one speaker, and the draws of each rung: call k hears draw k of every rung, so one lucky or hitched draw cannot decide a rung
+CALLS = 3                          # the listener's calls for one speaker, each hearing the rungs in a new order
+DRAWS = 1                          # draws of each rung: the lowest rung that is not rushed is all that is wanted, and a rung's first draw is enough to hear that (the user, 2026-12-17); with more than one, call k hears draw k
 MAJORITY = 2                       # of CALLS: a rung that this many calls heard as rushed or sluggish is out
 
 ASK = ("The first clip is an English speaker at a public inquiry; listen to HIS tempo and gravity. The other clips are isiZulu dubs of the SAME stretch in the cloned voice, labelled with letters. "
@@ -68,18 +69,26 @@ def tally(answers: Sequence[Mapping[str, Any]], labels: Sequence[Mapping[str, in
 
 
 def choose(counts: Mapping[int, Mapping[str, int]], rungs: Sequence[int] = RUNGS) -> dict[str, Any] | None:
-    """The rung to use, or None when the listener gave nothing to go on: among the rungs fewer than MAJORITY calls heard as rushed or as sluggish, the one named best most often (then named acceptable most
-    often); a tie goes to the lower rung, the nearer the voice's own pace.  When every rung was heard as one fault or the other, the rung with the fewest such calls."""
+    """The rung to use, or None when the listener gave nothing to go on.  Among the rungs fewer than MAJORITY calls heard as rushed or as sluggish: the LOWEST one that at least one call named best (the least slowing
+    that the listener has called the best pace; the user's rule, 2026-12-17).  When no call named any of them best, the LOWEST rung the listener endorsed (named acceptable in MAJORITY of the calls): a rung nobody complained about is not a rung
+    anybody approved (job e323ddc4: +15% had no vote of any kind and was chosen for being lowest).  With no endorsed rung either, the one with the most votes net of faults."""
     heard = {r: counts.get(r) or {} for r in rungs if (counts.get(r) or {}).get("heard")}
     if not heard:
         return None
+    best = {r: int(c.get("best", 0)) for r, c in heard.items()}
+    votes = {r: best[r] + int(c.get("ok", 0)) for r, c in heard.items()}
     faults = {r: int(c.get("rushed", 0)) + int(c.get("sluggish", 0)) for r, c in heard.items()}
-    open_ = [r for r, c in heard.items() if int(c.get("rushed", 0)) < MAJORITY and int(c.get("sluggish", 0)) < MAJORITY]
-    pool, why = (open_, "named best most often among the rungs most calls did not hear as rushed or sluggish") if open_ else (list(heard), "every rung was heard as a fault; the one with the fewest")
-    if open_:
-        top = max(pool, key=lambda r: (int(heard[r].get("best", 0)), int(heard[r].get("ok", 0)), -r))
+    clean = [r for r, c in heard.items() if int(c.get("rushed", 0)) < MAJORITY and int(c.get("sluggish", 0)) < MAJORITY]
+    named = [r for r in clean if best[r] > 0]
+    endorsed = sorted(r for r in clean if votes[r] >= MAJORITY)
+    if named:
+        top, why = min(named), "the lowest rung that at least one call named best, among those not heard as rushed or sluggish by most calls"
+    elif endorsed:
+        top, why = endorsed[0], "no call named a clean rung best; the lowest rung most calls named acceptable"
+    elif any(votes.values()):
+        top, why = max(heard, key=lambda r: (votes[r] - faults[r], -r)), "no rung was endorsed by most calls; the one with the most best-or-acceptable votes net of faults"
     else:
-        top = min(pool, key=lambda r: (faults[r], r))
+        return None
     return {"percent": int(top), "why": why, "counts": {str(r): dict(heard[r]) for r in sorted(heard)}}
 
 
@@ -140,13 +149,13 @@ def make_asker(client: Any, *, retries: int = 3) -> Callable[[list[dict[str, Any
 
 
 def decide_speaker(*, english_audio: Any, english_rate: int, draw: Callable[[int, int], tuple[Any, int]], ask: Callable[[list[dict[str, Any]]], Mapping[str, Any]],
-                   rungs: Sequence[int] = RUNGS, calls: int = CALLS) -> dict[str, Any] | None:
-    """One speaker: draw every rung ``calls`` times with ``draw(percent, take) -> (audio, rate)`` (take 0, 1, 2: the voice's own draw and its retakes), let the listener hear one draw of every rung per call,
+                   rungs: Sequence[int] = RUNGS, calls: int = CALLS, draws: int = DRAWS) -> dict[str, Any] | None:
+    """One speaker: draw every rung ``draws`` times with ``draw(percent, take) -> (audio, rate)`` (take 0: the voice's own draw, then its retakes), let the listener hear one draw of every rung per call,
     choose.  The result carries the lengths (of each draw) and the counts for the listener to check."""
-    clips: list[dict[int, bytes]] = [{} for _ in range(calls)]
+    clips: list[dict[int, bytes]] = [{} for _ in range(max(1, draws))]
     lengths: dict[str, list[float]] = {}
     for rung in rungs:
-        for take in range(calls):
+        for take in range(max(1, draws)):
             audio, rate = draw(rung, take)
             clips[take][rung] = wav_bytes(audio, rate)
             lengths.setdefault(str(rung), []).append(round(len(audio) / float(rate), 2))

@@ -61,7 +61,7 @@ You work through tools and decide your own method. You are scored on three thing
    Zulu takes about twice the syllables of English for the same words and the voice says them at its own pace, so a dub that fills every millisecond of a slow, deliberate speaker's window is a dub that
    rushes: say less before you pack more. What must hold is that your Zulu starts with the speaker and stops with the speaker; a rest inside the window is fine where the speaker rested too
    (speaker_pauses_pct is the part of a shortfall that is silence the speaker took too, and it is not counted as dead air), but not while he is still talking: a viewer watches his lips
-   move over the silence, and about a second or more of it at the end of a unit (turns_ending_early; english_left_out says which of his words your English left out) is a defect, not rest. A unit may end its
+   move over the silence, and about a second or more of it at the end of a unit (turns_ending_early; english_left_out says which of his words your English left out) is a defect, not rest. You never run out of speech to fill a window: your English left facts out, and those are what fills it (never padding, never silence). A unit may end its
    breath before the window closes (a tenth of the window, 0.3 to 1.5 s; the measurement says breath_ms): the render puts that time, and the share of a larger shortfall it can, between the unit's own sentences as
    pauses, which are not dead air. So a unit written at a natural pace is not short, and a unit that fills its window to the millisecond has no breath in it.
    A speaker cut off by another voice (the unit's last segment is a word or two with no full stop, and the next unit starts at once in another voice): the Zulu ends on a complete clause before the cut, and the stub is not translated into a dangling "...ukuthi" or "Sizo..." that the voice then breaks off in the middle of a word (job 3eccd6b4, 5:34).
@@ -1220,8 +1220,8 @@ def slim_submit(result: dict[str, Any]) -> dict[str, Any]:
                                                 "What you say is for the person who reads the run; it is not judged.")
     if result.get("units_ending_early"):
         slim["units_ending_early"] = result["units_ending_early"]
-        slim["units_ending_early_note"] = (f"These units' Zulu ends more than {UNIT_HOLE_MS / 1000:g} s before the speaker stops, after the render has put its share of the time between the unit's own sentences: he is still talking over silence. This counts against the bar, and you cannot finish while one is open: "
-                                           "lengthen them with what he said (english_left_out lists words your English left out), or say in approach_notes why a unit cannot be lengthened.")
+        slim["units_ending_early_note"] = (f"These units' Zulu ends more than {UNIT_HOLE_MS / 1000:g} s before the speaker stops, whatever the render does with the time between the unit's own sentences: he is still talking over silence. This counts against the bar, and you cannot finish while one is open. You never run out of speech: your English left facts out, so "
+                                           "put them back (english_left_out lists words your English left out), or say in approach_notes why a unit cannot be lengthened.")
     if result.get("left_out_literals"):
         slim["left_out_literals"] = result["left_out_literals"]
         slim["left_out_literals_note"] = ("Not a gate: these names, figures or dates are in the English of the unit and not in your Zulu. Leaving a fact out for the story and the time is your editing (News editing); "
@@ -1351,8 +1351,12 @@ def unmet_targets(result: dict[str, Any] | None, *, max_dead_air_pct: float) -> 
                      + ", ".join(f"{k['word']} ({k['item_id']}, written {k['written']} times against {k['noun_written']} for the noun {k['noun']})" for k in kept[:6]))
     holes = (result or {}).get("units_ending_early") or []
     if holes:                                                       # the percentage below cannot see one 2 s hole in a 7-minute clip, and a viewer can (see Workbench._units_ending_early)
-        unmet.append(f"{len(holes)} unit(s) end more than {UNIT_HOLE_MS / 1000:g} s before the speaker stops (the time the render spreads between the unit's sentences taken out), so he talks over silence: "
+        unmet.append(f"{len(holes)} unit(s) end more than {UNIT_HOLE_MS / 1000:g} s before the speaker stops, so he talks over silence (the time the render spreads between a unit's sentences is not counted: put the left-out facts back): "
                      + ", ".join(f"{h['item_id']} ({h['ends_early_ms'] / 1000:.1f} s)" for h in holes[:6]))
+    short_turns = [t for t in (result or {}).get("turn_padding") or [] if isinstance(t, dict) and int(t.get("shortfall_ms") or 0) > UNIT_HOLE_MS]
+    if short_turns:                                                 # a speaker's turn is the unit now: the padding the render plans between its units is not speech, and the translation left facts out, so there is always more to say (job e323ddc4 r58-r60: 5.5-6.2 s of silence at the end of the Commissioner's turn, 3 s of it "padded" on paper)
+        unmet.append(f"{len(short_turns)} speaker turn(s) end more than {UNIT_HOLE_MS / 1000:g} s before the speaker stops, whatever padding is planned: "
+                     + ", ".join(f"{t.get('turn_id')} ({int(t['shortfall_ms']) / 1000:.1f} s early)" for t in short_turns[:6]) + "; put back the facts your English left out (english_left_out), in the unit that ends the turn")
     residual = headline.get("residual_dead_air_pct")
     # The bar is per unit (a viewer sees one unit stop early, not a percentage of the clip): when the score carries the unit view, the clip-wide figure only guards against many units each a little short,
     # at twice the stated bar.  Job 697457bd spent 46 turns (about 3M tokens) moving it from 2.29% to 1.91% while two units stayed 2.3-2.9 s early.
