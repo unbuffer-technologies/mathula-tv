@@ -538,6 +538,38 @@ def fill_dropouts(audio: np.ndarray, rate: int, tone: np.ndarray, delta_db: floa
     return out
 
 
+STOP_DROP_DB = 8.0              # a fall this big between two 20 ms frames, from a level that is speech, is a hard stop
+STOP_DECAY_S = 0.12             # the word before it decays to the level of what follows over this long
+STOP_SEARCH_S = 0.9             # a stop is looked for in the last this-much of a span
+
+
+def soften_stop(core: np.ndarray, rate: int, *, search_s: float = STOP_SEARCH_S, decay_s: float = STOP_DECAY_S) -> tuple[np.ndarray, float | None]:
+    """(the span with its last hard stop made a decay, when that stop was in seconds from the span's start or None).  The voice ends a word on a step (job e323ddc4 0:18 "odlule": -32 to -44 dB in 20 ms, then a quiet
+    tail): a fade placed after the step cannot help, so the speech before it is brought down to the level that follows over ``decay_s`` (a raised cosine) and everything after is left as it was."""
+    core = np.asarray(core, dtype="float32")
+    hop = int(0.02 * rate)
+    count = len(core) // hop
+    if count < 8:
+        return core, None
+    db = 10.0 * np.log10(np.maximum((core[: count * hop].reshape(count, hop) ** 2).mean(axis=1), 1e-12))
+    peak = float(db.max())
+    first = max(1, count - int(search_s / 0.02))
+    for i in range(count - 3, first - 1, -1):
+        before, after = float(db[i]), float(db[i + 1:i + 3].mean())          # the last loud frame, and what follows it
+        if before - after >= STOP_DROP_DB and before >= peak - 25.0:
+            gain = float(np.clip(10.0 ** ((after - before) / 20.0), 0.05, 1.0))
+            stop = (i + 1) * hop
+            n = min(stop, int(decay_s * rate))
+            out = core.copy()
+            out[stop - n:stop] *= (gain + (1.0 - gain) * (0.5 + 0.5 * np.cos(np.linspace(0.0, np.pi, n)))).astype("float32")
+            return out, round(stop / rate, 3)
+    return core, None
+
+
+LONG_JOIN_S = 0.5               # a silence this long after a span ...
+TAIL_FADE_S = 0.15              # ... is entered over this long: the span's last 150 ms fade out (60 ms still left a stop at the end of a word: job e323ddc4 0:18 "odlule")
+
+
 def assemble(cores: Sequence[tuple[np.ndarray, int, int]], gaps_ms: Sequence[int], rate: int, tone: np.ndarray, delta_db: float) -> tuple[np.ndarray, list[float]]:
     """The spans one after another, each join as long as the model's two pads and the planned gap would have made it (shorter for a negative gap, none at all when they cancel), filled with room tone.  (audio, the start of each span in it)."""
     speech = np.concatenate([c[0] for c in cores]) if cores else np.zeros(0, dtype=np.float32)
@@ -551,10 +583,16 @@ def assemble(cores: Sequence[tuple[np.ndarray, int, int]], gaps_ms: Sequence[int
             pieces.append(np.zeros(lead, dtype=np.float32))
             position += lead
         starts.append(round((position - lead) / rate, 3))          # a span starts at its own lead pad, as the service reports it
+        join = 0
+        if index + 1 < len(cores):
+            join = max(0, tail + int(((gaps_ms[index] if index < len(gaps_ms) else 0) / 1000.0) * rate) + cores[index + 1][1])          # a negative gap closes the model's own pads: the speaker ran on
+        if (join >= int(LONG_JOIN_S * rate) or index + 1 == len(cores)) and len(core) > 2 * int(TAIL_FADE_S * rate):          # (the last span of a unit is followed by silence, or by another voice, as well)
+            core, _stop = soften_stop(core, rate)          # the voice's own hard stop at the end of a word becomes a decay, then the quiet after it fades out
+            core, fade = np.array(core, dtype=np.float32, copy=True), int(TAIL_FADE_S * rate)          # a copy: the caller's audio is not edited
+            core[-fade:] *= (0.5 + 0.5 * np.cos(np.linspace(0.0, np.pi, fade))).astype(core.dtype)          # a word that a long silence follows trails off into it, it is not cut (job e323ddc4 0:31 "Manje": the last syllable dropped 20 dB in 10 ms and was heard as a splice)
         pieces.append(core)
         position += len(core)
         if index + 1 < len(cores):
-            join = max(0, tail + int(((gaps_ms[index] if index < len(gaps_ms) else 0) / 1000.0) * rate) + cores[index + 1][1])          # a negative gap closes the model's own pads: the speaker ran on
             if join:
                 pieces.append(room_tone.fill(join, tone, delta_db, speech_db))
             position += join

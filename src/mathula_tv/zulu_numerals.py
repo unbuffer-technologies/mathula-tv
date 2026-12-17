@@ -112,7 +112,7 @@ ezingamashumi amathathu 30, angamashumi amane 40; 2-5 tens = ama-bili/-thathu/-n
 nesikhombisa 7, nesishiyagalombili 8, nesishiyagalolunye 9: abangamashumi amabili nanhlanu = 25 (class 2), emiyishumi nane = 14 (class 4). 100: -yikhulu (abayikhulu), 200+: -ngamakhulu
 amabili; 1,000: -yinkulungwane, 2,000+: -yizinkulungwane ezimbili. Without agreement: amashumi amabili 20, ikhulu nanhlanu 105, amakhulu amahlanu 500, inkulungwane 1,000, izinkulungwane ezine
 namakhulu amahlanu 4,500 (the thousands count: ezimbili 2, ezintathu 3, ezine 4, ezinhlanu 5, eziyisithupha 6 ...). In the plural, writers use -ngama- (ezingamashumi ama- 56 words, eziyishumi ama- 0).
-Only the FIRST unit word carries the agreement; after na the hundreds and tens are the plain forms, with or without a counted noun: eziyizinkulungwane ezintathu namakhulu amathathu namashumi
+Only the FIRST unit word carries the agreement in news (after na the unit is plain: nantathu 53 words against the agreeing nabathathu 22, nanhlanu 106 against nabahlanu 6; the agreeing form is attested, the plain one is commoner); after na the hundreds and tens are the plain forms, with or without a counted noun: eziyizinkulungwane ezintathu namakhulu amathathu namashumi
 amathathu nantathu = 3,333 (namakhulu 38 words, nangamakhulu 1; namashumi 32, nangamashumi 0; nekhulu, neshumi for a single one).
 Digits with a prefix. A counted figure takes a concord + ngu- (or ngama-): abantu abangu-500 "500 people", iminyaka engu-34 "34 years" (the commonest: engu- 5,608, angu- 3,773, abangu- 1,636,
 ezingu- 1,362), with ngu- almost always below 20 and about as often -ngama- as ngu- from 20 to 99 (engama-62, angama-27, zingama-23).

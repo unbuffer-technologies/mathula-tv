@@ -52,7 +52,7 @@ def conjugate(root: str, subject: str, form: str) -> str:
         if sc in ("u", "a"):
             return f"{sc}se{root}ile"                # usehambile, asehambile (the concord stays in front of se-)
         if sc == "i":
-            raise ValueError("no checked form for the i- concord (classes 4 and 9)")
+            return f"seyi{root}ile"                  # the news: seyibhekene 69, seyivele 52, seyidlala 35, seyithole 34 (se + yi, the concord takes its y)
         return f"se{sc}{root}ile"                    # sengihambile, sesihambile, selihambile, sekuhambile
     if form == "future":
         return f"{SC[subject]}zo{root}a"
@@ -94,9 +94,9 @@ FORMS: tuple[Form, ...] = (
          "ya- is dropped when a complement follows: ngihamba kakhulu, usho lokhu"),
     Form("present_short", "does / is doing (a complement follows)", "SC + root + a", "babandakanya, ihlinzeka, lenza", 0),
     Form("still", "is still doing", "SC + sa + root + a", "lisalandela, kusaqhubeka, asathuthuka", 4866),
-    Form("already", "has already done / is now done", "se + SC + root + -ile/-e (u-, a- concords: use-, ase-; class 2: sebe-)",
+    Form("already", "has already done / is now done", "se + SC + root + -ile/-e (u-, a- concords: use-, ase-; classes 4, 9: seyi-; class 2: sebe-)",
          "sekuhlolwe, sesidlulile, sekwanele, sengihambile", 19620,
-         "no checked form for the i- concord (classes 4, 9): rephrase; se- also stands before ya-forms: sesiyaqhubeka"),
+         "classes 4 and 9 are seyi- (seyibhekene 69, seyivele 52, seyidlala 35 in the news); se- also stands before ya-forms: sesiyaqhubeka"),
     Form("future", "will do", "SC + zo + root + a", "sizoqala, uzobhala, kuzoqhubeka, izobheka", 38624,
          "zaku- and zoku- are the formal long future; yo-/yoku- is 'will go and'"),
     Form("perfect", "has done / did (recently)", "SC + root + -ile (or -e)", "ukhokhile, bashadile, iqukethe", 158367),

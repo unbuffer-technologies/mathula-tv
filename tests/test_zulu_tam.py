@@ -46,8 +46,7 @@ def test_negative_concords():
 
 
 def test_a_combination_without_a_checked_form_is_refused_not_guessed():
-    with pytest.raises(ValueError):
-        conjugate("hamb", "9", "already")
+    assert conjugate("hamb", "9", "already") == "seyihambile" and conjugate("hamb", "4", "already") == "seyihambile"          # checked in the news: seyibhekene, seyivele
     with pytest.raises(ValueError):
         conjugate("hamb", "1ps", "no_such_form")
 

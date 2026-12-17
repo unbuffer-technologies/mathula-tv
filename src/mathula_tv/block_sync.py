@@ -239,10 +239,13 @@ def comma_holds(text: str, inside: Sequence[Mapping[str, Any]], aligner: Callabl
     return sorted((j, round(min(hold, LONE_HOLD_MAX_S if j in openers else COMMA_HOLD_MAX_S), 3)) for j, hold in _comma_holds(text, inside, aligner, minimum_s).items())
 
 
+SPLIT_FROM_S = 1.2            # a hold this long after a lone opening word is written with two groups of dots: the voice's own pause after a single ellipsis is 0.2-0.7 s
+SPLIT_MAX_S = 1.8
+SPLIT_MARK = "!"               # after a lone opening word the speaker held for 1.2 s or more: an exclamation mark, the way a writer marks a word for emphasis (job e323ddc4 0:31 "manje!": the voice leans on the word and lets it decay; four dots gave the word and a tail that stopped, "manjee" a second syllable, "?" a rise).  Two groups of four dots, or a span of only dots, made the voice say "ya" before the word (omnivoice_tts.voice_hygiene)
 ELLIPSIS_FROM_S = 0.6          # a hold of his this long or longer is written as an ellipsis after the Zulu word that answers it
 
 
-def ellipsis_holds(text: str, inside: Sequence[Mapping[str, Any]], aligner: Callable[..., Any] | None, *, minimum_s: float = ELLIPSIS_FROM_S) -> str:
+def ellipsis_holds(text: str, inside: Sequence[Mapping[str, Any]], aligner: Callable[..., Any] | None, *, minimum_s: float = ELLIPSIS_FROM_S, split_pause_ms: int = 740) -> str:
     """The text with "..." in place of the comma (or after the word) where the English speaker held a silence of ``minimum_s`` or more: after a comma-ended word that answers the hold (``comma_holds``) or after a
     lone opening connective (``lone_holds``).  The voice itself pauses at an ellipsis (about 0.65 s after "Kodwa", the word drawn out a little, as a speaker holds a word), in the same run, with nothing cut or
     put into the audio: every way of stretching a pause inside a sentence the voice had spoken in one run was heard as a splice (a silence inserted after "Kodwa", or "njengoba ngisho", job e323ddc4 0:14, 1:15),
@@ -250,7 +253,8 @@ def ellipsis_holds(text: str, inside: Sequence[Mapping[str, Any]], aligner: Call
     found = _aligned(text, inside, aligner)
     if found is None:
         return str(text)
-    holds = {**_lone_raw(text, inside, aligner, minimum_s), **_comma_holds(text, inside, aligner, minimum_s)}
+    lone = _lone_raw(text, inside, aligner, minimum_s)
+    holds = {**lone, **_comma_holds(text, inside, aligner, minimum_s)}
     if not holds:
         return str(text)
     tokens = str(text).split()
@@ -262,7 +266,9 @@ def ellipsis_holds(text: str, inside: Sequence[Mapping[str, Any]], aligner: Call
         nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
         if not nxt or nxt[0].isupper() or tokens[i].endswith((".", "?", "!")) or nxt.lower().startswith("~pause"):
             continue
-        tokens[i] = tokens[i].rstrip(",;:") + "..."
+        long_hold = j in lone and lone[j] >= SPLIT_FROM_S and i == 0
+        word = tokens[i].rstrip(",;:")
+        tokens[i] = word + (SPLIT_MARK if long_hold else "...")
     return " ".join(tokens)
 
 
@@ -315,6 +321,11 @@ def lone_holds(text: str, inside: Sequence[Mapping[str, Any]], aligner: Callable
     return sorted((j, round(min(hold, LONE_HOLD_MAX_S), 3)) for j, hold in _lone_raw(text, inside, aligner, minimum_s).items())
 
 
+def lone_hold_positions(text: str, inside: Sequence[Mapping[str, Any]], aligner: Callable[..., Any] | None, *, minimum_s: float = ELLIPSIS_FROM_S) -> dict[int, float]:
+    """{position of a Zulu word that answers a lone opening English word: seconds he held after it} for holds of ``minimum_s`` or more."""
+    return _lone_raw(text, inside, aligner, minimum_s)
+
+
 def lone_commas(text: str, inside: Sequence[Mapping[str, Any]], aligner: Callable[..., Any] | None) -> str:
     """The text with a comma after the lone opening connective where the English speaker held a silence after his ("But ... that was in relation"): the voice makes its own pause at a comma, in the same
     run and with the intonation of a word that goes on, so nothing is cut or spliced into the audio (a "Kodwa" spoken alone, or one with a silence put in after it, was heard as a word spliced in,
@@ -330,23 +341,27 @@ def lone_commas(text: str, inside: Sequence[Mapping[str, Any]], aligner: Callabl
     return " ".join(tokens)
 
 
-EDGE_S = 0.008                 # the sound a word keeps on each side of a lengthened pause (its own decay and attack, not the aligner's edge)
-JOIN_FADE_S = 0.003            # and the join between that sound and the silence
+
+
+KEEP_AFTER_S = 0.26            # the voice's own quiet after a word that stays with it (its decay and the start of its pause)
+KEEP_BEFORE_S = 0.10           # ... and before the next word (its run-up)
+TAIL_FADE_FRACTION = 0.85      # the word's kept quiet dies away over this much of itself (a 20 ms fade left a hard stop: 12 dB in one step, job e323ddc4 0:31)
+HEAD_FADE_S = 0.04             # and the next word's run-up comes in over this long
 
 
 def insert_holds(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]], holds: Sequence[tuple[int, float]], fill: Any = None) -> tuple[np.ndarray, list[dict[str, Any]], list[float]]:
     """(the audio with the silence between word ``i`` and the next made ``seconds`` long for each (i, seconds) of ``holds``, the words with their times moved, what was added).
 
-    The whole stretch between the two words (their EDGE_S of decay and attack kept) is replaced by ``fill(n)`` (n samples), which the studio makes the way every join inside a unit is made (``room_tone.fill``:
-    the job's own room tone, the level under the unit's speech that the joins have, with its fades), or by exact silence without one: the pauses of this dub sit at -33 dB.  Fills of the voice's own grains or of synthesized noise (-24 and -28 dB) were heard as a broken record and as a radio that
-    lost its signal; leaving the voice's low noise standing on each side of an inserted silence left a -58 dB hole next to a -24 dB plateau and a 33 dB jump 70 ms before the next word (job e323ddc4 0:14).  Only
-    a gap that is shorter than the hold is changed; a word that does not match, or that is the last, is left alone."""
+    The sentence was spoken in ONE run, so the word keeps the voice's own ending: KEEP_AFTER_S of its quiet after the word stays and KEEP_BEFORE_S of run-up stays before the next word, and only the middle
+    of the gap becomes ``fill(n)`` (the studio's room tone, as every join) or exact silence (the finishing lays the floor into it).  A word cut at its aligned end and joined to a silence "dies" (job e323ddc4
+    0:31 "manje": the voice gives a lone word only the time its text asks for); a silence put in at the lowest-energy point of a short gap, with a few ms of quiet either side, was heard as a splice (0:14).
+    Only a gap shorter than the hold is changed; a word that does not match, or that is the last, is left alone."""
     audio = np.asarray(audio, dtype="float32")
     order = list(words)
     added = [0.0] * len(holds)
-    edits: list[tuple[int, int, int]] = []          # (first sample made silent, first sample kept after, samples of silence there)
+    edits: list[tuple[int, int, int, int]] = []          # (first sample made silent, first sample kept after, samples of silence there, samples of the word's kept quiet that die away)
     shift_after: list[tuple[int, float]] = []          # (word index from which words move, seconds)
-    edge, fade = int(EDGE_S * rate), max(1, int(JOIN_FADE_S * rate))
+    head_fade = max(1, int(HEAD_FADE_S * rate))
     for h, (i, seconds) in enumerate(holds):
         if not (0 <= i < len(order) - 1):
             continue
@@ -355,12 +370,12 @@ def insert_holds(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]
         need = float(seconds) - gap
         if need <= 0.02:
             continue
-        first, after = int(a_end * rate) + edge, int(b_start * rate) - edge
-        if after < first:                                  # a gap too short to have a middle: the silence goes in at its middle
-            first = after = (first + after) // 2
-        if first < fade or after + fade > len(audio):
+        after = min(KEEP_AFTER_S, 0.6 * gap)
+        before = min(KEEP_BEFORE_S, 0.4 * gap)
+        first, last = int((a_end + after) * rate), int((b_start - before) * rate)
+        if last < first or first < head_fade or last + head_fade > len(audio):
             continue
-        edits.append((first, after, int(round((float(seconds) - 2 * EDGE_S) * rate)) if after > first or True else 0))
+        edits.append((first, last, (last - first) + int(round(need * rate)), int(TAIL_FADE_FRACTION * after * rate)))
         shift_after.append((i + 1, need))
         added[h] = round(need, 3)
     if not edits:
@@ -368,15 +383,24 @@ def insert_holds(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]
     audio = audio.copy()
     pieces: list[np.ndarray] = []
     cursor = 0
-    for first, after, length in sorted(edits):
+    ramp = int(0.03 * rate)          # the room tone's own fade at each end of a fill (room_tone.FADE_S): taken off, the fill is laid in full and crossfaded
+    quarter = lambda n: np.linspace(0.0, np.pi / 2.0, max(n, 1), dtype="float32")
+    for first, last, length, dying in sorted(edits):
         head = audio[cursor:first]
-        if len(head) > fade:
-            head[-fade:] *= np.linspace(1.0, 0.0, fade, dtype="float32")
-        pieces.append(head)
-        pieces.append(np.asarray(fill(max(length, 0)), dtype="float32") if fill is not None else np.zeros(max(length, 0), dtype="float32"))
-        cursor = after
-        tail = audio[cursor:cursor + fade]
-        audio[cursor:cursor + fade] = tail * np.linspace(0.0, 1.0, len(tail), dtype="float32")
+        tail = max(1, min(len(head), dying))
+        rest = audio[last:]
+        hf = max(1, min(head_fade, len(rest)))
+        size = length + tail + hf
+        if fill is not None:
+            body = np.asarray(fill(size + 2 * ramp), dtype="float32")[ramp:ramp + size]
+            body = np.pad(body, (0, size - len(body)))
+        else:
+            body = np.zeros(size, dtype="float32")
+        pieces.append(head[:-tail])
+        pieces.append(head[-tail:] * np.cos(quarter(tail)) + body[:tail] * np.sin(quarter(tail)))          # the word's quiet dies away while the room comes up: two noises crossfaded, no notch between them
+        pieces.append(body[tail:size - hf])
+        pieces.append(body[size - hf:] * np.cos(quarter(hf)) + rest[:hf] * np.sin(quarter(hf)))
+        cursor = last + hf
     pieces.append(audio[cursor:])
     moved = []
     for n, w in enumerate(order):
@@ -387,6 +411,17 @@ def insert_holds(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]
 
 MAX_START_SHIFT_S = 1.5        # a unit is started no more than this much later than its window opens
 MIN_START_SHIFT_S = 0.15       # under this the window's own start stands
+
+
+MAX_EARLY_SHIFT_S = 1.5        # a unit whose lone opening word sounds before its window opens is started no more than this much earlier
+
+
+def early_start_shift(window_start_s: float, first_word_s: float) -> float:
+    """How much EARLIER than its window's start a unit is to begin (a negative number of seconds): the window opens on the word after a hold (Whisper put "now" at 32.92 s inside a silence, the speaker said it at
+    31.5-32.0 s and "arresting" at 33.6 s: the dub's "Manje" came a second after his mouth, job e323ddc4 0:32).  At most MAX_EARLY_SHIFT_S; 0.0 under MIN_START_SHIFT_S.  Only asked for a unit whose first Zulu word
+    answers that lone word (``Backend.opener_early_shift``): a word that merely led into a phrase the Zulu glues together stays where the window put it."""
+    early = min(max(0.0, float(window_start_s) - float(first_word_s)), MAX_EARLY_SHIFT_S)
+    return round(-early, 3) if early >= MIN_START_SHIFT_S else 0.0
 
 
 def late_start_shift(window_start_s: float, first_word_s: float, window_end_s: float, unit_end_s: float) -> float:

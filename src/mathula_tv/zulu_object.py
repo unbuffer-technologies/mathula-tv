@@ -28,7 +28,7 @@ def join_concord(concord: str, root: str) -> str:
 
 
 def object_concord(target: str, root: str = "") -> str:
-    """The concord for a person (1ps 2ps 1pp 2pp), a noun class ("2", "9"...) or "refl".  Class 1 is m-, and mu- before a root that has no vowel (mudla, mupha)."""
+    """The concord for a person (1ps 2ps 1pp 2pp), a noun class ("2", "9"...) or "refl".  Class 1 is m-, and mu- before a one-syllable verb, whose root here (without its final -a) has no vowel: dl-, ph- (mudla, mupha)."""
     if target == "refl":
         return REFLEXIVE
     if target in PERSON_OBJECT:
@@ -52,12 +52,12 @@ def render() -> str:
     classes = ", ".join(f"{k}: {v}-" for k, v in CLASS_OBJECT.items())
     pron = ", ".join(f"{k}: {v}" for k, v in ABSOLUTE_PRONOUNS.items())
     return f"""ISIZULU OBJECT CONCORDS AND THE REFLEXIVE -- "I see HIM", "tell US", "he cut HIMSELF": one short syllable on the verb replaces an English pronoun, so it saves words.
-Object concord by person: {people}. By the noun's class: {classes} (1: mu- before a root with no vowel: mudla, mupha). Reflexive (himself, themselves, myself): zi- for every person.
+Object concord by person: {people}. By the noun's class: {classes} (1: mu- before a one-syllable verb: mudla, mupha). Reflexive (himself, themselves, myself): zi- for every person.
 Place. Directly before the root, after the subject concord and after any tense marker: ngi-ya-ku-bona, ngi-zo-ku-bona, ngi-ku-bonile, a-si-ku-bon-i (the negative shape
 a + subject + object + root: 5,355 news words, asikwazi, awukwazi), si-ya-zi-qhenya (the shape subject + ya + concord + root: 6,116 news words, siyaziqhenya, uyaziqhenya).
 The same place in every form of the tense module: build the verb with the concord attached to the root.
 Class 1. m- before nearly every root, long or short, vowel-initial or not: ngiyamthanda (m- 229, mu- 10), ngiyambona (418 against 7), ngiyamazi (258 against 0), ngiyamenza.
-mu- only before a root with no vowel in it: mudla (28 against 2), mupha (10 against 2).
+mu- only before a one-syllable verb (-dla, -pha, a consonant and one vowel): mudla (28 against 2), mupha (10 against 2).
 Vowel-initial roots. The concord loses its final vowel, and u becomes w, so the two never stand side by side: ku + azi -> kwazi (7,282 news words, 0 for kuazi), ku + enza -> kwenza,
 lu + azi -> lwazi, ngi + azi -> ngazi, ngi + enza -> ngenza, si + enza -> senza, ba + enza -> benza, yi + azi -> yazi, li + enza -> lenza, wa + enza -> wenza, zi + azi -> zazi.
 The subject concord does the same before a vowel-initial root (ngenza, senza, benza, wenza, yenza, kwenza).

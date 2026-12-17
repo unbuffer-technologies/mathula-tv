@@ -44,8 +44,8 @@ def render() -> str:
     before = ", ".join(f"{w} {_rate(p)}" for w, p in BEFORE.items())
     opening = ", ".join(f"{w} {_rate(p)}" for w, p in OPENING.items() if p[0] >= 900)
     closing = ", ".join(f"{w} {100 * k // n}%" for w, (n, k) in OPENING_CLAUSE_COMMA.items())
-    return f"""ISIZULU PUNCTUATION -- commas as written in 530 k sentences of real news. These are what writers do, with the counts; they are not a quota, and a comma costs the listener
-about 0.15 s, so use one where it does work.
+    return f"""ISIZULU PUNCTUATION -- commas as written in 530 k sentences of real news. These are what writers do, with the counts; they are not a quota, and in speech a comma is a short breath
+(module 8 has the measured pause), so use one where it does work.
 1. An opening word is never followed by a comma. Sentences that open with it and put a comma straight after it: {opening}. Write "Kodwa lokho ...", "Uma kunjalo, ...", never "Kodwa, lokho".
 2. An opening clause (njengoba, uma, nakuba, ngemuva kokuthi, ngenxa yokuthi, kuthe) is closed by a comma before the main clause in most sentences: {closing} had a comma within fifteen
    words. "Njengoba ngichazile, i-IDAC ...", "Uma kunjalo, ...".
@@ -60,7 +60,10 @@ about 0.15 s, so use one where it does work.
 5. Reported speech: the news starts it without a comma and without a quotation mark: "uthe" is followed by a comma in only {_rate((SPEECH_VERBS['uthe'][0], SPEECH_VERBS['uthe'][1]))} of {SPEECH_VERBS['uthe'][0]:,} uses, "wathi" {_rate((SPEECH_VERBS['wathi'][0], SPEECH_VERBS['wathi'][1]))},
    and "ukuthi" follows "uthe" in only {SPEECH_VERBS['uthe'][2]}. A direct quotation is therefore not a news pattern: news turns what was said into reported speech. The dub of a speaker who QUOTES (an interview,
    a cross-examination) is not news: the corpus gives no rule for the comma before a direct quotation; the ear decides.
-6. A fronted adverbial ("Ngemuva kwalokho", "Ngesikhathi ...") has a comma inside the first eight words in {_rate(FRONTED_ADVERB)} of {FRONTED_ADVERB[0]:,} sentences: short ones go without it, long ones are closed."""
+6. A fronted adverbial ("Ngemuva kwalokho", "Ngesikhathi ...") has a comma inside the first eight words in {_rate(FRONTED_ADVERB)} of {FRONTED_ADVERB[0]:,} sentences: short ones go without it, long ones are closed.
+7. Emphasis (from the listener's ear in a hearing, not from counts: the news corpus has none). A commissioner who questions leans on words: a word the speaker stresses and holds ("Now, ... arresting a
+   national commissioner") is written with an exclamation mark, as a writer marks emphasis: "Manje! selubopha uKhomishana Kazwelonke?". The voice then leans on the word and lets it decay (four dots gave a
+   tail that stopped, a doubled vowel a second syllable, a question mark a rise). Use it sparingly, on a word or short phrase the speaker singles out: emphasis on everything is none."""
 
 
 _OPEN_COMMA = re.compile(r"(?:^|(?<=[.?!]\s))(?P<word>" + "|".join(_OPENERS) + r"),", re.I)

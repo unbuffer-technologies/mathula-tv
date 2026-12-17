@@ -147,7 +147,32 @@ def bed(track: np.ndarray, rate: int, tone: np.ndarray, delta_db: float, *, min_
         if b - a >= int(min_s * rate):
             out[a:b] += fill(int(b - a), tone, delta_db, speech_db)
             filled += int(b - a)
-    return out, filled / rate
+    return fill_under_fades(out, rate, tone, delta_db, speech_db), filled / rate
+
+
+UNDER_FRAME_S = 0.005          # the level of the dub is read in frames of this length
+UNDER_FRACTION = 0.8           # a frame quieter than this fraction of the room tone's own level is short of it
+
+
+def fill_under_fades(track: np.ndarray, rate: int, tone: np.ndarray, delta_db: float, speech_db: float) -> np.ndarray:
+    """The dub with the room tone raised wherever it falls short of the room's own level, smoothly and by what is missing.  ``bed`` fills exact digital zero, but a word fades down to zero over its last tens of
+    milliseconds, and in that stretch the dub is quieter than the room it sits in: a one-frame notch of 10 dB below the floor between the word and the room (job e323ddc4 0:31 "manje", the end of every faded word,
+    the start of every word after a fade-in).  Under speech nothing is added; in a stretch the room tone already fills (about its own level) nothing is added either."""
+    track = np.asarray(track, dtype=np.float32)
+    if len(track) < int(0.05 * rate) or len(tone) == 0:
+        return track
+    body = fill(len(track), tone, delta_db, speech_db)
+    level = float(np.sqrt((body ** 2).mean())) if len(body) else 0.0
+    if level <= 0.0:
+        return track
+    hop = max(1, int(UNDER_FRAME_S * rate))
+    count = len(track) // hop
+    env = np.sqrt((track[: count * hop].reshape(count, hop) ** 2).mean(axis=1))
+    short = np.clip(1.0 - env / (UNDER_FRACTION * level), 0.0, 1.0)
+    weight = np.repeat(short, hop)
+    weight = np.concatenate([weight, np.full(len(track) - len(weight), short[-1] if count else 0.0)]).astype(np.float32)
+    weight = np.convolve(weight, np.ones(hop, dtype=np.float32) / hop, mode="same").astype(np.float32)          # no step where it comes in
+    return (track + weight * body).astype(np.float32)
 
 
 # -- the voice's own noise carried through its pauses ---------------------------------------------------------------------------------------------------------------------------------

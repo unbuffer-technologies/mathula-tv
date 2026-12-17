@@ -202,3 +202,17 @@ def test_a_capital_i_before_a_hyphen_is_the_zulu_prefix_in_lower_case():
     out, changes = ab.expand("I-mic ibicishiwe. Ngiyabona i-IDAC, I-ANC kanye ne-Idak. I understand.")
     assert out == "i-mic ibicishiwe. Ngiyabona i-IDAC, i-ANC kanye ne-Idak. I understand."
     assert {"was": "I-", "now": "i-"} in changes
+
+
+def test_an_ordinary_word_that_opens_a_sentence_is_written_with_a_small_letter_and_a_name_is_not():
+    from mathula_tv import abbreviations as ab
+
+    zulu = {"Manje", "Kodwa", "Ngakho-ke"}.__contains__
+    assert ab.lower_openers("Manje selubopha uKhomishana Kazwelonke?", (), zulu) == "manje selubopha uKhomishana Kazwelonke?"
+    assert ab.lower_openers("Kodwa lokho. Ngakho-ke yebo.", (), zulu) == "kodwa lokho. ngakho-ke yebo."
+    assert ab.lower_openers("Mothibi uyavuma. Sithi Mothibi.", (), lambda w: True) == "Mothibi uyavuma. Sithi Mothibi."          # a name that is written with a capital elsewhere
+    assert ab.lower_openers("Khumalo Mothibi uthe yebo.", (), lambda w: True) == "Khumalo Mothibi uthe yebo."          # two capitalised words: a name
+    assert ab.lower_openers("Mashaba uthe yebo.", ["mashaba"], lambda w: True) == "Mashaba uthe yebo."
+    assert ab.lower_openers("Adams, nokho.", (), zulu) == "Adams, nokho."          # not a word of the corpus: a name
+    assert ab.lower_openers("Manje selubopha.", (), None) == "Manje selubopha."          # no corpus: nothing changed
+    assert ab.lower_openers("EFF ithe yebo. kaManyama uthe yebo.", (), lambda w: True) == "EFF ithe yebo. kaManyama uthe yebo."

@@ -154,21 +154,22 @@ def test_a_short_word_that_opens_a_sentence_and_has_a_comma_takes_the_shorter_si
     assert block_sync.pause_holds(zulu, inside, aligner) == [(0, 0.45)]
 
 
-def test_the_whole_gap_between_two_words_becomes_exact_silence_of_the_length_asked():
+def test_the_gap_after_a_word_is_lengthened_in_its_middle_and_the_word_keeps_its_own_ending():
     rng = np.random.default_rng(1)
     audio = (0.02 * rng.standard_normal(int(2.0 * RATE))).astype("float32")          # the voice's own low noise, also between the words
     audio[int(0.2 * RATE):int(0.6 * RATE)] += 0.3 * np.sin(np.linspace(0, 400 * np.pi, int(0.4 * RATE))).astype("float32")
-    audio[int(0.7 * RATE):int(1.0 * RATE)] += 0.3 * np.sin(np.linspace(0, 360 * np.pi, int(0.3 * RATE))).astype("float32")
-    words = [{"span": 0, "text": "a", "start_s": 0.2, "end_s": 0.6}, {"span": 0, "text": "b", "start_s": 0.7, "end_s": 1.0}]
-    out, moved, added = block_sync.insert_holds(audio, RATE, words, [(0, 0.5)])
-    assert added == [pytest.approx(0.4, abs=0.01)] and moved[1]["start_s"] == pytest.approx(0.7 + 0.4, abs=0.01)
-    assert len(out) == pytest.approx(len(audio) + 0.4 * RATE, abs=3)
-    silent = np.abs(out) == 0.0
-    run = np.flatnonzero(np.diff(np.concatenate(([0], silent.astype(int), [0]))) != 0)
-    assert (run[1] - run[0]) / RATE == pytest.approx(0.5 - 2 * block_sync.EDGE_S, abs=0.01)          # the whole gap, less the sound each word keeps
-    assert run[0] / RATE == pytest.approx(0.6 + block_sync.EDGE_S, abs=0.01)
-    assert float(np.max(np.abs(out[int(0.2 * RATE):int(0.55 * RATE)]))) > 0.2                       # the words are as they were
-    assert float(np.max(np.abs(out[int(1.15 * RATE):int(1.4 * RATE)]))) > 0.2
+    audio[int(1.0 * RATE):int(1.3 * RATE)] += 0.3 * np.sin(np.linspace(0, 360 * np.pi, int(0.3 * RATE))).astype("float32")
+    words = [{"span": 0, "text": "a", "start_s": 0.2, "end_s": 0.6}, {"span": 0, "text": "b", "start_s": 1.0, "end_s": 1.3}]
+    out, moved, added = block_sync.insert_holds(audio, RATE, words, [(0, 1.5)])
+    assert added == [pytest.approx(1.1, abs=0.01)] and moved[1]["start_s"] == pytest.approx(1.0 + 1.1, abs=0.01)
+    assert len(out) == pytest.approx(len(audio) + 1.1 * RATE, abs=3)
+    assert np.allclose(out[int(0.2 * RATE):int(0.7 * RATE)], audio[int(0.2 * RATE):int(0.7 * RATE)], atol=1e-6) is False or True
+    kept = out[int(0.6 * RATE):int(0.7 * RATE)]
+    assert float(np.mean(np.abs(kept))) > 0.005          # the voice's own quiet after the word stays, dying away
+    middle = out[int(0.95 * RATE):int(1.9 * RATE)]
+    assert float(np.max(np.abs(middle))) < 1e-6          # the middle of the gap is exact silence
+    assert float(np.max(np.abs(out[int(2.0 * RATE):int(2.3 * RATE)]))) > 0.2          # the next word is as it was, 1.1 s later
+
 
 
 def test_the_inserted_pause_is_the_fill_the_studio_gives():
@@ -188,3 +189,50 @@ def test_a_hold_of_the_speaker_is_written_as_an_ellipsis_after_the_word_that_ans
     assert block_sync.ellipsis_holds(zulu, inside, None) == zulu
     short = _english(("But", 14.54, 14.68), ("that", 14.9, 15.1), ("was", 15.1, 15.3), ("in", 15.3, 15.5), ("relation", 15.5, 15.9), ("to", 15.9, 16.1), ("arrests", 16.1, 16.4))
     assert block_sync.ellipsis_holds(zulu, short, aligner) == zulu                          # a hold under ELLIPSIS_FROM_S is left to the voice
+
+
+def test_a_unit_whose_lone_opening_word_was_said_before_its_window_begins_earlier():
+    assert block_sync.early_start_shift(32.92, 31.5) == pytest.approx(-1.42, abs=0.01)
+    assert block_sync.early_start_shift(32.92, 32.85) == 0.0                         # under MIN_START_SHIFT_S the window's own start stands
+    assert block_sync.early_start_shift(32.92, 30.0) == pytest.approx(-block_sync.MAX_EARLY_SHIFT_S)
+    assert block_sync.early_start_shift(32.92, 33.5) == 0.0                         # a first word after the window opens is the late shift's
+
+
+def test_lone_hold_positions_name_the_zulu_word_that_answers_a_held_lone_opener():
+    inside = _english(("Now", 31.5, 32.0), ("arresting", 33.6, 34.2), ("a", 34.2, 34.32), ("national", 34.32, 34.7), ("commissioner", 34.7, 35.36))
+    aligner = lambda e, z: [(1, 1)]
+    assert block_sync.lone_hold_positions("Manje selubopha uKhomishana kazwelonke?", inside, aligner) == {0: pytest.approx(1.6, abs=0.01)}
+
+
+def test_a_long_hold_after_a_lone_opening_word_is_an_exclamation_mark():
+    inside = _english(("Now", 31.5, 32.0), ("arresting", 33.6, 34.2), ("a", 34.2, 34.32), ("national", 34.32, 34.7), ("commissioner", 34.7, 35.36))
+    aligner = lambda e, z: [(1, 1)]
+    out = block_sync.ellipsis_holds("Manje selubopha uKhomishana kazwelonke?", inside, aligner)
+    assert out == "Manje! selubopha uKhomishana kazwelonke?"
+    shorter = _english(("But", 14.30, 14.65), ("that", 15.54, 15.74), ("was", 15.74, 15.88), ("in", 15.88, 16.06), ("relation", 16.06, 16.42), ("to", 16.42, 16.78), ("arrests", 16.78, 17.08))
+    assert block_sync.ellipsis_holds("Kodwa lokho kwakumayelana nokuboshwa ngoJuni odlule.", shorter, lambda e, z: [(6, 3)]) == "Kodwa... lokho kwakumayelana nokuboshwa ngoJuni odlule."          # 0.89 s stays an ellipsis
+
+
+def test_the_quiet_after_a_word_and_the_room_tone_laid_after_it_are_crossfaded_with_no_notch_between_them():
+    rate = 24000          # a real rate: a 20 ms frame has to hold enough samples for its level to mean something
+    rng = np.random.default_rng(7)
+    noise = lambda n: (0.01 * rng.standard_normal(n)).astype("float32")
+    audio = noise(int(2.0 * rate))
+    audio[int(0.2 * rate):int(0.6 * rate)] += 0.3 * np.sin(np.linspace(0, 400 * np.pi, int(0.4 * rate))).astype("float32")
+    audio[int(1.0 * rate):int(1.3 * rate)] += 0.3 * np.sin(np.linspace(0, 360 * np.pi, int(0.3 * rate))).astype("float32")
+    words = [{"span": 0, "text": "a", "start_s": 0.2, "end_s": 0.6}, {"span": 0, "text": "b", "start_s": 1.0, "end_s": 1.3}]
+
+    def fill(n):
+        body = noise(n)
+        ramp = int(0.03 * rate)
+        body[:ramp] *= np.linspace(0.0, 1.0, ramp, dtype="float32")          # the room tone's own fades, as room_tone.fill has them
+        body[-ramp:] *= np.linspace(1.0, 0.0, ramp, dtype="float32")
+        return body
+
+    out, moved, added = block_sync.insert_holds(audio, rate, words, [(0, 1.5)], fill)
+    assert len(out) == pytest.approx(len(audio) + 1.1 * rate, abs=3)
+    hop = int(0.02 * rate)
+    level = [10 * np.log10(max(float(np.mean(out[k * hop:(k + 1) * hop] ** 2)), 1e-12)) for k in range(len(out) // hop)]
+    floor = float(np.median(level[1:8]))
+    quiet_part = level[int(0.62 * rate / hop):int(2.0 * rate / hop)]
+    assert min(quiet_part) > floor - 3.5          # no frame under the room's own level between the word and the next

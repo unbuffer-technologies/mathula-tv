@@ -146,6 +146,27 @@ def _cased(word: str, like: str) -> str:
 _CAPITAL_LOCATIVE = re.compile(r"\bE(?=[A-Z][a-z])")          # EJohannesburg, ETshwane (not EFF, ENCA, Eskom, English)
 _CAPITAL_I_PREFIX = re.compile(r"\bI-(?=[A-Za-z])")          # "I-mic" at the start of a sentence: the noun prefix i- is lower case, a capital I is read as the English letter ("Ay-mik", job e323ddc4)
 
+_OPENER = re.compile(r"(?:(?<=^)|(?<=[.?!][\"')\]”]\s)|(?<=[.?!]\s))(?P<lead>[\"'(\[“]*)(?P<word>[A-Z][a-z]{2,}(?:-[a-z]+)*)(?![A-Za-z'’-])(?P<follow>\s+[A-Z])?")
+
+
+def lower_openers(text: str, names: Iterable[str] = (), ordinary: Any = None) -> str:
+    """The text with the capital of an ordinary word that opens a sentence written as a small letter ("Manje selubopha ..." -> "manje selubopha ...").  The sentence-case capital is a convention of the page; the
+    voice reads it as part of the word (job e323ddc4 0:31: "Manje" and "manje" differ in length and in the pause after the word).  Left alone: a name (in ``names``, lower case; one that is written with a
+    capital elsewhere in the text; one that a second capitalised word follows, "Khumalo Mothibi"), an acronym, a word with a capital inside it (kaManyama, iPhone).  ``ordinary`` says whether the capitalised word
+    is ordinary written Zulu that only a sentence start capitalises (attestation.zulu_guard: the corpus has it in lower case, far more often); without it nothing is changed, so a name that opens a sentence ("Adams, nokho.") is never taken for a word."""
+    text = str(text or "")
+    skip = {str(n).lower() for n in names}
+    inside = {m.group(0) for m in re.finditer(r"(?<![.?!]\s)(?<!^)\b[A-Z][a-z]{2,}\b", text)}          # capitalised in the middle of a sentence: a name
+
+    def fix(match: re.Match[str]) -> str:
+        word = match.group("word")
+        if ordinary is None or match.group("follow") or word.lower() in skip or word in inside or not ordinary(word):
+            return match.group(0)
+        return match.group("lead") + word[:1].lower() + word[1:] + (match.group("follow") or "")
+
+    return _OPENER.sub(fix, text)
+
+
 
 def expand(text: str) -> tuple[str, list[dict[str, str]]]:
     """(the text with its abbreviations written out as they are said, what was changed as [{was, now}])."""

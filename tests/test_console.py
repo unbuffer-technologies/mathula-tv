@@ -660,10 +660,11 @@ class _FakeOmni:
 
         return SimpleNamespace(start_s=10.0, end_s=18.0)
 
-    def speak(self, group, spans, gaps, corpus, retakes=None, takes_out=None, all_takes=False, raw_out=None):
+    def speak(self, group, spans, gaps, corpus, retakes=None, takes_out=None, all_takes=False, raw_out=None, lead_in=None):
         import numpy as np
 
         self.calls.append((list(spans), dict(retakes or {})))
+        self.lead_ins = [*getattr(self, "lead_ins", []), lead_in]
         if takes_out is not None:
             takes_out[:] = [[np.full(2400, 0.1 * (t + 1), dtype=np.float32) for t in range(3)] for _ in spans]
         words = [{"span": i, "text": f"w{i}", "start_s": i + 0.1, "end_s": i + 0.6} for i in range(len(spans))]
@@ -880,6 +881,12 @@ def test_a_draw_must_be_a_small_whole_number_of_a_sentence_that_exists(drawn):
     assert status == 401                                                                          # signed in only
 
 
+def vt_lead_sentence(text):
+    from mathula_tv import voice_takes
+
+    return voice_takes.lead_sentence(text)
+
+
 def test_the_studio_makes_every_unit_once_and_lays_them_on_one_timeline_with_the_time_of_every_word(drawn):
     import time
 
@@ -902,6 +909,7 @@ def test_the_studio_makes_every_unit_once_and_lays_them_on_one_timeline_with_the
     second = [s for s in answer["sentences"] if s["unit"] == 1]
     assert second and second[0]["words"][0]["start"] == pytest.approx(10.0)                  # the unit's words are shifted to where the unit is laid
     assert len(drawn.omni.calls) == 2                                                          # one synthesis per unit
+    assert drawn.omni.lead_ins[0] is None and drawn.omni.lead_ins[1] == vt_lead_sentence(drawn.omni.calls[0][0][-1])          # the second unit is spoken after the last sentence of the first, the first has nothing before it
     call(drawn, "POST", "/api/studio-run", {"job": JOB, "run": "prod-1"}, cookie=cookie)
     assert len(drawn.omni.calls) == 2                                                          # asked again: nothing is made again
     first = answer["sentences"][0]

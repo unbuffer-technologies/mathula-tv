@@ -1799,6 +1799,15 @@ def flatten_parts(parts: Sequence[Any]) -> list[str | int]:
     return out
 
 
+
+
+def voice_hygiene(text: str) -> str:
+    """The text as the voice may be sent it: every token has a letter or a digit, and a run of dots is one group.  A token of only dots ("manje.... ....", a span of "....") was read by the voice as a sound of its
+    own: Gemini heard "ya" in front of the word in every such version, and once "manje" said twice (job e323ddc4 0:31); a single group of dots after the word gave the word alone.  A ``~pauseN`` marker is kept."""
+    kept = [t for t in str(text or "").split() if re.search(r"\w", t) or t.lower().startswith("~pause")]
+    return re.sub(r"(\.{3,})(?:\s*\.{3,})+", r"\1", " ".join(kept))
+
+
 def merge_spans(spans: Sequence[str], gaps: Sequence[int], per_span: int, max_chars: int = 320, fits: Callable[[str], bool] | None = None) -> tuple[list[str], list[int]]:
     """Up to ``per_span`` consecutive sentences spoken in ONE generation (no more than ``max_chars`` characters), the gap after the last of them kept between generations.  The voice then plans the
     intonation across those sentences, as it does for one long sentence; the price measured on 2026-11-22 was 15-19% faster, shorter speech with weak syllables dropped, so this is for listening
@@ -1811,7 +1820,7 @@ def merge_spans(spans: Sequence[str], gaps: Sequence[int], per_span: int, max_ch
     count = 0
     for index, text in enumerate(spans):
         gap = int(gaps[index]) if index < len(gaps) else 0
-        held = index > 0 and index - 1 < len(gaps) and int(gaps[index - 1]) >= HELD_JOIN_MS          # the speaker held the thought between these two sentences: the join is a pause the model cannot make inside one generation
+        held = index > 0 and index - 1 < len(gaps) and int(gaps[index - 1]) >= HELD_JOIN_MS          # the speaker held the thought between these two sentences: the join is a pause the model cannot make in
         if merged and not held and count < per_span and (fits(f"{merged[-1]} {text}") if fits is not None else len(merged[-1]) + 1 + len(text) <= max_chars):
             merged[-1] = f"{merged[-1]} {text}"
             after[-1] = gap
@@ -2823,6 +2832,29 @@ class OmniVoiceTTSBackend:
                 pass
         return self.bank_for(job_root).pick(str(group.get("speaker_id") or ""), start, end)
 
+    def _ordinary_zulu(self, job_root: Path | str | None) -> Any:
+        """Whether a lower-case word is ordinary written Zulu (the corpus attests it): None without the corpus resources, and then a capital that opens a sentence is left as written."""
+        try:
+            root = Path(str(job_root))
+            work = root.parents[2] if len(root.parents) > 2 else None
+            if work is None or not (work / "resources").exists():
+                return None
+            cache = self.__dict__.setdefault("_zulu_guards", {})
+            if str(work) not in cache:
+                from . import attestation
+
+                cache[str(work)] = attestation.zulu_guard(work)
+            return cache[str(work)]
+        except Exception:                      # noqa: BLE001 - no corpus: nothing is changed
+            return None
+
+    def _known_name_tokens(self, job_root: Path | str | None) -> list[list[str]]:
+        """The job's own names (its pronunciation research), as lists of words; [] when there is no bank."""
+        try:
+            return list(self.bank_for(job_root).known_names)
+        except Exception:                      # noqa: BLE001 - no bank: only the names the speaker says in the window protect a capital
+            return []
+
     def plan(self, group: Mapping[str, Any], voice_info: Mapping[str, Any], job_root: Path | str | None) -> tuple[list[str], list[int]]:
         """The group's text as spans and silences, after the same pronunciation dictionary the Azure path applies."""
         from .native_dub import _native_dub_rules_only_text
@@ -2841,6 +2873,7 @@ class OmniVoiceTTSBackend:
                 pieces.append(int(part["duration_ms"]))
                 continue
             marked = STRETCH_MARKER.sub(" ", str(part["text"]))
+            marked = abbreviations.lower_openers(marked, names | {t.lower() for full in self._known_name_tokens(job_root) for t in full}, self._ordinary_zulu(job_root))          # "Manje" -> "manje": the voice reads a sentence-case capital as part of the word (job e323ddc4 0:31)
             if self.clause_pauses:
                 marked = clause_pause_markers(marked, *self.clause_pauses)
             if self.anchor_blocks:          # a hold the English speaker took inside a sentence is a join at the comma that answers it (block_sync.hold_markers)
@@ -2855,7 +2888,7 @@ class OmniVoiceTTSBackend:
                 ready = respell_words(ready) if isinstance(ready, str) else ready          # except the words the listener chose a spelling for by ear (config/spoken_spellings.json)
                 for out in ([ready] if isinstance(ready, str) else flatten_parts(ready)):
                     pieces.append(restore_names(out, mapping) if isinstance(out, str) else out)
-        pieces = [word_case_acronyms(piece) if isinstance(piece, str) else piece for piece in pieces]
+        pieces = [voice_hygiene(word_case_acronyms(piece)) if isinstance(piece, str) else piece for piece in pieces]
         pieces = [decouple_names(separate_name_prefixes(piece, names), names) if isinstance(piece, str) else piece for piece in pieces]
         spans, gaps = to_spans(pieces, self.sentence_gaps(group, job_root))
         if self.span_sentences > 1:
@@ -2868,17 +2901,57 @@ class OmniVoiceTTSBackend:
             return merge_spans(spans, gaps, self.span_sentences, fits=fits)
         return spans, gaps
 
+    def _raw_window(self, group: Mapping[str, Any], job_root: Path | str | None) -> list[dict[str, Any]]:
+        """The refined words of the unit's window, the window judged on the recogniser's own times (a word the audio moved out of the window, such as a "now" said a second before the recogniser's time for it, is
+        still the window's word)."""
+        start = int(group.get("start_ms") or 0)
+        end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
+        return [w for w in self.bank_for(job_root).refined_words()
+                if float(w.get("raw_start", w["start"])) >= start / 1000 - 0.05 and float(w.get("raw_end", w["end"])) <= end / 1000 + 0.05]
+
+    def opener_hold(self, group: Mapping[str, Any], spans: Sequence[str], job_root: Path | str | None) -> float:
+        """Seconds of silence the English speaker held after a lone opening word that the unit's first Zulu word answers (block_sync.SPLIT_FROM_S or more), else 0.0: the render lengthens the voice's own gap
+        after that word to it (block_sync.insert_holds)."""
+        try:
+            from . import block_sync, span_cuts
+
+            inside = self._raw_window(group, job_root)
+            if len(inside) < 4:
+                return 0.0
+            root = Path(str(job_root))
+            aligner = span_cuts.get_aligner(str(root.parents[2])) if len(root.parents) > 2 else None
+            holds = block_sync.lone_hold_positions(" ".join(w for s in spans for w in str(s).split() if re.search(r"\w", w)), inside, aligner, minimum_s=block_sync.SPLIT_FROM_S)
+            return float(min(holds[0], block_sync.SPLIT_MAX_S)) if 0 in holds else 0.0
+        except Exception:                      # noqa: BLE001 - an improvement, never a reason a unit cannot be placed
+            return 0.0
+
+    def opener_early_shift(self, group: Mapping[str, Any], spans: Sequence[str], job_root: Path | str | None) -> float:
+        """Seconds (negative) the unit is to begin earlier than its window: its first Zulu word answers a lone opening English word ("Now", "But") that the speaker said before the window opens and then held
+        a silence (block_sync.early_start_shift).  0.0 for every other unit."""
+        try:
+            from . import block_sync, span_cuts
+
+            inside = self._raw_window(group, job_root)
+            if len(inside) < 4:
+                return 0.0
+            start = int(group.get("start_ms") or 0) / 1000.0
+            root = Path(str(job_root))
+            aligner = span_cuts.get_aligner(str(root.parents[2])) if len(root.parents) > 2 else None
+            holds = block_sync.lone_hold_positions(" ".join(w for s in spans for w in str(s).split() if re.search(r"\w", w)), inside, aligner)          # the hold's own dots are no word
+            if 0 not in holds:
+                return 0.0
+            return block_sync.early_start_shift(start, float(inside[0]["start"]))
+        except Exception:                      # noqa: BLE001 - an improvement, never a reason a unit cannot be placed
+            return 0.0
+
     def _hold_markers(self, group: Mapping[str, Any], text: str, job_root: Path | str | None) -> str:
         try:
             from . import block_sync, span_cuts
-            from .comma_check import _window
 
-            start = int(group.get("start_ms") or 0)
-            end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
-            inside = _window(self.bank_for(job_root).refined_words(), start, end)
+            inside = self._raw_window(group, job_root)
             root = Path(str(job_root))
             aligner = span_cuts.get_aligner(str(root.parents[2])) if len(root.parents) > 2 else None
-            return block_sync.ellipsis_holds(text, inside, aligner)          # his holds are an ellipsis after the word that answers them: the voice pauses itself (a silence inserted into its run was heard as a splice)
+            return block_sync.ellipsis_holds(text, inside, aligner, split_pause_ms=(self.clause_pauses[1] if self.clause_pauses else 740))          # his holds are an ellipsis after the word that answers them: the voice pauses itself (a silence inserted into its run was heard as a splice)
         except Exception:                      # noqa: BLE001 - the holds are an improvement, never a reason a unit cannot be spoken
             return text
 
@@ -3011,7 +3084,7 @@ class OmniVoiceTTSBackend:
         return self.speed
 
     def speak(self, group: Mapping[str, Any], spans: Sequence[str], gaps: Sequence[int], job_root: Path | str | None, retakes: Mapping[int, int] | None = None, takes_out: list[Any] | None = None,
-              all_takes: bool = False, raw_out: list[dict[str, Any]] | None = None) -> tuple[np.ndarray, int, dict[str, Any], dict[str, Any], Reference]:
+              all_takes: bool = False, raw_out: list[dict[str, Any]] | None = None, lead_in: str | None = None) -> tuple[np.ndarray, int, dict[str, Any], dict[str, Any], Reference]:
         """The unit spoken as the voice would naturally say it, cloned from the best clip of that speaker: (audio, rate, an answer-shaped description, a report, the reference used).
 
         Nothing is pinned, stretched or cut.  The voice varies from run to run (a generation can start with a pitch spike or leave quiet half-voiced stretches), so the unit is synthesised up to
@@ -3034,7 +3107,7 @@ class OmniVoiceTTSBackend:
 
         marked = dr.load(job_root)                                      # the draws the listener approved (draws.py); ``retakes`` tries others without keeping them
 
-        leads = [None] + [vt.lead_sentence(spans[i - 1]) for i in range(1, len(spans))]
+        leads = [(str(lead_in).strip() or None) if lead_in else None] + [vt.lead_sentence(spans[i - 1]) for i in range(1, len(spans))]          # ``lead_in``: the last sentence of the unit before (the studio gives it), so the first span does not begin cold either; it is cut away like every lead
         follows = [(_follow_word(spans[i + 1]) if i + 1 < len(spans) else TRAILING_FOLLOW) if self.follow_word else None for i in range(len(spans))]          # the first word of the span after: spoken after this one so its last word is not the last thing the model makes (the last span of a unit has none: a plain word, cut away like the others)
         notes: list[list[dict[str, Any]]] = []
         host_fresh: set[int] = set()                                     # the takes that speak the whole unit again (a repair: voice_takes.word_defects), not only the spans that carry names
@@ -3349,7 +3422,7 @@ class OmniVoiceTTSBackend:
                         end_lead, start_new = float(last["end"]) - shift, float(first["start"]) - shift
                         low, high = min(end_lead, start_new) - 0.03, max(end_lead, start_new) + 0.03
                         cut_s, found = vt.find_cut(core, rate, (low + high) / 2, before_s=(high - low) / 2, after_s=(high - low) / 2)
-                        cut_s = vt.head_cut(cut_s, end_lead, start_new, vt.edge_keep_s(target[index - 1] if index > 0 else 0.0, share=0.4, most_s=vt.HEAD_KEEP_S, least_s=vt.HEAD_MIN_KEEP_S))         # a fixed small lead-in before the first new word, so the silence at the join can be set exactly
+                        cut_s = vt.head_cut(cut_s, end_lead, start_new, vt.edge_keep_s(target[index - 1] if index > 0 else 0.2, share=0.4, most_s=vt.HEAD_KEEP_S, least_s=vt.HEAD_MIN_KEEP_S))         # a fixed small lead-in before the first new word, so the silence at the join can be set exactly
                         entry.update(lead_chars=len(leads[index]), by="words", lead_end_s=round(end_lead, 2), new_start_s=round(start_new, 2), cut_s=round(cut_s, 2), found=found, kept_head_s=round(start_new - cut_s, 3))
                         found = True                                           # the words say where the boundary is; a cut with no quiet stretch in it is still at the boundary
                     else:

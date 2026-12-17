@@ -409,7 +409,7 @@ AGENT_NOTE = (
     "these speakers should recognise them in the dub, so carry their delivery into your isiZulu: keep a speaker's rhythm (a quick "
     "run of short phrases stays quick and short; a slow, weighted line stays weighted), keep a pause where they pause for effect "
     "(end the sentence there, so the voice stops there), keep the phrases they repeat repeated, and put the words they lean on "
-    "('stressed_words') where isiZulu word order lets them land at the end of a phrase or right after a pause. 'ends_by_st' < 0 "
+    "('stressed_words') where isiZulu word order lets them land at the end of a phrase or right after a pause; when a speaker clearly leans on one (a questioner pressing an issue), the Zulu word that answers it may carry an exclamation mark, as a writer marks emphasis (ISIZULU DELIVERY point 5), on a few words, never on every sentence. 'ends_by_st' < 0 "
     "means the sentence falls at the end (a statement), > 0 that it lifts (a question or a build-up). Never stretch a unit past its "
     "window for delivery's sake, and never invent a pause the speaker did not take. This is also how the speaker spaced the line for the "
     "LISTENER, who cannot re-read: 'breaths_inside' are the short stops (about a comma) where the speaker let a phrase land, and "

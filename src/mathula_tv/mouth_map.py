@@ -100,7 +100,7 @@ def refine_words(words: Sequence[Mapping[str, Any]], quiet: Sequence[tuple[float
     """``words`` (``start``/``end`` in seconds) with the edges moved out of ``quiet`` (see ``silences``); ``refined`` is True on a word that moved.  With the audio's sound ``runs`` (``sound_runs``) a word that lies
     wholly inside a silence is put on the nearest run of sound that no word covers (the recogniser timed a short "with" at 64.76 s in a silence from 64.5 to 65.8 s; the sound that is the word is the 0.3 s run
     at 64.2 s that no word covered)."""
-    out = [dict(w) for w in words]
+    out = [{**w, "raw_start": float(w["start"]), "raw_end": float(w["end"])} for w in words]          # the recogniser's own times stay beside the refined ones (which window a word belongs to is judged on them)
     for word in out:
         start, end = float(word["start"]), float(word["end"])
         for a, b in quiet:

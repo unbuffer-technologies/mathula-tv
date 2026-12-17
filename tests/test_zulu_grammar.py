@@ -9,12 +9,12 @@ def test_the_reference_holds_the_six_modules_in_order_under_one_header():
               "ISIZULU OBJECT CONCORDS AND THE REFLEXIVE", "ISIZULU NUMBERS"]
     positions = [ref.index(t) for t in titles]
     assert positions == sorted(positions) and ref.startswith("ISIZULU GRAMMAR REFERENCE")
-    assert [name for name, _ in zulu_grammar.MODULES] == ["agreement", "tense", "relative", "extensions", "object", "numerals"]
+    assert [name for name, _ in zulu_grammar.MODULES] == ["agreement", "tense", "relative", "extensions", "object", "numerals", "punctuation", "delivery"]
 
 
 def test_the_reference_stays_within_a_budget_so_that_it_does_not_crowd_out_the_rules():
     words = len(zulu_grammar.reference().split())
-    assert 2500 < words < 4200, words                   # about 3,500 words today; a module that doubles in size should be noticed
+    assert 2500 < words < 5400, words                   # about 5,000 words today (eight modules); a module that doubles in size should be noticed
 
 
 def test_the_grammar_is_on_by_default_and_the_prompt_says_which_version_the_agent_saw(monkeypatch):

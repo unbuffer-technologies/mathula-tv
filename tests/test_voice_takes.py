@@ -92,3 +92,41 @@ def test_a_sound_no_word_accounts_for_is_found_and_replaced_by_the_rooms_quiet_a
     cleaned = vt.quiet_over(audio, rate, found)
     assert np.sqrt((cleaned[int(2.72 * rate): int(2.98 * rate)] ** 2).mean()) < 0.003 and np.array_equal(cleaned[: int(2.0 * rate)], audio[: int(2.0 * rate)])          # quiet there, the speech untouched
     assert len(cleaned) == len(audio)
+
+
+def test_a_span_before_a_long_silence_fades_out_and_one_before_a_short_one_does_not():
+    import numpy as np
+    from mathula_tv import voice_takes as vt
+
+    rate = 24000
+    core = np.full(rate, 0.3, dtype="float32")
+    tone = np.zeros(rate, dtype="float32")
+    long_join, _ = vt.assemble([(core, 0, 0), (core, 0, 0)], [1500], rate, tone, 25.0)
+    assert abs(float(long_join[rate - 1])) < 0.01 and abs(float(long_join[rate - int(0.15 * rate) - 5])) > 0.25          # the last 150 ms fade
+    short_join, _ = vt.assemble([(core, 0, 0), (core, 0, 0)], [200], rate, tone, 25.0)
+    assert abs(abs(float(short_join[rate - 1])) - 0.3) < 1e-6          # a short join is not faded
+    assert abs(float(short_join[-1])) < 0.01          # the last span of a unit trails off
+
+
+def test_a_hard_stop_at_the_end_of_a_word_becomes_a_decay_into_what_follows():
+    import numpy as np
+    from mathula_tv import voice_takes as vt
+
+    rate = 24000
+    rng = np.random.default_rng(3)
+    word = (0.2 * np.sin(np.linspace(0, 2000 * np.pi, int(1.0 * rate)))).astype("float32")
+    tail = (0.004 * rng.standard_normal(int(0.5 * rate))).astype("float32")
+    core = np.concatenate([word, tail])
+    out, stop = vt.soften_stop(core, rate)
+    assert abs(stop - 1.0) < 0.04
+    hop = int(0.02 * rate)
+
+    def level(a):
+        return [10 * np.log10(max(float(np.mean(a[k * hop:(k + 1) * hop] ** 2)), 1e-12)) for k in range(len(a) // hop)]
+
+    assert max(abs(x - y) for x, y in zip(level(core), level(core)[1:])) > 25          # the step it had
+    assert max(x - y for x, y in zip(level(out), level(out)[1:])) < 9          # a slope now
+    assert np.array_equal(out[int(1.05 * rate):], core[int(1.05 * rate):]) and np.array_equal(out[: int(0.8 * rate)], core[: int(0.8 * rate)])
+    steady = np.full(rate, 0.2, dtype="float32")
+    assert vt.soften_stop(steady, rate)[1] is None          # no stop, no change
+

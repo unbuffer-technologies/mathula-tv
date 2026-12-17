@@ -13,7 +13,7 @@ def test_the_room_tone_goes_under_every_stretch_of_exact_silence_and_nothing_els
     assert abs(seconds - 2.1) < 0.01                                                        # the 0.5 s before, and the 1.6 s between; the 5 ms hole is left alone
     gap = out[int(1.5 * rate): int(3.1 * rate)]
     assert np.abs(gap).max() > 0 and 20 * np.log10(np.sqrt((gap[int(0.1 * rate): -int(0.1 * rate)] ** 2).mean())) < -45 and 20 * np.log10(np.sqrt((gap[int(0.1 * rate): -int(0.1 * rate)] ** 2).mean())) > -80
-    assert np.array_equal(out[int(0.5 * rate): int(1.5 * rate)], track[int(0.5 * rate): int(1.5 * rate)])          # the speech is untouched
+    assert np.array_equal(out[int(0.51 * rate): int(1.49 * rate)], track[int(0.51 * rate): int(1.49 * rate)])          # the speech is untouched (the room tone comes in over 5 ms at its edge)
     silent, none = rt.bed(np.zeros(1000, np.float32), rate, tone, 40.0)
     assert none == 0.0 and not silent.any()                                                 # nothing to match the level to: left as it was
 
@@ -54,3 +54,24 @@ def test_the_voices_own_haze_goes_on_through_a_pause_instead_of_stopping_dead() 
     assert np.array_equal(out, again)                                                             # the same dub gives the same floor
     nothing, none = rt.voice_floor(np.zeros(2000, np.float32), rate)
     assert none == [] and not nothing.any()
+
+
+def test_a_word_that_fades_to_zero_does_not_leave_a_notch_below_the_room_tone():
+    import numpy as np
+    from mathula_tv import room_tone
+
+    rate = 24000
+    rng = np.random.default_rng(5)
+    tone = (0.004 * rng.standard_normal(rate * 2)).astype("float32")
+    t = np.linspace(0, 0.4, int(0.4 * rate), endpoint=False)
+    word = (0.2 * np.sin(2 * np.pi * 200 * t)).astype("float32")
+    fade = int(0.06 * rate)
+    word[-fade:] *= (0.5 + 0.5 * np.cos(np.linspace(0.0, np.pi, fade))).astype("float32")          # a word fading to zero, then exact silence on both sides
+    track = np.concatenate([np.zeros(rate), word, np.zeros(rate)]).astype("float32")
+    out, _ = room_tone.bed(track, rate, tone, 40.0)
+    hop = int(0.02 * rate)
+    level = [10 * np.log10(max(float(np.mean(out[k * hop:(k + 1) * hop] ** 2)), 1e-12)) for k in range(len(out) // hop)]
+    floor = float(np.median(level[:40]))
+    end = int((1.0 + 0.4) * rate / hop)
+    assert min(level[end - 2:end + 4]) > floor - 4          # the fade's end sits on the floor, not under it
+    assert float(np.max(np.abs(out[int(1.1 * rate):int(1.3 * rate)] - track[int(1.1 * rate):int(1.3 * rate)]))) < 1e-3          # under the speech nothing is added
