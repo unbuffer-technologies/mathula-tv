@@ -2665,6 +2665,7 @@ class OmniVoiceTTSBackend:
         self.splice_names = True         # a cluster's names are cut from their primed sentences and put in; False: the whole span is spoken primed (every name of the span in front of the reference) and used as it is, with no splice
         self.repair_defects = True       # a take with a hole inside a word or a dragged-out word is spoken once more and the span of the better take is kept (one repair, voice_takes.word_defects)
         self.anchor_blocks: int | None = None          # ms: the blocks of a unit are placed where the English phrases begin (block_sync), their joins no shorter than this; None = the joins as the voice made them
+        self.phrase_pairs = False          # a listener's pairing of the dub's sentences with the English phrases they answer (phrase_pairs.py) fills the joins the aligned words give no anchor for, and sets where a unit begins; best effort
         self.clause_pauses: tuple[int, int] | None = None          # (after a comma, after a sentence) in ms, the least silence at a clause end (clause_pause_markers); None = the source speaker's own pauses only
         self.speaker_pace: dict[str, float] = {}          # {speaker: percent longer than the voice's own draw}: ONE adjustment for every span of a speaker in a job (set by ear, or by Gemini listening: pace_gemini.py), see _unit_stretch
         self.close_word_holes = (os.environ.get("OMNIVOICE_CLOSE_HOLES") or "1").strip().lower() not in {"0", "false", "no", "off"}          # a silence of 0.15 s or more inside a word is cut down to a stop's closure (draw_defects.close_word_holes); the repair above only speaks it again
@@ -2987,9 +2988,26 @@ class OmniVoiceTTSBackend:
                 return [], 0.0
             root = Path(str(job_root))
             aligner = span_cuts.get_aligner(str(root.parents[2])) if len(root.parents) > 2 else None
-            return block_sync.boundary_targets(spans, inside, aligner), max(0.0, end / 1000.0 - float(inside[0]["start"]))
+            targets = block_sync.boundary_targets(spans, inside, aligner)
+            if self.phrase_pairs:          # where the words anchor nothing, the listener's pairing may (best effort: a join with no confirmed pair stays as the voice made it)
+                from . import phrase_pairs
+
+                targets = phrase_pairs.fill_targets(targets, spans, str(group.get("group_id") or ""), job_root, float(inside[0]["start"]))
+            return targets, max(0.0, end / 1000.0 - float(inside[0]["start"]))
         except Exception:                      # noqa: BLE001 - the placement is an improvement, never a reason a unit cannot be spoken
             return [], 0.0
+
+    def pair_start(self, group: Mapping[str, Any], spans: Sequence[str], job_root: Path | str | None) -> float | None:
+        """Where the English phrase answering the unit's first sentence begins (seconds), from the listener's pairing (phrase_pairs.py); None without one or when the setting is off."""
+        if not self.phrase_pairs or not spans:
+            return None
+        try:
+            from . import phrase_pairs
+
+            words = str(spans[0]).split()
+            return phrase_pairs.english_start(job_root, str(group.get("group_id") or ""), 0, words[0] if words else "")
+        except Exception:                      # noqa: BLE001 - a hint, never a reason a unit cannot be placed
+            return None
 
     def speech_window(self, group: Mapping[str, Any], job_root: Path | str | None) -> tuple[float, float] | None:
         """(seconds at which the English speaker's first word of the unit's window sounds, where the window ends), the words read against the audio's silences (mouth_map); None when it cannot be told."""
@@ -3172,6 +3190,9 @@ class OmniVoiceTTSBackend:
                 elif retakes is not None and index in retakes:
                     n = int(retakes[index])
                 else:
+                    forced = dr.seed_for(marked, spans[index], *clip_edges)          # a draw the listener heard as a seed (draws.py): every generation of the span uses it
+                    if forced is not None:
+                        return forced
                     n = dr.retake_for(marked, spans[index], *clip_edges)
                 return stable_seed(text, take_no, *parts, *((("retake", n),) if n else ()))
 
@@ -3240,9 +3261,6 @@ class OmniVoiceTTSBackend:
                 audio_all, rate_seen = _decode_answer(first)
                 parts = vt.split_spans(first, audio_all, rate_seen)
                 words_by_span = [first["words"][i] if i < len(first["words"]) else None for i in range(len(sent))]
-                    forced = dr.seed_for(marked, spans[index], *clip_edges)          # a draw the listener heard as a seed (draws.py): every generation of the span uses it
-                    if forced is not None:
-                        return forced
                 gpu, aligned = (0.0 if reused else float(first.get("gpu_s") or 0.0)), bool(first.get("aligned", True))
                 for index, primer in enumerate(primers):
                     if primer is None:
