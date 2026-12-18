@@ -3,7 +3,8 @@
 Whisper's word times come from a model that has never heard silence: it starts a word at the end of the one before and gives a word after a pause the pause as its own length ("But" 14.54 s with the speaker silent from
 14.7 to 15.4 s: the word is at 15.52 s; "Now" 32.92 s, said at 31.6 s; job e323ddc4).  gemini-transcribe-1 puts the starts where the sound is: on 13 words it agreed with the MMS forced aligner to within 0.05 s on 12.
 
-* speakers stay pyannote's (``stt_merge`` joins these words to the turns the Cloud Run service already returned); Gemini's own speaker labels stop at 15 minutes of audio;
+* speakers: for a recording of at most DIARIZE_MAX_S (15 minutes, where the model's own speaker labels stop) the same request asks for them (``diarize=True``: spk:0, spk:1 ...) and ``turns_from_words`` makes the
+  speaker turns ``stt_merge`` joins the words to, so the Cloud Run service (Whisper + pyannote) is not needed; a longer recording, or a failed or unlabelled answer, goes to the service and keeps pyannote's turns;
 * the model's word ends run into the next word's start (a stretch of silence belongs to the word before it), so ``settle_ends`` ends each word where the AUDIO falls silent (mouth_map's silences), never later than
   the next word begins;
 * the thinking sounds the model writes down (um, uh, hmm) are dropped, as Whisper never wrote them;
@@ -26,6 +27,7 @@ ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
 MODEL = "gemini-transcribe-1"
 MAX_UPLOAD_BYTES = 24_000_000          # the audio goes inline (base64) in the request; 16 kHz mono Opus at 24 kbit/s is 10.8 MB an hour
 MAX_VOCABULARY = 1000
+DIARIZE_MAX_S = 900.0                  # the model's speaker labels stop at 15 minutes of audio
 MIN_WORD_S = 0.04
 SKIP_START_S = 0.08                  # a silence that begins this soon after a word begins is the gap before the word, not the end of it
 TRANSIENT = {408, 409, 425, 429, 500, 502, 503, 504}
@@ -48,6 +50,26 @@ def _seconds(value: Any) -> float | None:
         return None
 
 
+def _speaker_number(label: Any) -> int | None:
+    """The model's speaker label ("spk:0", "spk_1", 2 ...) as a number."""
+    digits = "".join(ch for ch in str(label if label is not None else "") if ch.isdigit())
+    return int(digits) if digits else None
+
+
+def turns_from_words(words: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """Speaker turns ({"speaker": "SPEAKER_00", "start", "end"}, the shape pyannote's come in) from words that carry a ``speaker``: one turn for each run of words of one speaker.  [] when any word has no label."""
+    if not words or any(w.get("speaker") is None for w in words):
+        return []
+    turns: list[dict[str, Any]] = []
+    for word in words:
+        label = f"SPEAKER_{int(word['speaker']):02d}"
+        if turns and turns[-1]["speaker"] == label:
+            turns[-1]["end"] = float(word["end"])
+        else:
+            turns.append({"speaker": label, "start": float(word["start"]), "end": float(word["end"])})
+    return turns
+
+
 def parse_words(response: Any) -> list[dict[str, Any]]:
     """The word_info annotations of an Interactions response, in order: [{"text", "start", "end"}] (the end as the model gave it)."""
     found: list[Mapping[str, Any]] = []
@@ -68,7 +90,11 @@ def parse_words(response: Any) -> list[dict[str, Any]]:
         start, end = _seconds(item.get("start_offset")), _seconds(item.get("end_offset"))
         text = str(item.get("text") or "").strip()
         if text and start is not None:
-            words.append({"text": text, "start": start, "end": end if end is not None and end >= start else start})
+            word = {"text": text, "start": start, "end": end if end is not None and end >= start else start}
+            speaker = _speaker_number(item.get("speaker"))
+            if speaker is not None:
+                word["speaker"] = speaker
+            words.append(word)
     words.sort(key=lambda w: w["start"])
     return words
 
@@ -102,7 +128,7 @@ def opus_24k_mono(source: Path, target: Path) -> Path:
     return target
 
 
-def transcribe_words(audio: Path, *, api_key: str, phrases: Sequence[str] = (), locale: str = "en-ZA", retries: int = 3, timeout_s: float = 900.0,
+def transcribe_words(audio: Path, *, api_key: str, phrases: Sequence[str] = (), locale: str = "en-ZA", retries: int = 3, timeout_s: float = 900.0, diarize: bool = False,
                      session: Any = None, sleep: Callable[[float], None] = time.sleep) -> list[dict[str, Any]]:
     """[{"text", "start", "end"}] for every word of ``audio`` (the end as the model gave it: see ``settle_ends``)."""
     if not api_key.strip():
@@ -113,7 +139,7 @@ def transcribe_words(audio: Path, *, api_key: str, phrases: Sequence[str] = (), 
         data = upload.read_bytes()
     if len(data) > MAX_UPLOAD_BYTES:
         raise GeminiTranscribeError(f"the audio is {len(data) / 1e6:.0f} MB as Opus, over the {MAX_UPLOAD_BYTES / 1e6:.0f} MB the request carries")
-    config: dict[str, Any] = {"mode": {"type": "verbatim", "timestamp_granularities": ["word"]}, "language_codes": [locale]}
+    config: dict[str, Any] = {"mode": {"type": "verbatim", "timestamp_granularities": ["word"], **({"diarization_mode": "speaker"} if diarize else {})}, "language_codes": [locale]}
     terms = [str(p).strip() for p in phrases if str(p).strip()][:MAX_VOCABULARY]
     if terms:
         config["custom_vocabulary"] = terms

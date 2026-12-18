@@ -101,3 +101,41 @@ def test_the_switch_joins_geminis_words_to_the_services_speaker_turns(tmp_path, 
     assert out["words_engine"] == "gemini-transcribe-1" and out["whisper_phrases"] == [{"text": "whisper words"}]
     assert [(p["text"], p["speaker"]) for p in out["phrases"]] == [("Good morning.", 1), ("Yes.", 2)]
     assert out["phrases"][0]["offsetMilliseconds"] == 200 and out["engine"]["model"] == "large-v3" and len(out["diarization_turns"]) == 2
+
+
+def test_the_models_speaker_labels_become_turns_and_a_missing_label_means_no_turns():
+    items = [{"type": "word_info", "text": t, "start_offset": a, "end_offset": b, **({"speaker": sp} if sp else {})} for t, a, b, sp in
+             (("Good", "0.2s", "0.5s", "spk:0"), ("morning.", "0.5s", "1.0s", "spk:0"), ("Yes.", "1.4s", "1.8s", "spk:1"), ("Right.", "2.0s", "2.4s", "spk:0"))]
+    words = gemini_stt.parse_words({"steps": [{"content": [{"annotations": items}]}]})
+    assert [w["speaker"] for w in words] == [0, 0, 1, 0]
+    assert gemini_stt.turns_from_words(words) == [{"speaker": "SPEAKER_00", "start": 0.2, "end": 1.0}, {"speaker": "SPEAKER_01", "start": 1.4, "end": 1.8}, {"speaker": "SPEAKER_00", "start": 2.0, "end": 2.4}]
+    assert gemini_stt.turns_from_words(words[:2] + [{"text": "x", "start": 3.0, "end": 3.2}]) == [] and gemini_stt.turns_from_words([]) == []
+
+
+def test_a_short_recording_is_transcribed_with_speakers_by_gemini_alone_and_the_service_is_the_fallback(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"RIFF")
+    labelled = [{"text": "Good", "start": 0.2, "end": 0.5, "speaker": 0}, {"text": "morning.", "start": 0.5, "end": 1.0, "speaker": 0}, {"text": "Yes.", "start": 1.4, "end": 1.8, "speaker": 1}]
+    calls = []
+    monkeypatch.setattr(gemini_stt, "words_for", lambda *a, **k: (calls.append(k), labelled)[1])
+    monkeypatch.setenv("GEMINI_TRANSCRIBE_API_KEY", "k")
+    monkeypatch.delenv("MATHULA_STT_DIARIZER", raising=False)
+    monkeypatch.setattr("mathula_tv.cloud_stt.subprocess.run", lambda *a, **k: SimpleNamespace(stdout="60.0\n", returncode=0, stderr=""))
+    stt = CloudSTTBackend(url="http://x", phrase_list=("Mkhwanazi",))
+    out = stt._gemini_first(audio, "en-ZA")
+    assert out["words_engine"] == "gemini-transcribe-1" and [(p["text"], p["speaker"]) for p in out["phrases"]] == [("Good morning.", 1), ("Yes.", 2)]
+    assert calls[0]["diarize"] is True and calls[0]["phrases"] == ("Mkhwanazi",) and len(out["diarization_turns"]) == 2
+    monkeypatch.setenv("MATHULA_STT_DIARIZER", "pyannote")                          # forced to the service
+    assert stt._gemini_first(audio, "en-ZA") is None
+    monkeypatch.delenv("MATHULA_STT_DIARIZER")
+    monkeypatch.setattr("mathula_tv.cloud_stt.subprocess.run", lambda *a, **k: SimpleNamespace(stdout="1200.0\n", returncode=0, stderr=""))          # over 15 minutes
+    assert stt._gemini_first(audio, "en-ZA") is None and "over" in stt.fallback_reason
+    monkeypatch.setattr("mathula_tv.cloud_stt.subprocess.run", lambda *a, **k: SimpleNamespace(stdout="60.0\n", returncode=0, stderr=""))
+    monkeypatch.setattr(gemini_stt, "words_for", lambda *a, **k: [{"text": "Good", "start": 0.2, "end": 0.5}])          # no labels in the answer
+    assert stt._gemini_first(audio, "en-ZA") is None and "speaker labels" in stt.fallback_reason
+    def boom(*a, **k):
+        raise gemini_stt.GeminiTranscribeError("HTTP 500")
+    monkeypatch.setattr(gemini_stt, "words_for", boom)
+    assert stt._gemini_first(audio, "en-ZA") is None and "HTTP 500" in stt.fallback_reason

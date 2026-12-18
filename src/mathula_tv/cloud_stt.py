@@ -3,6 +3,8 @@
 ``CloudSTTBackend`` is a ``SpeechBackend`` (``transcribe(audio, locale) -> raw``), and the raw it returns is Azure's Fast Transcription shape, so ``azure_stt.normalize`` and everything after it read it unchanged.
 Selected with MATHULA_STT_PROVIDER=whisper (see cli.create_speech_backend); STT_URL is the service URL, reached with a Google ID token like the OmniVoice service.
 
+* a recording of at most 15 minutes is transcribed, speakers and all, by gemini-transcribe-1 alone (``_gemini_first``): its words, its speaker labels as the turns; the service below is the fallback for a longer one, a
+  failed call or an answer with no speaker labels, and MATHULA_STT_DIARIZER=pyannote forces it;
 * English only (any en-*): Whisper large-v3 with pyannote's speaker turns.  Any other locale is refused, so a stage that asks for one (the check of the dub's own Zulu speech) fails visibly instead of being given a wrong transcription;
 * the audio is sent as 16 kHz mono Opus: a speech recogniser loses nothing to it and a long recording stays under Cloud Run's 32 MiB request limit;
 * ``phrase_list`` (the names and terms the pipeline expects) is sent as the recogniser's spelling hint.
@@ -48,6 +50,7 @@ class CloudSTTBackend:
     provider: str = "whisper-pyannote-cloud-run"
     api_version: str = "v1"
     request_duration_seconds: float | None = None
+    fallback_reason: str = ""
     phrase_list: tuple[str, ...] = ()
     token: Callable[[str], str] = field(default=gcp_id_token, repr=False)
     session: Any = None
@@ -97,12 +100,51 @@ class CloudSTTBackend:
         merged["whisper_phrases"] = raw.get("phrases") or []
         return merged
 
+    def _gemini_first(self, audio: Path, locale: str) -> dict[str, Any] | None:
+        """The whole answer from gemini-transcribe-1 (words with speaker labels) for a recording it can label (up to DIARIZE_MAX_S); None sends the recording to the service, with the reason in ``fallback_reason``."""
+        import os
+
+        self.fallback_reason = ""
+        if (os.getenv("MATHULA_STT_DIARIZER") or "gemini").strip().lower() == "pyannote":
+            return None
+        key = os.getenv("GEMINI_TRANSCRIBE_API_KEY") or ""
+        if not key.strip():
+            self.fallback_reason = "no GEMINI_TRANSCRIBE_API_KEY"
+            return None
+        try:
+            from . import gemini_stt, stt_merge
+
+            probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(audio)], capture_output=True, text=True)
+            duration = float(probe.stdout.strip() or 0)
+            if not duration or duration > gemini_stt.DIARIZE_MAX_S:
+                self.fallback_reason = f"{duration:.0f} s of audio is over the {gemini_stt.DIARIZE_MAX_S:.0f} s the model labels speakers for"
+                return None
+            words = gemini_stt.words_for(audio, api_key=key, phrases=self.phrase_list, locale=locale, duration_s=duration, diarize=True)
+            turns = gemini_stt.turns_from_words(words)
+            if not turns:
+                self.fallback_reason = "the answer carried no speaker labels"
+                return None
+            merged = stt_merge.to_azure_raw(words, turns, duration_s=duration, locale=locale)
+            validate_raw_response(merged)
+        except Exception as exc:        # noqa: BLE001 - the service (Whisper + pyannote) is the answer when this cannot be had
+            self.fallback_reason = f"{type(exc).__name__}: {str(exc)[:160]}"
+            return None
+        merged["engine"] = {"words_from": gemini_stt.MODEL, "speakers_from": gemini_stt.MODEL, "words": len(words), "speakers": len({t["speaker"] for t in turns})}
+        merged["diarization_turns"] = turns
+        merged["words_engine"] = gemini_stt.MODEL
+        merged["whisper_phrases"] = []
+        return merged
+
     def transcribe(self, audio: Path, locale: str = "en-ZA") -> dict[str, Any]:
         audio = Path(audio)
         options = self._options(locale)
         if not audio.is_file() or not audio.stat().st_size:
             raise AzureSpeechError(f"Audio is missing or empty: {audio}")
         started = time.perf_counter()
+        answer = self._gemini_first(audio, locale)
+        if answer is not None:
+            self.request_duration_seconds = time.perf_counter() - started
+            return answer
         last: Exception | None = None
         with tempfile.TemporaryDirectory() as folder:
             upload = opus_16k_mono(audio, Path(folder) / "audio.ogg")
