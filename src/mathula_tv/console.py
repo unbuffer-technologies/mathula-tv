@@ -44,6 +44,8 @@ SESSION_SECONDS = 365 * 24 * 3600          # a sign-in lasts twelve months (the 
 LOGIN_FAILURES = 5
 LOGIN_WINDOW_SECONDS = 600
 MAX_BODY = 64 * 1024
+OVERRUN_GAP_S = 0.25          # the breath between a unit that ran past its window and the next unit of the same speaker
+OVERRUN_PUSH_S = 2.5          # the most a unit waits: it begins no later than this after its own window opens
 MAX_AUDIO_PER_DAY = 800                 # new syntheses a day (a clip made ahead counts too): the console can spend Azure credit, so it has a ceiling
 JOB_ID = re.compile(r"^[0-9a-f]{32}$")
 RUN_ID = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
@@ -1048,7 +1050,7 @@ class Console:
         import soundfile as sf
 
         pieces, sentences, units, rate = [], [], [], 24000
-        previous_end = 0.0
+        previous_end, previous_speaker = 0.0, ""
         for index, (name, _corpus, group, spans, _gaps, pins, store, ref, _generation) in enumerate(prepared):
             data = json.loads((self.audio_dir / f"{name}.json").read_text(encoding="utf-8"))
             audio, rate = sf.read(str(self.audio_dir / f"{name}.wav"), dtype="float32")
@@ -1088,6 +1090,9 @@ class Console:
                     offset += block_sync.late_start_shift(offset, heard[0], heard[1], offset + len(audio) / rate)
             lead = min((float(w["start_s"]) for w in data["words"]), default=0.18)          # the voice keeps about 0.18 s before a unit's first word (its 100 ms edge pad and the word's own start): the unit is put that much earlier so its first word begins where the speaker's does (a unit's window starts at his first word), never into the unit before it
             offset = min(offset, max(offset - lead, (previous_end + 0.02) if pieces else 0.0, 0.0))
+            if pieces and previous_speaker == str(group.get("speaker_id") or ""):          # the speaker's last unit runs on past this unit's window: this one waits for it (a short breath after it) instead of beginning on top of its last words, where its first word was heard as a shout over them (job b7da2ead, "manje" 0:27 and "futhi" 0:48: units 1.8-1.9 s longer than their windows).  Bounded: never more than OVERRUN_PUSH_S after its own window.
+                offset = max(offset, min(previous_end + OVERRUN_GAP_S, int(group["start_ms"]) / 1000.0 + OVERRUN_PUSH_S))
+            previous_speaker = str(group.get("speaker_id") or "")
             previous_end = offset + len(audio) / rate
             pieces.append((int(offset * rate), audio))
             units.append({"index": index, "id": group["group_id"], "start_s": round(offset, 2), "end_s": round(offset + len(audio) / rate, 2)})
@@ -1101,7 +1106,7 @@ class Console:
                                   "primed": [[{"url": f"/audio/{x['file']}", "text": x["text"], "names": x.get("names") or [], "stretched": bool(x.get("stretched"))} for x in ((data.get("primed") or {}).get(str(k)) or {}).get(str(t), [])] for t in range(3)],
                                   "marked": pins[k] is not None,
                                   "start": words[0]["start"] if words else offset, "end": words[-1]["end"] if words else offset})
-        key = hashlib.sha256(("|".join(p[0] for p in prepared) + "|speech-level-matched-v3-quiet-stretches|first-word-at-window-start|begins-where-the-speakers-mouth-does-v2-opener-before-the-window|room-tone-under-fades-v1|" + room_tone.FLOOR_TAG).encode("utf-8")).hexdigest()[:32]
+        key = hashlib.sha256(("|".join(p[0] for p in prepared) + "|speech-level-matched-v3-quiet-stretches|first-word-at-window-start|begins-where-the-speakers-mouth-does-v2-opener-before-the-window|room-tone-under-fades-v1|unit-waits-for-the-speakers-last-unit-v1|" + room_tone.FLOOR_TAG).encode("utf-8")).hexdigest()[:32]
         target = self.audio_dir / f"{key}.wav"
         if not target.is_file():
             leveled = speech_level.match([a for _, a in pieces], rate)          # every unit at one speech level: a quiet reference clip no longer makes a quiet voice
