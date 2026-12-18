@@ -141,6 +141,7 @@ def defect_audit(console: Any, job_id: str, run_id: str, track: Path, folder: Pa
             here += [d for d in draw_defects.unmarked_pauses(words, offset_s=first) if (d["word"], d.get("span")) not in long_gaps]          # a pause inside a phrase that the text has no comma for
             for defect in sorted(here, key=lambda d: d["at_s"]):
                 found.append({**defect, "unit": unit["index"] + 1})
+        found += draw_defects.unit_overlaps(answer.get("units") or [])          # the placed audio, not the measured lengths: a unit that still runs into the next one is listed, never silent
         Path(folder).mkdir(parents=True, exist_ok=True)
         (Path(folder) / "draw_defects.json").write_text(json.dumps({"defects": found}, ensure_ascii=False, indent=2), encoding="utf-8")
         progress(f"[finish] draw defects: {len(found)} to listen to" + (":" if found else ""))

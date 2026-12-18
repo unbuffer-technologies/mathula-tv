@@ -236,6 +236,22 @@ def rushed_stretches(zulu_words: Sequence[Mapping[str, Any]], english_words: Seq
     return out
 
 
+OVERLAP_MIN_S = 0.05          # two units sounding together for less than this is a join, not a collision
+
+
+def unit_overlaps(units: Sequence[Mapping[str, Any]], *, min_s: float = OVERLAP_MIN_S) -> list[dict[str, Any]]:
+    """Units of the FINISHED dub whose audio runs on into the next unit's (``units``: the studio's list, each with "index", "start_s" and "end_s" as placed): [{"kind": "units_overlap", "at_s" (where the next begins),
+    "seconds" (how long they sound together), "unit" (1 is the first; the earlier of the two)}].  The agent's collision check works on the lengths it measured; this one reads the audio as the finish placed it (job b7da2ead: units
+    2 and 4 came out 2.1 and 2.3 s longer than measured, and the next unit's first word, manje and futhi, sounded over their last words)."""
+    ordered = sorted(units, key=lambda u: float(u["start_s"]))
+    out: list[dict[str, Any]] = []
+    for before, after in zip(ordered, ordered[1:]):
+        over = float(before["end_s"]) - float(after["start_s"])
+        if over >= min_s:
+            out.append({"kind": "units_overlap", "at_s": float(after["start_s"]), "seconds": round(over, 2), "unit": int(before["index"]) + 1})
+    return out
+
+
 def lines(defects: Sequence[Mapping[str, Any]]) -> list[str]:
     """The defects as one readable line each, for a log or the finish."""
     out = []
@@ -254,6 +270,8 @@ def lines(defects: Sequence[Mapping[str, Any]]) -> list[str]:
             out.append(f"{d['at_s']:.1f} s  {d['seconds']:.2f} s of silence after '{d['word']}' inside its sentence: the speech breaks there")
         elif d["kind"] == "unmarked_pause":
             out.append(f"{d['at_s']:.1f} s  {d['seconds']:.2f} s of silence between '{d['word']}' and '{d.get('next_word', '')}' with no comma or full stop: a pause the text does not ask for")
+        elif d["kind"] == "units_overlap":
+            out.append(f"{d['at_s']:.1f} s  this unit runs {d['seconds']:.2f} s into the one after it: two sentences are spoken at once")
         elif d["kind"] == "splice_gap":
             out.append(f"{d['at_s']:.1f} s  a join leaves {1000 * d['seconds']:.0f} ms of digital silence after '{d['word']}': the word is cut short and the next starts from nothing")
         else:

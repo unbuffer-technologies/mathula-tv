@@ -150,3 +150,9 @@ def test_a_doubled_syllable_that_goes_by_too_fast_is_flagged_as_swallowed_and_a_
     words[-1]["text"] = "ukulandela"                 # fast, but no syllable said twice in a row: not this check's
     assert not [d for d in dd.check_words(audio, RATE, words) if d["kind"] == "swallowed_syllable"]
 
+
+def test_units_that_run_into_the_next_one_are_listed_from_the_audio_as_placed():
+    units = [{"index": 0, "start_s": 0.0, "end_s": 5.0}, {"index": 1, "start_s": 4.3, "end_s": 9.0}, {"index": 2, "start_s": 9.02, "end_s": 12.0}, {"index": 3, "start_s": 12.5, "end_s": 14.0}]
+    found = dd.unit_overlaps(units)
+    assert found == [{"kind": "units_overlap", "at_s": 4.3, "seconds": 0.7, "unit": 1}]          # 9.0 -> 9.02 is a join (the studio leaves 0.02 s), 12.0 -> 12.5 a gap
+    assert "0.70 s into the one after it" in dd.lines(found)[0] and dd.unit_overlaps([]) == []
