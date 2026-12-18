@@ -243,3 +243,31 @@ def test_a_month_named_on_its_own_or_with_a_year_is_said_in_english_as_it_is_wit
     assert read("uGeneral wasola ngoJulayi wonyaka owedlule") == "uGeneral wasola ngoJuly wonyaka owedlule"
     assert read("ngoJuni nyakenye") == "ngoJune nyakenye"
     assert read("ngomashi") == "ngomashi"                                    # a lower-case word that happens to spell a month is left alone
+
+
+def read_plain(text: str) -> str:
+    from mathula_tv.pronunciation import plain_english_numbers
+
+    with plain_english_numbers():
+        return read(text)
+
+
+def test_the_omnivoice_path_says_a_percentage_a_rand_amount_a_full_date_and_a_phone_number_as_standard_english(monkeypatch):
+    """2026-12-18: the pipeline is for OmniVoice first; the native-isiZulu readings were written for the retired Azure voice and are 0.65-1.9 s longer in a sentence."""
+    monkeypatch.delenv("MATHULA_STANDARD_READINGS", raising=False)
+    assert read_plain("amaphesenti angu-31% kanye ku-44.05% kulo") == "amaphesenti angu-thirty-one, kanye ku-forty-four point oh five percent, kulo"
+    assert read_plain("bekhokhelwa u-R4,500 ngenyanga") == "bekhokhelwa u-four thousand five hundred rand ngenyanga"
+    assert read_plain("abangu-4,500 abantu") == "abangu-four thousand five hundred abantu"
+    assert read_plain("ngomhla ka-19 Agasti 2026") == "ngo-nineteen August twenty-twenty-six"
+    assert read_plain("shayela ku-011 555 1234") == "shayela ku-zero one one, five five five, one two three four"
+    assert read_plain("bhalela ku-+27 11 555 1234") == "bhalela ku-plus two seven, one one, five five five, one two three four"
+
+
+def test_the_standard_readings_have_a_switch_and_the_azure_path_is_unchanged(monkeypatch):
+    monkeypatch.setenv("MATHULA_STANDARD_READINGS", "off")
+    assert read_plain("bekhokhelwa u-R4,500 ngenyanga") == "bekhokhelwa izinkulungwane ezine namakhulu amahlanu zamaRandi ngenyanga"
+    monkeypatch.setenv("MATHULA_STANDARD_READINGS", "rand")
+    assert read_plain("bekhokhelwa u-R4,500 ngenyanga") == "bekhokhelwa u-four thousand five hundred rand ngenyanga"
+    assert read_plain("ngomhla ka-19 Agasti 2026") == "mhla ziyishumi nesishiyagalolunye kuAgasti twenty-twenty-six"          # a class not listed keeps its old reading
+    monkeypatch.delenv("MATHULA_STANDARD_READINGS", raising=False)
+    assert read("bekhokhelwa u-R4,500 ngenyanga") == "bekhokhelwa izinkulungwane ezine namakhulu amahlanu zamaRandi ngenyanga"          # the Azure path (no plain mode)

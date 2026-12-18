@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import os
 import hashlib
 import json
 import re
@@ -805,6 +806,9 @@ def figure_spelling(number: str, decimals: str = "", percent: bool = False) -> s
     """The English words, hyphenated, a figure after an isiZulu prefix is said with: "75", "8", % -> "seventy-fayiv-phoynt-eyt wamaphesenti".  What the rules write
     for the listener's list of decimal figures, and what a committed spelling replaces."""
     words = _code_switch_figure_words(int(number))
+    if percent and standard_reading("percent"):
+        # the plain words: "forty-four point oh five percent" (the Azure-era "phoynt" and the long isiZulu unit "wamaphesenti" are gone)
+        return words + ((" point " + " ".join("oh" if d == "0" else _digit_word(d) for d in decimals)) if decimals else "") + " percent"
     if decimals:
         # "point" as the rules spell it from its dictionary sounds: plain "point" was mispronounced by the voice (human-reported)
         words += "-phoynt-" + "-".join(_digit_word(d) for d in decimals)
@@ -897,7 +901,7 @@ def _figure_words(match: re.Match[str], text: str, override: Mapping[str, str] |
     figure = match.group("number") + ("." + match.group("decimals") if match.group("decimals") else "") + ("%" if match.group("percent") else "")
     words = (override or {}).get(figure) or figure_spelling(match.group("number"), match.group("decimals") or "", bool(match.group("percent")))
     if match.group("percent") and _unit_just_said(text[max(0, match.start() - 80):match.start()]):
-        words = re.sub(r"\s+w?amaphesenti$", "", words, flags=re.IGNORECASE)          # the sentence just said the unit, whoever spelled the figure
+        words = re.sub(r"\s+(?:w?amaphesenti|percent)$", "", words, flags=re.IGNORECASE)          # the sentence just said the unit, whoever spelled the figure
     return words
 
 
@@ -1021,7 +1025,7 @@ def _zulu_dynamic_currency_candidates(
         if not comma and not match.group("rand") and match.group("tail") != "000":
             continue                                            # a bare space-grouped number is not necessarily a quantity
         lead, tail = int(match.group("lead")), int(match.group("tail"))
-        start, native = match.start(), _native_amount_words(lead, tail)
+        start, native = match.start(), (None if standard_reading("rand") else _native_amount_words(lead, tail))
         end = match.end()
         if _marked_english(text, end):
             native = None            # the agent asked for the shorter English reading of this figure
@@ -1277,6 +1281,21 @@ def plain_english_numbers():
         _PLAIN_ENGLISH_NUMBERS.reset(token)
 
 
+# The OmniVoice path (plain_english_numbers) says four kinds of text as standard English where the Azure-era rules gave a long native-isiZulu reading or a respelling (2026-12-18, the listener: the pipeline
+# is for OmniVoice first; measured with the voice, the standard reading is shorter by 0.65 s for a percentage, 1.1 s for a rand amount, 1.6 s for a full date and 1.9 s for a phone number in a sentence of ~5 s).
+# MATHULA_STANDARD_READINGS lists the classes that are on (default: all four); "off" or "none" restores the old readings; the Azure path never changes.
+STANDARD_READING_CLASSES = ("percent", "rand", "date", "phone")
+
+
+def standard_reading(kind: str) -> bool:
+    if not _PLAIN_ENGLISH_NUMBERS.get():
+        return False
+    chosen = os.environ.get("MATHULA_STANDARD_READINGS")
+    if chosen is None:
+        return kind in STANDARD_READING_CLASSES
+    return kind in {part.strip().lower() for part in chosen.split(",")}
+
+
 _ZU_ENGLISH_DIGIT_WORDS = {
     "0": "zeeroh",
     "1": "wan",
@@ -1409,7 +1428,7 @@ ZU_PHONE_NUMBER_VERSION = "mathula-zu-phone-number-digits-v1"
 # middle group of three digits used to be read as a quantity ("one hundred and twenty-three"), and "+27 82" was left to the voice.  It must open with 0 or + and hold 9 to 13 digits
 # in all, so a date (02-03-2026), an amount (4 500) and a plain count never match.
 _ZU_PHONE_NUMBER = re.compile(
-    r"(?<![\w+/.-])(?P<head>\+\d{1,3}|0\d{1,3})(?P<rest>(?:[  -]\d{2,4}){1,3})(?![\w]|[  -]\d)",
+    r"(?<![\w+/.])(?<!\d-)(?P<head>\+\d{1,3}|0\d{1,3})(?P<rest>(?:[  -]\d{2,4}){1,3})(?![\w]|[  -]\d)",
     re.UNICODE,
 )
 
@@ -1828,7 +1847,11 @@ def _zulu_native_date_tts(match: re.Match[str]) -> str:
     month = _ZU_MONTH_LOANWORD_BY_ALIAS[match.group("month").casefold()]
     prefix = str(match.group("prefix") or "").strip().casefold()
     year = str(match.group("year") or "")
-    if prefix.startswith("ngumhla"):
+    if standard_reading("date"):
+        # standard English after the isiZulu "ngo-" (as a date with no isiZulu construction is already said): "ngomhla ka-19 Agasti 2026" -> "ngo-nineteen August twenty-twenty-six"
+        english_month = _ZU_MONTH_ENGLISH_CODE_SWITCH_BY_ALIAS.get(match.group("month").casefold(), match.group("month"))
+        date = ("ngo-" if prefix.startswith(("ngomhla", "ngumhla")) else "") + f"{_code_switch_number_word(day)} {english_month}"
+    elif prefix.startswith("ngumhla"):
         date = f"ngumhla {_zulu_date_ordinal_day(day)} ku{month}"
     elif prefix.startswith("umhla"):
         date = f"umhla {_zulu_date_ordinal_day(day)} ku{month}"
