@@ -170,6 +170,9 @@ PRIMER_GAP_MAX_S = 0.6       # and the most
 CLIP_TARGET_S = 8.0          # a longer clip says more about the voice; 3-10 s is what the model asks for
 LENGTH_WEIGHT = 0.05          # the price of a second away from CLIP_TARGET_S in a clip's score (was 0.02, which a 3.6 s clip paid 0.09 for: nothing next to a pace or a hesitation term); a clip cut from the same passage repeats better the longer it is, up to the README's 10 s
 REFERENCE_RATE = 24000
+LEVEL_TARGET_DBFS = -24.0      # the speech level a reference clip or a name snippet is brought to when the source is quieter (work found a source 25 dB down: median word -46.5 dBFS, a name said at -50, and a syllable of it lost); a louder source is never turned down
+LEVEL_MAX_BOOST_DB = 26.0      # the most a source is turned up
+LEVEL_PEAK_LIMIT = 0.97        # no clip is turned up past this amplitude
 DEFAULT_NUM_STEP = 64         # refinement steps of every synthesis: the agent's measurements, its submissions, the render and the Studio (32 is the model's default; 64 gave the tightest draws and a slower reading of a rushed word, and one setting everywhere means the first measurement is the final audio)
 SECONDS_PER_COPY = 20.0       # a copy of the voice service (one GPU) for each cluster's worth of speech (CLUSTER_MAX_S) of source audio, held for the length of a job (omnivoice_scale): a unit's spans are spoken side by side, one per copy
 MAX_COPIES = 4                # the service's own cap (--max-instances), well under the project's L4 quota
@@ -1146,6 +1149,30 @@ class ReferenceBank:
         return Reference(wav=self._clip(found["start"], found["end"]), text=found["text"], seconds=found["end"] - found["start"],
                          start_s=found["start"], end_s=found["end"], speaker=found["speaker"])
 
+    def speech_gain_db(self) -> float:
+        """How many dB the source's speech is turned up in every reference clip and name snippet: the gap from the median level of its words to LEVEL_TARGET_DBFS, none when the source is within 3 dB of it or louder, never more
+        than LEVEL_MAX_BOOST_DB.  One gain for the whole source, so the clips of a job stay level with each other.  OMNIVOICE_LEVEL=0 turns it off (the clips are cut as recorded)."""
+        cached = getattr(self, "_speech_gain", None)
+        if cached is not None:
+            return cached
+        gain = 0.0
+        if (os.environ.get("OMNIVOICE_LEVEL") or "1").strip().lower() not in {"0", "false", "no", "off"}:
+            try:
+                audio, rate = sf.read(str(self.audio_path), dtype="float32", always_2d=True)
+                mono = audio.mean(axis=1)
+                levels = []
+                for w in self.words:
+                    a, z = int(float(w.get("start") or 0.0) * rate), int(float(w.get("end") or 0.0) * rate)
+                    if z - a >= int(0.05 * rate):
+                        levels.append(20.0 * np.log10(max(float(np.sqrt(np.mean(mono[a:z] ** 2))), 1e-9)))
+                if levels:
+                    gap = LEVEL_TARGET_DBFS - float(np.median(levels))
+                    gain = min(LEVEL_MAX_BOOST_DB, gap) if gap > 3.0 else 0.0
+            except Exception:                      # noqa: BLE001 - a level is an improvement, never a reason a clip cannot be cut
+                gain = 0.0
+        self._speech_gain = gain
+        return gain
+
     def _clip(self, start: float, end: float) -> bytes:
         if start >= reference_library.EXTERNAL_BASE:
             found = next((e for e in self.external if abs(float(e["start"]) - start) < 0.06), None)
@@ -1153,7 +1180,7 @@ class ReferenceBank:
             if data is None:
                 raise LookupError(f"the library clip at {start:.0f} s is not on disk")
             return data
-        cached = self.cache_dir / f"{int(start * 1000)}_{int(end * 1000)}.wav" if self.cache_dir else None
+        cached = self.cache_dir / f"{int(start * 1000)}_{int(end * 1000)}_lv{int(round(self.speech_gain_db()))}.wav" if self.cache_dir else None          # the gain is in the name: a clip cut at another level is another file
         if cached is not None and cached.is_file():
             return cached.read_bytes()
         info = sf.info(str(self.audio_path))
@@ -1165,6 +1192,13 @@ class ReferenceBank:
                 mono = mono[: len(mono) // factor * factor].reshape(-1, factor).mean(axis=1)
             else:
                 mono = np.interp(np.linspace(0, len(mono) - 1, int(len(mono) * REFERENCE_RATE / rate)), np.arange(len(mono)), mono).astype("float32")
+        gain_db = self.speech_gain_db()
+        if gain_db > 0.0 and len(mono):
+            peak = float(np.max(np.abs(mono)))
+            factor = 10.0 ** (gain_db / 20.0)
+            if peak > 0.0:
+                factor = min(factor, max(1.0, LEVEL_PEAK_LIMIT / peak))          # a clip with a loud peak is turned up less, never down
+            mono = (mono * factor).astype("float32")
         buffer = io.BytesIO()
         sf.write(buffer, mono, REFERENCE_RATE, format="WAV", subtype="PCM_16")
         data = buffer.getvalue()
