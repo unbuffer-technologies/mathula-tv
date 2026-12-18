@@ -173,6 +173,7 @@ REFERENCE_RATE = 24000
 DEFAULT_NUM_STEP = 64         # refinement steps of every synthesis: the agent's measurements, its submissions, the render and the Studio (32 is the model's default; 64 gave the tightest draws and a slower reading of a rushed word, and one setting everywhere means the first measurement is the final audio)
 SECONDS_PER_COPY = 20.0       # a copy of the voice service (one GPU) for each cluster's worth of speech (CLUSTER_MAX_S) of source audio, held for the length of a job (omnivoice_scale): a unit's spans are spoken side by side, one per copy
 MAX_COPIES = 4                # the service's own cap (--max-instances), well under the project's L4 quota
+COPIES_CAP = 2                # the copies that really come: every job since 2026-12-08 asked for 4 and got 2 (once 1) after the full 300 s of waiting, while the platform started and dropped a new instance every 20-40 s.  The cause is the project's Cloud Run MEMORY quota in europe-west1, 40 GiB (read 2026-12-19; the L4 quota is 10, the CPU quota 20 vCPU): a copy holds 16 GiB, so two fit and a third (48 GiB) does not.  Raise the memory quota to 64 GiB or more, then raise this (or OMNIVOICE_COPIES_CAP)
 PACE_CEILING = float(os.environ.get("OMNIVOICE_PACE_CEILING") or 5.8)          # syllables a second: a span the voice speaks faster than this is spoken again with its duration pinned to its syllables at this pace (2026-12-09: the speed setting made the voice sluggish; the pinned length stretches the model's own plan).  0 switches it off
 PACE_MIN_SYLLABLES = 8          # a shorter span is left as it is: its pace is not a measure
 PACE_OWN_ELASTICITY = 0.8          # first guess: a generation asked for 10% longer gives its sentence about 8% more; measured per request after the first draw (a long lead sentence takes most of a pin: job 379b79a7 u2 s3 asked +4 s, got +0.3 s)
@@ -1750,11 +1751,13 @@ class OmniVoiceClient:
 
 
 def copies_for(source_seconds: float) -> int:
-    """How many copies of the voice a clip of this much source audio should have running: one for each three minutes, between one and four.  Several units are measured side by side and each takes
+    """How many copies of the voice a clip of this much source audio should have running: one for each three minutes, between one and COPIES_CAP (two: all the project's GPU quota gives).  Several units are measured side by side and each takes
     seconds to minutes, so a long clip is worth more GPUs and a short one is not."""
     import math
 
-    return max(1, min(MAX_COPIES, math.ceil(max(0.0, float(source_seconds)) / SECONDS_PER_COPY)))
+    cap = os.environ.get("OMNIVOICE_COPIES_CAP", "").strip()
+    cap = int(cap) if cap.isdigit() and int(cap) >= 1 else COPIES_CAP
+    return max(1, min(MAX_COPIES, cap, math.ceil(max(0.0, float(source_seconds)) / SECONDS_PER_COPY)))
 
 
 def release_voice() -> None:
