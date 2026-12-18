@@ -3240,6 +3240,9 @@ class OmniVoiceTTSBackend:
                 audio_all, rate_seen = _decode_answer(first)
                 parts = vt.split_spans(first, audio_all, rate_seen)
                 words_by_span = [first["words"][i] if i < len(first["words"]) else None for i in range(len(sent))]
+                    forced = dr.seed_for(marked, spans[index], *clip_edges)          # a draw the listener heard as a seed (draws.py): every generation of the span uses it
+                    if forced is not None:
+                        return forced
                 gpu, aligned = (0.0 if reused else float(first.get("gpu_s") or 0.0)), bool(first.get("aligned", True))
                 for index, primer in enumerate(primers):
                     if primer is None:
@@ -3608,7 +3611,7 @@ class OmniVoiceTTSBackend:
 
         marked = dr.load(job_root)
         request_hash = hashlib.sha256(json.dumps({"spans": spans, "gaps": gaps, "ref": [reference.start_s, reference.end_s], "speed": unit_speed, "stretch": self._unit_stretch(group), "lora": self.lora,
-                                                  "natural": 10, "generation": {**getattr(self.client, "default_generation", {}), **(self.generation or {})}, "retakes": [dr.retake_for(marked, sp, reference.start_s, reference.end_s) for sp in spans], "primers": [None if p is None else [p["names"], p["reps"]] for p in self.span_primers(group, spans, job_root)]},
+                                                  "natural": 10, "generation": {**getattr(self.client, "default_generation", {}), **(self.generation or {})}, "retakes": [dr.retake_for(marked, sp, reference.start_s, reference.end_s) for sp in spans], **({"seeds": [dr.seed_for(marked, sp, reference.start_s, reference.end_s) for sp in spans]} if any(dr.seed_for(marked, sp, reference.start_s, reference.end_s) is not None for sp in spans) else {}), "primers": [None if p is None else [p["names"], p["reps"]] for p in self.span_primers(group, spans, job_root)]},
                                                  ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         manifest = output_path.with_suffix(".omnivoice.json")
         reuse = False

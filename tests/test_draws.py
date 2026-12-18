@@ -22,3 +22,12 @@ def test_a_retake_can_be_taken_back_and_must_be_a_small_whole_number(tmp_path):
     for bad in (-1, 10, 1.5, "2"):
         with pytest.raises(ValueError):
             draws.commit(tmp_path, "Sawubona.", 1.0, 2.0, bad)
+
+
+def test_a_draw_heard_as_a_seed_is_kept_as_the_seed_for_the_same_text_and_clip_only(tmp_path):
+    draws.commit(tmp_path, "Ukugxekwa kwakho, Advocate Mothibi.", 50.16, 56.68, 0, unit="u-001", seed=41)
+    store = draws.load(tmp_path)
+    assert draws.seed_for(store, "Ukugxekwa kwakho, Advocate Mothibi.", 50.16, 56.68) == 41
+    assert draws.seed_for(store, "Ukugxekwa kwakho, Advocate Mothibi.", 53.12, 56.68) is None
+    assert draws.seed_for(store, "Another sentence.", 50.16, 56.68) is None
+    assert draws.retake_for(store, "Ukugxekwa kwakho, Advocate Mothibi.", 50.16, 56.68) == 0

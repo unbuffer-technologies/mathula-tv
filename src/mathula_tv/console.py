@@ -1009,6 +1009,9 @@ class Console:
             previous_spans = list(spans)
             store = draws.load(corpus)
             retakes = [draws.retake_for(store, text, ref.start_s, ref.end_s) for text in spans]
+            seeds = [draws.seed_for(store, text, ref.start_s, ref.end_s) for text in spans]
+            if any(seed is not None for seed in seeds):          # a draw kept as its seed is another sentence than the same retake: the audio kept for the unit must not be the one made without it
+                retakes = [f"{retake}/seed{seed}" if seed is not None else retake for retake, seed in zip(retakes, seeds)]
             pins = [draws.take_for(store, text, ref.start_s, ref.end_s) for text in spans]
             generation = self._run_voice(job, run)
             steps = json.dumps(getattr(getattr(self._omni(), "client", None), "default_generation", None), sort_keys=True)

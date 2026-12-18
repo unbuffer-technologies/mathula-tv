@@ -64,6 +64,17 @@ def is_stale(store: Mapping[str, Any], text: str, ref_start: float, ref_end: flo
     return isinstance(mark, Mapping) and not _same_reference(mark, ref_start, ref_end)
 
 
+def seed_for(store: Mapping[str, Any], text: str, ref_start: float, ref_end: float) -> int | None:
+    """The generator seed the listener committed for this exact span and reference clip, else None.  A draw heard outside the render (a seed tried by hand) is kept as the seed itself: every generation of the span (the natural one, the pinned one) then uses it, so the render says the sentence as that draw did."""
+    mark = (store.get("marks") or {}).get(span_key(text))
+    if not isinstance(mark, Mapping) or mark.get("seed") is None or not _same_reference(mark, ref_start, ref_end):
+        return None
+    try:
+        return max(0, int(mark["seed"]))
+    except (TypeError, ValueError):
+        return None
+
+
 def take_for(store: Mapping[str, Any], text: str, ref_start: float, ref_end: float) -> int | None:
     """The take (0, 1, 2: the three draws the voice makes of every sentence) the listener committed for this exact span and reference clip, or None when none was."""
     mark = (store.get("marks") or {}).get(span_key(text))
@@ -75,7 +86,7 @@ def take_for(store: Mapping[str, Any], text: str, ref_start: float, ref_end: flo
         return None
 
 
-def commit(job_root: Path | str, text: str, ref_start: float, ref_end: float, retake: int, *, unit: str = "", note: str = "", take: int | None = None) -> dict[str, Any]:
+def commit(job_root: Path | str, text: str, ref_start: float, ref_end: float, retake: int, *, unit: str = "", note: str = "", take: int | None = None, seed: int | None = None) -> dict[str, Any]:
     if not isinstance(retake, int) or not 0 <= retake <= MAX_RETAKE:
         raise ValueError(f"a retake is a whole number from 0 to {MAX_RETAKE}")
     path = _path(job_root)
@@ -83,7 +94,7 @@ def commit(job_root: Path | str, text: str, ref_start: float, ref_end: float, re
     store = load(job_root)
     if take is not None and (not isinstance(take, int) or isinstance(take, bool) or not 0 <= take <= MAX_RETAKE):
         raise ValueError(f"a take is a whole number from 0 to {MAX_RETAKE}")
-    mark = {"retake": retake, **({"take": take} if take is not None else {}), "ref": [round(float(ref_start), 2), round(float(ref_end), 2)], "text": " ".join(str(text).split())[:200], "unit": unit, "note": note[:300],
+    mark = {"retake": retake, **({"take": take} if take is not None else {}), **({"seed": int(seed)} if seed is not None else {}), "ref": [round(float(ref_start), 2), round(float(ref_end), 2)], "text": " ".join(str(text).split())[:200], "unit": unit, "note": note[:300],
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     store["marks"][span_key(text)] = mark
     path.parent.mkdir(parents=True, exist_ok=True)
