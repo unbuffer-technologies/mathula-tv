@@ -353,6 +353,14 @@ class ReferenceBank:
             bank.restore(restored.get("segments") or [])
         except (OSError, ValueError):
             pass
+        try:                                           # the listener's own division of the speech into utterances (speech_segments), when it was asked
+            from . import speech_segments
+
+            heard = speech_segments.load(root / "analysis" / "speech_segments.json")
+            if heard:
+                bank.set_segments(heard)
+        except (OSError, ValueError, KeyError):
+            pass
         return bank
 
     def absorbed_between(self, speaker_id: str, start_s: float, end_s: float) -> bool:
@@ -496,12 +504,44 @@ class ReferenceBank:
                     emit(joined)
         return found
 
+    def set_segments(self, data: Mapping[str, Any]) -> int:
+        """The listener's utterances (speech_segments: complete spoken thoughts, a speaker each, judged fluent / complete / free of problems) become the reference candidates of every speaker they cover; a speaker with
+        none keeps the rules' candidates (pauses and punctuation).  A pause inside an utterance is part of how the speaker phrases it, so it is not a hesitation gap here.  Returns the candidates made."""
+        from . import speech_segments
+
+        made: list[dict[str, Any]] = []
+        for u in data.get("utterances") or []:
+            try:
+                first, last = int(u["first"]), int(u["last"])
+                part = self.words[first:last + 1]
+            except (KeyError, TypeError, ValueError):
+                continue
+            if not part or not speech_segments.usable(u) or any(w.get("overlap") for w in part):
+                continue
+            start, end = float(part[0]["start"]), float(part[-1]["end"])
+            if end - start < CLIP_MIN_S or end - start > CLIP_MAX_S:
+                continue
+            raw = str(part[0]["raw_speaker"])
+            if any(str(w["raw_speaker"]) != raw for w in part):
+                continue                                           # the transcript puts another speaker inside: not one voice
+            prev_end = float(self.words[first - 1]["end"]) if first > 0 else start - 0.3
+            next_start = float(self.words[last + 1]["start"]) if last + 1 < len(self.words) else end + 0.3
+            made.append({"start": start, "end": end, "text": " ".join(str(w["text"]) for w in part), "wps": len(part) / max(end - start, 0.1), "gaps": 0, "prev_end": min(prev_end, start), "next_start": max(next_start, end),
+                         "confidence": float(np.mean([float(w.get("confidence") or 0.0) for w in part])), "speaker": self.speaker_of_raw.get(raw, raw), "source": "listener",
+                         "good_reference": int(u.get("good_reference") or 0), "delivery": str(u.get("delivery") or "")})
+        covered = {str(c["speaker"]) for c in made}
+        self._candidates = made + [c for c in self._candidates if str(c["speaker"]) not in covered]
+        self._quality_cache = {}
+        self._pace = self._speaker_pace(self._candidates, self.words, self.speaker_of_raw)
+        return len(made)
+
     def _score(self, candidate: Mapping[str, Any]) -> float:
         """How good a clip is to clone: clearly transcribed, fluent (no hesitation gaps), at the speaker's USUAL pace (a slow or rushed clip teaches the model that pace, and its pauses), and long
         enough to say something about the voice."""
         usual = self._pace.get(str(candidate["speaker"])) or self._pace.get("") or float(candidate["wps"])
-        return (float(candidate["confidence"]) - 1.0 * abs(float(candidate["wps"]) / usual - 1.0) - 0.3 * int(candidate["gaps"])
-                - LENGTH_WEIGHT * abs((candidate["end"] - candidate["start"]) - CLIP_TARGET_S) - self.HESITATION_WEIGHT * (1.0 - self._fluency(candidate)) - self._ending_cost(candidate))
+        return (float(candidate["confidence"]) - self.PACE_WEIGHT * abs(float(candidate["wps"]) / usual - 1.0) - 0.3 * int(candidate["gaps"])
+                - LENGTH_WEIGHT * abs((candidate["end"] - candidate["start"]) - CLIP_TARGET_S) - self.HESITATION_WEIGHT * (1.0 - self._fluency(candidate)) - self._ending_cost(candidate)
+                + (self.LISTENER_WEIGHT * (int(candidate["good_reference"]) - 3) if candidate.get("good_reference") else 0.0))
 
     ENDS_MID_SENTENCE_COST = 0.15          # a clip that stops in the middle of a sentence: the voice carries on from where it stopped ("...of", "...you")
     TRAILING_EXTENDER_COST = 0.4           # a clip that ends on a vague extender ("and stuff", "or something", "you know"): the voice puts it on the end of its own sentences (job 379b79a7)
@@ -513,11 +553,13 @@ class ReferenceBank:
         text = str(candidate.get("text") or "").strip()
         if not text:
             return 0.0
-        cost = 0.0 if text[-1] in ".?!…" else self.ENDS_MID_SENTENCE_COST
+        cost = 0.0 if (text[-1] in ".?!…" or candidate.get("source") == "listener") else self.ENDS_MID_SENTENCE_COST          # a listener's utterance is a complete thought whatever the transcript's punctuation
         if self._EXTENDER.search(text):
             cost += self.TRAILING_EXTENDER_COST
         return cost
 
+    PACE_WEIGHT = 2.0                     # what a clip off the speaker's usual pace costs per unit of relative difference (was 1.0): the voice copies the clip's pace, so a clip 25% slower than the speaker teaches 4.35 syllables a second where the usual one teaches 5.8 (job ab323ddc), and a listener rating a clip 'fluent, complete' does not hear that
+    LISTENER_WEIGHT = 0.15                # what a point of the listener's own rating of an utterance as a reference (1-5, speech_segments) is worth in the score; 3 = neutral
     HESITATION_WEIGHT = 1.0               # what a clip full of hesitation costs against one with none: the recogniser reports almost no word gaps (its times run on), so "gaps" never saw "to, you know, to, you know,"
 
     def _fluency(self, candidate: Mapping[str, Any]) -> float:
@@ -1364,13 +1406,39 @@ class OmniVoiceClient:
         stretch = float(ask.pop("stretch", 1.0) or 1.0)          # the unit's ~stretchN as a factor (unit_stretch)
         ceiling = 0.0 if ask.pop("ceiling_off", False) else self.pace_ceiling          # a speaker with a percentage of their own is held by that percentage, not by the global ceiling
         reply = self._synthesize_plain(**ask)
+        mark = len(self.pace_log)
         if not ceiling and stretch == 1.0:
+            self._trace_pace(ask, stretch, ceiling, reply, reply, mark)
             return reply
         try:
-            return self._paced(reply, ask, stretch, ceiling)
+            out = self._paced(reply, ask, stretch, ceiling)
         except Exception as exc:             # noqa: BLE001 - holding the pace is an improvement: whatever goes wrong in it, the draw as the voice made it stands (and the log says it did)
             self.pace_log.append({"error": f"{type(exc).__name__}: {str(exc)[:160]}"})
-            return reply
+            out = reply
+        self._trace_pace(ask, stretch, ceiling, reply, out, mark)
+        return out
+
+    def _trace_pace(self, ask: Mapping[str, Any], stretch: float, ceiling: float, before: Mapping[str, Any], after: Mapping[str, Any], mark: int) -> None:
+        """OMNIVOICE_PACE_TRACE=<file>: one JSON line per request to the voice with what the pace step saw and did for each span (the stretch and ceiling it was given, each span's draw and what it came to), so a unit that is not at
+        the speaker's percentage can be explained.  Off unless the variable is set; never a reason a request fails."""
+        import os
+
+        path = os.environ.get("OMNIVOICE_PACE_TRACE")
+        if not path:
+            return
+        try:
+            from . import omnivoice_cache as oc
+
+            spans = list(ask.get("spans") or [])
+            pinned = list(ask.get("durations_s") or [])
+            first, rate = oc.split_reply(before)
+            last, rate_after = oc.split_reply(after)
+            rows = [{"text": str(t)[:48], "syllables": syllables(t), "pinned_s": (pinned[i] if i < len(pinned) else None), "draw_s": round(len(first[i]) / rate - od.EDGE_PAD_S, 2) if i < len(first) else None,
+                     "now_s": round(len(last[i]) / rate_after - od.EDGE_PAD_S, 2) if i < len(last) else None} for i, t in enumerate(spans)]
+            with open(path, "a", encoding="utf-8") as handle:
+                handle.write(json.dumps({"stretch": stretch, "ceiling": ceiling, "spans": rows, "pace_log": self.pace_log[mark:]}, ensure_ascii=False) + "\n")
+        except Exception:                      # noqa: BLE001 - a trace is a help
+            pass
 
     @staticmethod
     def _between_sentences_s(reply: Mapping[str, Any], index: int, count: int, text: str = "") -> float:
