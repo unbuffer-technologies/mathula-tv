@@ -31,7 +31,7 @@ def test_a_day_the_job_spells_keeps_its_spelling_and_only_the_connector_and_mont
 
 
 def test_other_uses_of_of_are_left_alone() -> None:
-    for text in ("Ngicela umhlangano of the ANC ngoNovemba.", "Izinto zonke of November zasala.", "ngo-4th of nothing"):
+    for text in ("Ngicela umhlangano of the ANC kusasa.", "Izinto zonke of November zasala.", "ngo-4th of nothing"):
         assert not [s for s in _dictionary().apply(text).substitutions if s.kind == "date"]
 
 

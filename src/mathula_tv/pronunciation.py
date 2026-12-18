@@ -1899,6 +1899,8 @@ _ZU_MONTH_BARE_DAY = re.compile(
     re.IGNORECASE | re.UNICODE,
 )
 
+_ZU_MONTH_STANDALONE = re.compile(rf"{_ZU_MONTH_START_BOUNDARY}(?P<month>{_ZU_MONTH_PATTERN})(?!\w)", re.IGNORECASE | re.UNICODE)
+
 _ZU_ENGLISH_ORDINAL_ONES = {
     1: "first", 2: "second", 3: "third", 4: "fourth", 5: "fifth",
     6: "sixth", 7: "seventh", 8: "eighth", 9: "ninth",
@@ -2017,7 +2019,7 @@ def _zulu_dynamic_date_candidates(
         if digits is None:
             continue
         separator = ", " if "," in year_raw else " "
-        after = match.group("month") + separator + _zulu_year_tts(int(digits.group()))
+        after = _ZU_MONTH_ENGLISH_CODE_SWITCH_BY_ALIAS.get(match.group("month").casefold(), match.group("month")) + separator + _zulu_year_tts(int(digits.group()))          # the month is said in English too (OmniVoice reads English months well; the Azure-era Zulu spelling "Ephreli" came out with a swallowed syllable), as it is with a day
         candidates.append(
             (
                 match.start(),
@@ -2116,6 +2118,33 @@ def _zulu_dynamic_date_candidates(
                         ZU_NATIVE_YEAR_PRONUNCIATION_VERSION,
                         "Approved/display text remains immutable",
                     ),
+                ),
+            )
+        )
+    for match in _ZU_MONTH_STANDALONE.finditer(text):
+        # a month named on its own ("ngoJulayi wonyaka owedlule"): said in English like every month with a day or a year; only a capitalised month ("ngoJulayi", not a lower-case word that happens to spell one)
+        taken = [(start, end) for start, end, *_ in candidates] + consumed
+        if any(start <= match.start() < end or match.start() <= start < match.end() for start, end in taken):
+            continue
+        month = match.group("month")
+        if not any(ch.isupper() for ch in month):
+            continue
+        english_month = _ZU_MONTH_ENGLISH_CODE_SWITCH_BY_ALIAS.get(month.casefold(), month)
+        if english_month == month:
+            continue
+        candidates.append(
+            (
+                match.start(),
+                match.end(),
+                PronunciationEntry(
+                    display_text=month,
+                    spoken_text=month,
+                    tts_text=english_month,
+                    language=language,
+                    source="application_default",
+                    confidence=1.0,
+                    kind="date",
+                    notes=("Application-controlled English code-switch reading for a month named on its own", ZU_NATIVE_YEAR_PRONUNCIATION_VERSION, "Approved/display text remains immutable"),
                 ),
             )
         )

@@ -235,3 +235,11 @@ def test_six_figure_amounts_are_read_natively_because_money_is_where_the_viewer_
     assert read("uMatlala akhokha u-300,000 komunye umuntu") == "uMatlala akhokha izinkulungwane ezingamakhulu amathathu zamaRandi komunye umuntu"        # the listener's choice, job 33294c3d
     assert read("yena kwakufanele athole u-100,000 kuphela") == "yena kwakufanele athole izinkulungwane eziyikhulu zamaRandi kuphela"                      # "athole" is a money verb too
     assert read("u-300,000~en") == "u-three hundred thousand"                                                                                           # ~en still asks for the short English reading
+
+
+def test_a_month_named_on_its_own_or_with_a_year_is_said_in_english_as_it_is_with_a_day():
+    """The Azure-era Zulu spelling 'Ephreli' came out of OmniVoice as 'siku April' (a swallowed syllable); the voice reads English months well, and the written text keeps the isiZulu spelling."""
+    assert read("wukuthi ngo-Ephreli 2026 bewazi") == "wukuthi ngo-April twenty-twenty-six bewazi"
+    assert read("uGeneral wasola ngoJulayi wonyaka owedlule") == "uGeneral wasola ngoJuly wonyaka owedlule"
+    assert read("ngoJuni nyakenye") == "ngoJune nyakenye"
+    assert read("ngomashi") == "ngomashi"                                    # a lower-case word that happens to spell a month is left alone
