@@ -121,14 +121,14 @@ def blind_calls(english: bytes, clips: Sequence[Mapping[int, bytes]], ask: Calla
     return answers, labels
 
 
-def make_asker(client: Any, *, retries: int = 3) -> Callable[[list[dict[str, Any]]], Mapping[str, Any]]:
+def make_asker(client: Any, *, retries: int = 3, max_tokens: int = 4096) -> Callable[[list[dict[str, Any]]], Mapping[str, Any]]:
     """One audio question to Gemini through the agent's own client (its URL and headers); the JSON of the answer, or {} when it gave none."""
     import requests
 
     url, headers = client.config.url(), client._headers()
 
     def ask(parts: list[dict[str, Any]]) -> Mapping[str, Any]:
-        body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": {"maxOutputTokens": 4096, "responseMimeType": "application/json"}}
+        body = {"contents": [{"role": "user", "parts": parts}], "generationConfig": {"maxOutputTokens": max_tokens, "responseMimeType": "application/json"}}
         for attempt in range(retries):
             reply = requests.post(url, headers=headers, json=body, timeout=420)
             if reply.status_code in (429, 500, 502, 503, 504):

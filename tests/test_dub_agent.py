@@ -108,6 +108,12 @@ class StubWorkbench:
     def neighbours(self, item_id, reach=1):
         return {}
 
+    def hear_draws(self, item_id, sentence, retakes=None):
+        return {}
+
+    def choose_draw(self, item_id, sentence, retake, why=""):
+        return {}
+
     def grammar_review(self, item_ids=None):
         return {"units": [], "reviewed": []}
 

@@ -2031,6 +2031,18 @@ class Workbench:
             answer["unknown_item_ids"] = unknown
         return answer
 
+    def hear_draws(self, item_id: str, sentence: int, retakes: list[int] | None = None) -> dict[str, Any]:
+        """The draws of one sentence of a unit of your current submission, heard against the English speaker's own delivery (draw_tools.hear_draws).  Costs speech and listening, not a measurement; ceilings apply."""
+        from . import draw_tools
+
+        return draw_tools.hear_draws(self, item_id, sentence, retakes)
+
+    def choose_draw(self, item_id: str, sentence: int, retake: int, why: str = "") -> dict[str, Any]:
+        """Record the draw (retake 0-9) the render is to use for one sentence of a unit (draw_tools.choose_draw); the listener sees it, tagged as the agent's, in the Studio's Draws tab."""
+        from . import draw_tools
+
+        return draw_tools.choose_draw(self, item_id, sentence, retake, why)
+
     def preview_turn_padding(
         self, members: list[dict[str, Any]], last_free_gap_ms: int = 0,
     ) -> dict[str, Any]:
