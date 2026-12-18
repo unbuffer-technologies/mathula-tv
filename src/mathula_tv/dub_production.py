@@ -364,6 +364,7 @@ def run_production(
                 speaker_pace = pace_decision.load_decision(Path(settings.work_dir) / "jobs" / job_id) or pace_decision.decide_for_job(settings, job_id, client, create_tts_backend(settings))
             except Exception as exc:        # noqa: BLE001 - the voice's own pace stays, the run goes on
                 print(f"[pace] not decided: {type(exc).__name__}: {str(exc)[:160]}")
+        give_pace_to_voice(workbench, speaker_pace)          # the agent measures with the percentage it will be finished with (job b7da2ead: Gemini's +15% reached voice.json only, so the agent's lengths were the voice's own and the finished units came out up to 2.3 s off them)
         clause = re.fullmatch(r"\s*(\d{1,4})\s*/\s*(\d{1,4})\s*", os.environ.get("OMNIVOICE_CLAUSE_PAUSES") or "")          # "0/740": the least silence after a comma (0 = the voice's own) / a sentence (omnivoice_tts clause_pause_markers)
         anchor_floor = (os.environ.get("OMNIVOICE_ANCHOR_BLOCKS") or "").strip()          # "450": the blocks of a unit are placed where the English phrases begin, no join shorter than 450 ms (block_sync)
         if (per_span or splice_off or spread_units or spread_all or speaker_pace or clause or anchor_floor.isdigit()) and ws.current_voice_provider() == "omnivoice":
@@ -485,6 +486,17 @@ def _headline(run_dir: Path) -> dict[str, Any]:
     keep = ("group_count", "groups_rushed", "collisions", "cross_speaker_collisions", "gate_failures",
             "residual_dead_air_pct", "meaning_loss_units", "tts_measurements")
     return {k: headline[k] for k in keep if k in headline}
+
+
+def give_pace_to_voice(workbench: Any, speaker_pace: Mapping[str, float]) -> None:
+    """The percentage a job's speakers are spoken at (set by hand or decided by Gemini) goes to the voice the agent measures with: into the environment the voice is built from, and into the voice itself when
+    it exists already.  The studio and the finish read it from the run's voice.json; without this the agent's measurements were made at the voice's own pace."""
+    if not speaker_pace:
+        return
+    os.environ["OMNIVOICE_PACE_PERCENT_SPEAKERS"] = ",".join(f"{who}={float(share):g}" for who, share in sorted(speaker_pace.items()))
+    built = getattr(workbench, "_tts", None)
+    if built is not None and isinstance(getattr(built, "speaker_pace", None), dict):
+        built.speaker_pace.update({str(who): float(share) for who, share in speaker_pace.items()})
 
 
 def main(argv: list[str] | None = None) -> int:
