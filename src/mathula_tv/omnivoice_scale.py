@@ -20,6 +20,7 @@ MAX_COPIES = 4
 MAX_AGE_S = 3 * 3600          # a lease older than this is from a run that died: it is not honoured
 LEASE_FILE = "voice_scale.json"
 DEFAULTS = {"project": "mathula-ai", "region": "europe-west1", "service": "omnivoice"}
+PER_SERVICE = 2          # the copies one service can hold: its project's Cloud Run memory quota is 40 GiB and a copy holds 16 GiB (read 2026-12-19)
 
 
 def _target(environ: Mapping[str, str] | None = None) -> str:
@@ -28,6 +29,41 @@ def _target(environ: Mapping[str, str] | None = None) -> str:
     region = env.get("OMNIVOICE_GCP_REGION") or DEFAULTS["region"]
     service = env.get("OMNIVOICE_GCP_SERVICE") or DEFAULTS["service"]
     return f"https://run.googleapis.com/v2/projects/{project}/locations/{region}/services/{service}"
+
+
+def targets(environ: Mapping[str, str] | None = None) -> list[str]:
+    """The Admin API address of every service that holds copies: the main one, then each of OMNIVOICE_EXTRA_SERVICES ("project/region/service=URL,..." : another project's own memory quota holds two more copies)."""
+    env = os.environ if environ is None else environ
+    found = [_target(environ)]
+    for item in (env.get("OMNIVOICE_EXTRA_SERVICES") or "").split(","):
+        parts = item.strip().partition("=")[0].split("/")
+        if len(parts) == 3 and all(p.strip() for p in parts):
+            found.append(f"https://run.googleapis.com/v2/projects/{parts[0].strip()}/locations/{parts[1].strip()}/services/{parts[2].strip()}")
+    return found
+
+
+def extra_urls(environ: Mapping[str, str] | None = None) -> list[str]:
+    """The service URLs of OMNIVOICE_EXTRA_SERVICES, in the same order as targets()[1:]."""
+    env = os.environ if environ is None else environ
+    urls = []
+    for item in (env.get("OMNIVOICE_EXTRA_SERVICES") or "").split(","):
+        path, _, url = item.strip().partition("=")
+        if len(path.split("/")) == 3 and all(p.strip() for p in path.split("/")) and url.strip():
+            urls.append(url.strip().rstrip("/"))
+    return urls
+
+
+def split(count: int, services: int, per: int = PER_SERVICE) -> list[int]:
+    """How many of ``count`` copies each service holds: one service takes all of them; with several, each is filled to ``per`` in turn (the main service first)."""
+    count = max(0, int(count))
+    if services <= 1:
+        return [count]
+    shares, left = [], count
+    for _ in range(services):
+        take = min(left, per)
+        shares.append(take)
+        left -= take
+    return shares
 
 
 def _access_token() -> str:
@@ -50,13 +86,14 @@ def _call(method: str, url: str, body: dict[str, Any] | None = None, *, timeout:
 
 def get_min(environ: Mapping[str, str] | None = None, *, call: Callable[..., dict[str, Any]] | None = None) -> int:
     """The service's minimum number of instances now."""
-    answer = (call or _call)("GET", _target(environ))
-    return int((answer.get("scaling") or {}).get("minInstanceCount") or 0)
+    return sum(int(((call or _call)("GET", target).get("scaling") or {}).get("minInstanceCount") or 0) for target in targets(environ))
 
 
 def set_min(count: int, environ: Mapping[str, str] | None = None, *, call: Callable[..., dict[str, Any]] | None = None) -> int:
     count = max(0, min(MAX_COPIES, int(count)))
-    (call or _call)("PATCH", _target(environ) + "?updateMask=scaling.minInstanceCount", {"scaling": {"minInstanceCount": count}})
+    everywhere = targets(environ)
+    for target, share in zip(everywhere, split(count, len(everywhere))):
+        (call or _call)("PATCH", target + "?updateMask=scaling.minInstanceCount", {"scaling": {"minInstanceCount": share}})
     return count
 
 

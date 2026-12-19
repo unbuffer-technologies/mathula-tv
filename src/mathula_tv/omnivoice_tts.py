@@ -1364,8 +1364,13 @@ class OmniVoiceClient:
     """The Cloud Run service's ``/v1/synthesize``.  Authenticates as a Google service account (``GOOGLE_APPLICATION_CREDENTIALS``) with an ID token for the service
     URL; ``OMNIVOICE_ID_TOKEN`` or a signed-in gcloud also work, for a developer's PC."""
 
-    def __init__(self, url: str, *, retries: int = 3, timeout: float = 900.0, sleep: Callable[[float], None] = time.sleep, cache: Any = None, cache_tag: str = "") -> None:
+    def __init__(self, url: str, *, retries: int = 3, timeout: float = 900.0, sleep: Callable[[float], None] = time.sleep, cache: Any = None, cache_tag: str = "", extra_urls: Sequence[str] = ()) -> None:
         self.url = url.rstrip("/")
+        self.urls = [self.url] + [str(u).rstrip("/") for u in extra_urls if str(u).strip()]          # the main service and the others that hold copies (OMNIVOICE_EXTRA_SERVICES): a request goes to whichever has a free copy
+        self._url_slots: list[tuple[str, Any]] | None = None
+        self._url_lock = __import__("threading").Lock()
+        self._next_url = 0
+        self._tokens: dict[str, tuple[str, float]] = {}
         self.retries, self.timeout, self.sleep = retries, timeout, sleep
         self.cache = cache                       # omnivoice_cache.SpanCache: what the voice has said before, a span at a time (None: every request goes to the service)
         self.cache_tag = cache_tag
@@ -1378,15 +1383,17 @@ class OmniVoiceClient:
         self.pace_parts: dict[str, tuple[str | None, str | None]] = {}          # generation text -> (the lead sentence spoken in front of it, what follows it): speak() fills it, _paced reads it to hold the sentence ITSELF to the ceiling
         self.pace_log: list[dict[str, Any]] = []          # every span that was spoken again to hold the ceiling: its text, the natural and the target length, what the pinned draws gave
 
-    def _id_token(self) -> str:
-        if self._token and time.time() < self._token[1]:
-            return self._token[0]
+    def _id_token(self, url: str | None = None) -> str:
+        url = (url or self.url).rstrip("/")
+        held = self._tokens.get(url)
+        if held and time.time() < held[1]:
+            return held[0]
         token = None
         try:
             import google.auth.transport.requests
             import google.oauth2.id_token
 
-            token = google.oauth2.id_token.fetch_id_token(google.auth.transport.requests.Request(), self.url)
+            token = google.oauth2.id_token.fetch_id_token(google.auth.transport.requests.Request(), url)
         except Exception:
             token = (os.environ.get("OMNIVOICE_ID_TOKEN") or "").strip() or None
         if not token:
@@ -1400,7 +1407,7 @@ class OmniVoiceClient:
                     continue
         if not token:
             raise RuntimeError("no credentials for the OmniVoice service: set GOOGLE_APPLICATION_CREDENTIALS to the service account key, or OMNIVOICE_ID_TOKEN")
-        self._token = (token, time.time() + 40 * 60)
+        self._tokens[url] = (token, time.time() + 40 * 60)
         return token
 
     def warm(self, copies: int = 1, *, hold_s: float = 0.0, patience_s: float = 240.0, progress: Callable[[str], None] | None = None) -> list[str]:
@@ -1683,6 +1690,25 @@ class OmniVoiceClient:
 
         self.parallel = max(1, min(MAX_COPIES, int(copies)))
         self._slots = threading.BoundedSemaphore(self.parallel) if self.parallel > 1 else None
+        if len(self.urls) > 1 and self.parallel > 1:          # several services: each takes as many requests as the copies it holds (omnivoice_scale.split)
+            from . import omnivoice_scale as sc
+
+            self._url_slots = [(u, threading.BoundedSemaphore(n)) for u, n in zip(self.urls, sc.split(self.parallel, len(self.urls))) if n > 0]
+        else:
+            self._url_slots = None
+
+    def _take_url(self) -> tuple[str, Callable[[], None]]:
+        """The service this request goes to and how to give its slot back: the main one alone, or of several the next that has a copy free."""
+        if not self._url_slots:
+            return self.url, (lambda: None)
+        while True:
+            with self._url_lock:
+                start, self._next_url = self._next_url, self._next_url + 1
+            for k in range(len(self._url_slots)):
+                url, slot = self._url_slots[(start + k) % len(self._url_slots)]
+                if slot.acquire(blocking=False):
+                    return url, slot.release
+            time.sleep(0.05)
 
     def _dispatch(self, **ask: Any) -> dict[str, Any]:
         if self.parallel > 1 and len(list(ask["spans"])) > 1:
@@ -1776,12 +1802,17 @@ class OmniVoiceClient:
         if reference is not None:
             body["ref_wav_b64"] = base64.b64encode(reference.wav).decode("ascii")
             body["ref_text"] = reference.text
-        headers = {"Authorization": f"Bearer {self._id_token()}", "Content-Type": "application/json"}
         slots = self._slots
         if slots is None:
+            headers = {"Authorization": f"Bearer {self._id_token()}", "Content-Type": "application/json"}
             return post_with_retry(f"{self.url}/v1/synthesize", headers, body, timeout=self.timeout, retries=self.retries, sleep=self.sleep)
         with slots:                                  # no more requests in the air than there are copies to take them
-            return post_with_retry(f"{self.url}/v1/synthesize", headers, body, timeout=self.timeout, retries=self.retries, sleep=self.sleep)
+            url, give_back = self._take_url()
+            try:
+                headers = {"Authorization": f"Bearer {self._id_token(url)}", "Content-Type": "application/json"}
+                return post_with_retry(f"{url}/v1/synthesize", headers, body, timeout=self.timeout, retries=self.retries, sleep=self.sleep)
+            finally:
+                give_back()
 
 
 def copies_for(source_seconds: float) -> int:
@@ -1789,8 +1820,10 @@ def copies_for(source_seconds: float) -> int:
     seconds to minutes, so a long clip is worth more GPUs and a short one is not."""
     import math
 
+    from . import omnivoice_scale as sc
+
     cap = os.environ.get("OMNIVOICE_COPIES_CAP", "").strip()
-    cap = int(cap) if cap.isdigit() and int(cap) >= 1 else COPIES_CAP
+    cap = int(cap) if cap.isdigit() and int(cap) >= 1 else COPIES_CAP * (1 + len(sc.extra_urls()))          # each service holds COPIES_CAP: another project's quota is another two
     return max(1, min(MAX_COPIES, cap, math.ceil(max(0.0, float(source_seconds)) / SECONDS_PER_COPY)))
 
 
@@ -1830,16 +1863,32 @@ def warm_voice(source_seconds: float, *, progress: Callable[[str], None] = print
     else:
         wanted = 1
     progress(f"[voice] waking the voice ({source_seconds:.0f} s of source audio: {wanted} cop{'y' if wanted == 1 else 'ies'})")
-    client = OmniVoiceClient(url)
+    from . import omnivoice_scale as sc
+
     seen: set[str] = set()
     started = time.time()
-    while True:
-        answered = client.warm(wanted, hold_s=4.0 if wanted > 1 else 0.0, patience_s=patience_s)          # a few seconds held, so the requests go to different copies
-        seen.update(answered)
-        if len(seen) >= wanted or time.time() - started > patience_s:
-            break
-        if not answered:
-            time.sleep(3.0)
+    services = [url] + sc.extra_urls(env)
+    lock = __import__("threading").Lock()
+
+    def wake(service_url: str, share: int) -> None:
+        client = OmniVoiceClient(service_url)
+        mine: set[str] = set()
+        while True:
+            answered = client.warm(share, hold_s=4.0 if share > 1 else 0.0, patience_s=patience_s)          # a few seconds held, so the requests go to different copies
+            mine.update(answered)
+            if len(mine) >= share or time.time() - started > patience_s:
+                break
+            if not answered:
+                time.sleep(3.0)
+        with lock:
+            seen.update(mine)
+
+    shares = sc.split(wanted, len(services)) if len(services) > 1 else [wanted]
+    threads = [__import__("threading").Thread(target=wake, args=(u, n)) for u, n in zip(services, shares) if n > 0]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
     progress(f"[voice] {len(seen)} cop{'y' if len(seen) == 1 else 'ies'} of the voice answered after {time.time() - started:.0f} s")
     if environ is None:
         os.environ["OMNIVOICE_PARALLEL"] = str(max(1, len(seen)))          # the backends this job makes spread a unit's spans over these copies
@@ -2787,7 +2836,9 @@ class OmniVoiceTTSBackend:
         url = (env.get("OMNIVOICE_URL") or "").strip()
         if not url:
             raise RuntimeError("OMNIVOICE_URL is not set (the Cloud Run service URL)")
-        client = OmniVoiceClient(url, cache_tag=(env.get("OMNIVOICE_CACHE_TAG") or "").strip())
+        from . import omnivoice_scale as _sc
+
+        client = OmniVoiceClient(url, cache_tag=(env.get("OMNIVOICE_CACHE_TAG") or "").strip(), extra_urls=_sc.extra_urls(env))
         if (env.get("OMNIVOICE_CACHE", "1")).strip().lower() not in {"0", "false", "no"}:          # what the voice said before, kept between runs, the studio and the render (omnivoice_cache)
             folder = (env.get("OMNIVOICE_CACHE_DIR") or "").strip()
             if not folder and environ is None:
