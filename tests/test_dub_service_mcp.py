@@ -10,7 +10,7 @@ def _fake(root: Path, calls: list, fail_at: str | None = None):
         calls.append(list(argv))
         joined = " ".join(map(str, argv))
         stage = ("submit" if " submit " in joined else "upload" if "-c" in argv else "transcribe" if " transcribe " in joined else "pass1" if "native-translate" in joined else "agent" if "dub_production" in joined
-                 else "finish" if "dub_finish" in joined else "reword" if "dub_reword" in joined else "audio")
+                 else "finish" if "dub_finish" in joined else "repair" if "dub_hole_repair" in joined else "reword" if "dub_reword" in joined else "audio")
         job_root = root / "working" / "jobs" / JOB
         if stage == "submit":
             Path(log).write_text("x\n" + JOB + "\n")

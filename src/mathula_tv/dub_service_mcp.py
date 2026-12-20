@@ -33,8 +33,11 @@ except ImportError:           # pragma: no cover
     Context = MCPServer = None  # type: ignore[assignment,misc]
 
 ROOT = Path(__file__).resolve().parents[2]
-STAGES = ("submit", "upload", "transcribe", "pass1", "agent", "finish", "reword", "audio")
-STANDING_ENV = {"OMNIVOICE_SPAN_SENTENCES": "fill", "MATHULA_DRAWS_PER_DAY": "300", "MATHULA_REMASTER_ENGLISH": "1", "GEMINI_THINKING": "medium"}
+STAGES = ("submit", "upload", "transcribe", "pass1", "agent", "finish", "repair", "reword", "audio")
+STANDING_ENV = {"OMNIVOICE_SPAN_SENTENCES": "fill", "MATHULA_DRAWS_PER_DAY": "300", "MATHULA_REMASTER_ENGLISH": "1", "GEMINI_THINKING": "medium",
+                # placement (job 66b33a83, 801d7c80): the blocks of a unit go where the English phrases begin (block_sync: no join shorter than 450 ms; a sentence whose English phrase follows less than 300 ms of silence follows the one before at once),
+                # the least silence after a full stop is 740 ms and after a comma the voice's own.  The agent measures with them (placed_measure) and dub_production writes them to voice.json, so the finish places the unit as the agent measured it.
+                "OMNIVOICE_ANCHOR_BLOCKS": "450", "OMNIVOICE_ANCHOR_RUN_ON_BELOW_MS": "300", "OMNIVOICE_CLAUSE_PAUSES": "0/740"}
 AGENT_BELOW_BAR = 2             # dub_production's exit code for "finished below the bar": the run still has a submission, not a failure
 HEARTBEAT_S = 30
 _JOB_ID = re.compile(r"^[0-9a-f]{8,32}$")
@@ -184,6 +187,10 @@ class Pipeline:
                 agent.append("--fresh")
             below = stage("agent", agent, ok_codes=(0, AGENT_BELOW_BAR)) == AGENT_BELOW_BAR
             stage("finish", [py, "-u", "-m", "mathula_tv.dub_finish", "--job", job, "--run", run])
+            stage("repair", [py, "-u", "-m", "mathula_tv.dub_hole_repair", "--job", job, "--run", run])          # one agent repair of the units that end short with the English still speaking, run over a join, or have a grammar finding the agent agrees with; the better of the two renders stays
+            kept = self.root / "working" / "jobs" / job / "output" / "repaired_run.txt"
+            if kept.is_file():
+                run = kept.read_text(encoding="utf-8").strip() or run                      # the run whose audio is in the output now: the next stage continues from it
             stage("reword", [py, "-u", "-m", "mathula_tv.dub_reword", "--job", job, "--run", run])          # one agent repair of the units still left with a swallowed syllable, then the finish again; nothing when none is
             out = self.root / "working" / "jobs" / job / "output"
             master = out / f"dubbed_master_{job}.mp4"
