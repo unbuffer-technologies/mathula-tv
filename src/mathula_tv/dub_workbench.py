@@ -1027,10 +1027,39 @@ class Workbench:
                                                   "the voice holds a comma for 0.3 to 0.45 s, so write that speaker's Zulu with commas only where the grammar needs them. Evidence of the speaker's character, never a pause to copy.")
         except Exception:                                             # noqa: BLE001 - an advisory view must never stop a clip from opening
             return
+        try:          # the inputs of OmniVoice's length formula (omnivoice_duration), so the agent works the length of a wording out itself: each speaker's reference clip and its pace
+            formula = self._length_formula_inputs()
+            if formula:
+                opened["length_formula"] = formula
+        except Exception:                                             # noqa: BLE001 - an advisory view must never stop a clip from opening
+            pass
         try:
             self._add_pace_audition(opened, clip_id)
         except Exception:                                             # noqa: BLE001 - an advisory view must never stop a clip from opening
             return
+
+    LENGTH_FORMULA_NOTE = ("The inputs of the length formula in your instructions (how the voice fixes a length), per speaker: the reference clip the voice is cloned from (its text, its seconds) and seconds_per_weight, the clip's pace. "
+                           "length of a text = weight(text) * seconds_per_weight, times (1 + speech_stretch_percent / 100) for the speech, then the short-output lift, the 0.93 factor and 0.2 s of padding as the instructions say; typical Zulu runs 0.9 weight a character. "
+                           "Work it out yourself for each wording, counting letters, spaces, punctuation marks and digits one by one: it is exact arithmetic, and a count that is off by a few percent moves a unit by seconds. A unit's reference can change if you choose another one (choose_reference): the pace then changes with it.")
+
+    def _length_formula_inputs(self) -> dict[str, Any] | None:
+        """Per speaker, the reference clip of that speaker's first window and its pace (seconds of speech per unit of text weight), the inputs of OmniVoice's length formula; None when the voice is not OmniVoice."""
+        backend = self.tts
+        if not hasattr(backend, "reference_for"):
+            return None
+        from . import omnivoice_duration as od
+        from .dub_fit import _group
+
+        speakers: dict[str, Any] = {}
+        for segment in sorted(self.segments, key=lambda x: int(x["start_ms"])):
+            who = str(segment.get("speaker_id") or "SPEAKER_00")
+            if who in speakers:
+                continue
+            group = _group(item_id="formula", speaker_id=who, start_ms=int(segment["start_ms"]), end_ms=int(segment["end_ms"]), source_text="")
+            reference = backend.reference_for(group, self.pronunciation_root)
+            speakers[who] = {"reference_text": reference.text, "reference_seconds": round(float(reference.seconds), 2), "reference_text_weight": round(od.weight(reference.text), 1),
+                             "seconds_per_weight": round(od.seconds_per_weight(reference.text, reference.seconds), 4), "speech_stretch_percent": float((getattr(backend, "speaker_pace", None) or {}).get(who) or 0.0)}
+        return {"speakers": speakers, "note": self.LENGTH_FORMULA_NOTE} if speakers else None
 
     def _add_pace_audition(self, opened: dict[str, Any], clip_id: str) -> None:
         """What the listener heard for each speaker's pace (pace_audition): for a speaker whose role in the context ledger names an auditioned person, the Zulu rate their audition kept and whether this
@@ -1846,15 +1875,12 @@ class Workbench:
             return None
 
     def _show_omnivoice_estimate(self, text: str, speaker_id: str, start_ms: int, end_ms: int, result: dict[str, Any]) -> None:
-        """Beside a real OmniVoice measurement, what the free estimate said, so the agent sees how far to trust it."""
+        """A real OmniVoice measurement is kept beside what the formula said (the pair calibrates check_texts and timeline_fit); the agent is not shown the estimate: it works the length out itself (open_clip: length_formula)."""
         raw = self._omnivoice_raw_ms(text, speaker_id, start_ms, end_ms)
         measured = int(result.get("measured_ms") or 0)
         if raw and measured > 0:
             calibration, _ = self._calibration_state()
             estimated = calibration.ms(raw)
-            result["estimated_ms"] = estimated
-            result["estimate_off_pct"] = round((estimated - measured) / measured * 100.0, 1)
-            result["uncorrected_estimate_ms"] = raw
             self._record_estimate_pair(raw, measured, job=self._job_key(), window_ms=int(end_ms) - int(start_ms), chars=len(str(text or "")), speaker=str(speaker_id or ""))
 
     def _learn_duration(self, text: str, voice_info: Any, result: dict[str, Any]) -> None:

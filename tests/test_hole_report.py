@@ -78,3 +78,22 @@ def test_the_service_places_the_blocks_of_a_unit_by_default() -> None:
     env = dub_service_mcp.STANDING_ENV
     assert env["OMNIVOICE_ANCHOR_BLOCKS"] == "450" and env["OMNIVOICE_ANCHOR_RUN_ON_BELOW_MS"] == "300" and env["OMNIVOICE_CLAUSE_PAUSES"] == "0/740"
     assert env["OMNIVOICE_SPAN_SENTENCES"] == "fill"
+
+
+def test_open_clip_gives_the_agent_each_speakers_reference_pace_to_work_lengths_out_with() -> None:
+    from types import SimpleNamespace
+
+    from mathula_tv import omnivoice_duration as od
+    from mathula_tv.dub_workbench import Workbench
+
+    bench = object.__new__(Workbench)
+    reference = SimpleNamespace(text="Nice to meet you.", seconds=1.6)
+    bench._tts = SimpleNamespace(default_voice="v", reference_for=lambda group, root: reference, speaker_pace={"SPEAKER_01": 15.0})
+    bench.pronunciation_root = None
+    bench.segments = [{"segment_id": "a", "speaker_id": "SPEAKER_00", "start_ms": 0, "end_ms": 3000}, {"segment_id": "b", "speaker_id": "SPEAKER_01", "start_ms": 3000, "end_ms": 6000},
+                      {"segment_id": "c", "speaker_id": "SPEAKER_00", "start_ms": 6000, "end_ms": 9000}]
+    found = bench._length_formula_inputs()
+    assert sorted(found["speakers"]) == ["SPEAKER_00", "SPEAKER_01"]
+    first = found["speakers"]["SPEAKER_00"]
+    assert first["seconds_per_weight"] == round(1.6 / od.weight("Nice to meet you."), 4) and first["speech_stretch_percent"] == 0.0
+    assert found["speakers"]["SPEAKER_01"]["speech_stretch_percent"] == 15.0 and "weight(text) * seconds_per_weight" in found["note"]

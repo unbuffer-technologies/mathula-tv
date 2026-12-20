@@ -135,7 +135,7 @@ def test_a_held_pause_in_the_text_becomes_silence_between_two_spans_and_the_free
     assert seconds > 0.9 and backend.client.calls == []
 
 
-def test_the_agent_estimates_with_the_omnivoice_formula_and_sees_it_beside_a_real_measurement():
+def test_the_workbench_estimates_with_the_omnivoice_formula_and_keeps_it_out_of_a_real_measurement():
     from types import SimpleNamespace
 
     from mathula_tv import omnivoice_calibration as cal
@@ -155,8 +155,7 @@ def test_the_agent_estimates_with_the_omnivoice_formula_and_sees_it_beside_a_rea
     assert far["band_pct"] == cal.BAND_LONG_PRIOR_PCT and far["estimated_gap_pct"] < -30 and "short of" in far["reading"]
     measured = {"measured_ms": 4200}
     bench._show_omnivoice_estimate("Sawubona", "SPEAKER_00", 0, 4100, measured)
-    assert measured["estimated_ms"] == round(corrected * 1000) and measured["uncorrected_estimate_ms"] == 4000
-    assert measured["estimate_off_pct"] == round((round(corrected * 1000) - 4200) / 4200 * 100, 1)
+    assert "estimated_ms" not in measured and "estimate_off_pct" not in measured and "uncorrected_estimate_ms" not in measured          # the agent works the length out itself: the estimate is no longer shown beside a measurement
     assert bench._learn_duration("Sawubona", None, {"measured_ms": 4200}) is None               # the Azure-fitted model is left alone when the voice is OmniVoice
 
 

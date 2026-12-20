@@ -274,13 +274,13 @@ def _names(tools):
 def test_with_the_tool_set_swapped_the_measurement_tools_are_not_offered_until_a_complete_submission_exists(tmp_path):
     from mathula_tv.dub_agent import DRAFT_PHASE_NOTE, MEASURE_TOOLS, REFINE_PHASE_NOTE
 
-    script = [_reply(calls=[_call("o", "open_clip", {"clip_id": "c1"})]), _reply(calls=[_call("e", "estimate_fit", {"requests": []})]), _reply(calls=[_call("s", "submit_dub", {"items": []})]),
+    script = [_reply(calls=[_call("o", "open_clip", {"clip_id": "c1"})]), _reply(calls=[_call("e", "timeline_fit", {"items": []})]), _reply(calls=[_call("s", "submit_dub", {"items": []})]),
               _reply(calls=[_call("m", "measure_tts", {"text": "x", "start_ms": 0, "end_ms": 1000})]), _reply(content="done")]
     summary, client, workbench = _run(tmp_path, script, breadth_first=True, stable_tools=False)          # the legacy mode: the declarations themselves change
     offered = [_names(t) for t in client.tools_seen]
     assert not (offered[0] & MEASURE_TOOLS) and not (offered[1] & MEASURE_TOOLS) and not (offered[2] & MEASURE_TOOLS)       # the draft phase: turns 1-3, before any submission
     assert MEASURE_TOOLS <= offered[3] and MEASURE_TOOLS <= offered[4]                                                      # the refine phase: offered from the turn after the first accepted submission
-    assert {"open_clip", "estimate_fit", "timeline_fit", "check_text", "submit_dub", "say_it"} <= offered[0]                # everything else stays: the free tools are exactly what the draft needs
+    assert {"open_clip", "timeline_fit", "check_text", "submit_dub", "say_it"} <= offered[0]                # everything else stays: the free tools are exactly what the draft needs
     saw = lambda turn, note: any(m.get("content") == note for m in client.seen[turn - 1] if m["role"] == "user")           # noqa: E731
     assert saw(1, DRAFT_PHASE_NOTE) and not saw(4, REFINE_PHASE_NOTE) is False and saw(4, REFINE_PHASE_NOTE)               # told on turn 1; told again that they are offered on turn 4
     assert summary["stop_reason"] == "agent_finished" and workbench.episode["submissions"] == 1
