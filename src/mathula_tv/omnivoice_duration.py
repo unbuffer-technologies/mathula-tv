@@ -6,9 +6,11 @@ divided by ``speed``.  Very short outputs are lifted by a power curve (under 50 
 So the pace of a cloned voice is the pace of its reference clip, and the natural length of a turn is a function of the Zulu text alone: the agent can
 try wordings against a window without synthesising any of them.
 
-Checked on six real runs (one unit of 24-40 s, two of about 2 s): -9% to +5% of the length OmniVoice actually gave.  The frame rate (25 fps) and the
-curve's exponent (1/3) are assumptions taken from reading the source, not fitted to a large set; treat the error band as unproven until the whole-dub
-report's predicted-vs-spoken column has been read on all units.
+Checked on six real runs (one unit of 24-40 s, two of about 2 s): -9% to +5% of the length OmniVoice actually gave.  Read against the OmniVoice source (k2-fsa/OmniVoice, omnivoice/utils/duration.py and models/omnivoice.py) on 2026-12-20:
+the character weights, the short-output lift (below 50 tokens, boost_strength 3, so the exponent 1/3), the 0.1 s of padding at each end, the division by speed and the final full stop
+the model adds to the reference text when it has none are confirmed (the last is not applied here: under 0.5 % of the reference weight).  The frame rate comes from the audio tokenizer's config
+(25 fps is consistent with its 24000 Hz and 960-sample step; the config value itself was not read).  The formula fixes the length of a whole generation (lead sentence, sentence,
+next sentence's first word); where the sentence falls inside it and which draw ships are the voice's, so the error band of a unit of several sentences stays wider than the formula's.
 """
 from __future__ import annotations
 
