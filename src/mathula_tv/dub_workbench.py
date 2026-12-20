@@ -20,6 +20,7 @@ from typing import Any, Callable
 
 from .atomic_io import atomic_write_json, read_json
 from .dub_fit import measure_text_fit
+from .placed_view import NOTE as PLACED_VIEW_NOTE
 from .voice_limits import MURMUR_NOTE, murmurs
 from .dub_submission import score_submission_dir, validate_submission, write_submission
 from .episode_scoring import (
@@ -289,6 +290,8 @@ class Workbench:
     def tts(self) -> Any:
         if self._tts is None:
             self._tts = self._tts_factory()
+            if hasattr(self._tts, "placed_measure") and os.environ.get("MATHULA_PLACED_MEASURE", "1") != "0":          # what the agent measures is laid out as the render lays it (omnivoice_tts._place_blocks): its lengths are the ones the units will have
+                self._tts.placed_measure = True
         return self._tts
 
     def _episode(self) -> dict[str, Any]:
@@ -332,6 +335,44 @@ class Workbench:
             return None
         rows = [{"n": x["n"], "chars": x["chars"], "dub_s": x["dub_s"], "at_s": x["start_s"], "source_s": x.get("source_s"), "source_at_s": x.get("source_start_s"), "starts": x["text"][:28]} for x in sentences]
         return {"sentences": rows, "note": Workbench.SENTENCE_TIMING_NOTE}
+
+    def _placed_view(self, audio_path: Any, item_id: Any, speaker_id: Any, start_ms: Any, end_ms: Any) -> dict[str, Any] | None:
+        """A measured unit as the render lays it out (placed_view): the unit's sentences moved to where the English phrases they answer begin (block_sync.retime, the render's own step, which the measured length
+        does not include), with the silence after each sentence and how much of it is over English speech.  Free, from the audio the unit was measured on and the word times written beside it; None when the voice
+        does not anchor blocks, the unit has one sentence and nothing to say, or anything cannot be read (off with MATHULA_PLACED_VIEW=0).  Shown, never decided on."""
+        backend = getattr(self, "tts", None)
+        if os.environ.get("MATHULA_PLACED_VIEW", "1") == "0" or not audio_path or backend is None or not getattr(backend, "anchor_blocks", None) or not hasattr(backend, "block_targets"):
+            return None
+        try:
+            import soundfile as sf
+
+            from . import block_sync, placed_view
+            from . import speech_density as sd
+            from .comma_check import _window
+            from .dub_fit import _group
+
+            manifest = json.loads(Path(str(audio_path)).with_suffix(".omnivoice.json").read_text(encoding="utf-8"))
+            words = (manifest.get("natural") or {}).get("words") or []
+            spans = [str(s) for s in manifest.get("spans") or []]
+            if not words or not spans:
+                return None
+            start, end = int(start_ms), int(end_ms)
+            audio, rate = sf.read(str(audio_path), dtype="float32")
+            if getattr(audio, "ndim", 1) > 1:
+                audio = audio[:, 0]
+            moved, changes, targets = words, [0.0] * max(len(spans) - 1, 0), []
+            if len(spans) > 1:
+                group = _group(item_id=str(item_id or "measure"), speaker_id=str(speaker_id or "SPEAKER_00"), start_ms=start, end_ms=end, source_text="")
+                targets, room = backend.block_targets(group, spans, self.pronunciation_root)
+                if any(t is not None for t in targets):
+                    audio, moved, changes = block_sync.retime(audio, rate, words, targets, room, floor_s=backend.anchor_blocks / 1000.0)
+            english = _window(backend.bank_for(self.pronunciation_root).refined_words(), start, end)
+            found = placed_view.view(moved, spans, changes, targets, english, end / 1000.0, sd.text_syllables(" ".join(spans)))
+            if found is not None:
+                found["placed_length_ms"] = int(round(len(audio) / rate * 1000))
+            return found
+        except Exception:  # noqa: BLE001 - a display: never a failed measurement
+            return None
 
     @staticmethod
     def _density_check(audio_path: Any, measured_ms: Any, english: Any = None) -> dict[str, Any] | None:
@@ -1988,7 +2029,20 @@ class Workbench:
             return out
 
         with ThreadPoolExecutor(max_workers=min(6, len(requests))) as pool:
-            results = [self._present(r, start_ms=request["start_ms"]) for request, r in zip(requests, pool.map(_one, requests))]
+            measured = list(pool.map(_one, requests))
+        placed = [self._placed_view(r.get("audio_path"), request.get("item_id"), request.get("speaker_id"), request["start_ms"], request["end_ms"]) for request, r in zip(requests, measured)]          # before _present takes the audio's path out
+        results = [self._present(r, start_ms=request["start_ms"]) for request, r in zip(requests, measured)]
+        for result, view in zip(results, placed):
+            if not view:
+                continue
+            result["placed_dead_air_s"] = view["dead_air_total_s"]          # 0.0 says it was looked at: the unit's silences over the speaker's talking, as the render lays the unit out
+            if view.get("dead_air"):
+                if self.__dict__.get("_placed_note_given"):
+                    view.pop("note", None)
+                else:
+                    self.__dict__["_placed_note_given"] = True
+                    view["note"] = PLACED_VIEW_NOTE
+                result["placed_sentences"] = view
         for request, result in zip(requests, results):
             result.update(length_gap(request["text"], result))
             self._add_fit_hint(result)
@@ -2018,7 +2072,7 @@ class Workbench:
                 continue
             position, unit = by_id[key]
             following = ordered[position + 1] if position + 1 < len(ordered) else None
-            requests.append({"text": text, "start_ms": int(unit["start_ms"]), "end_ms": int(unit["end_ms"]),
+            requests.append({"item_id": key, "text": text, "start_ms": int(unit["start_ms"]), "end_ms": int(unit["end_ms"]),
                              "next_start_ms": int(following["start_ms"]) if following else None, "speaker_id": unit.get("speaker_id") or "SPEAKER_00",
                              "source_text": " ".join(english.get(str(x), "") for x in unit.get("source_segment_ids") or [])})
             labels.append(key)
@@ -2496,6 +2550,7 @@ class Workbench:
             "text_checks": self._text_checks(items, segments),
             "spoken_form_gaps": self._spoken_form_gaps(items),
             "sentence_timing": self._sentence_timing(items, card),
+            "placed_dead_air": self._placed_dead_air(items, card),
             "speech_density": self._speech_density(items, card),
             "english_left_out": self._english_left_out_units(items, card),
             "left_out_literals": self._left_out_literals(card),
@@ -2799,6 +2854,61 @@ class Workbench:
             return check(items, card, self._source_word_timings(self._episode()["clip_id"]), speaker_rates(card), self._word_aligner())
         except Exception:                                             # noqa: BLE001 - an advisory view must never fail a submission
             return []
+
+    PHRASE_PLAN_UNITS = 14
+
+    def phrase_plan(self, item_ids: list[str] | None = None, segment_ids: list[str] | None = None) -> dict[str, Any]:
+        """Free (no TTS): the English of each unit's window as phrase blocks (phrase_plan): the seconds the speaker takes over each, the pause he takes after it and the syllables the voice speaks in that time at this
+        unit's pace.  The units are those of your current submission (item_ids), the source segments (segment_ids), or every segment.  Shown to write to, never a gate."""
+        from . import phrase_plan as pp
+        from .comma_check import _window
+
+        backend = getattr(self, "tts", None)
+        if backend is None or not hasattr(backend, "bank_for"):
+            return {"error": "this voice has no word times to read the English phrases from"}
+        try:
+            refined = backend.bank_for(self.pronunciation_root).refined_words()
+        except Exception as exc:  # noqa: BLE001 - a plan is a help: the error is the answer
+            return {"error": f"no word times for this clip ({type(exc).__name__})"}
+        windows: list[tuple[str, str, int, int]] = []
+        if item_ids:
+            for item in self.last_items:
+                if str(item.get("item_id")) in {str(i) for i in item_ids}:
+                    windows.append((str(item["item_id"]), str(item.get("speaker_id") or "SPEAKER_00"), int(item["start_ms"]), int(item["end_ms"])))
+        else:
+            wanted = {str(i) for i in segment_ids or []}
+            for s in self.segments:
+                if not wanted or str(s["segment_id"]) in wanted:
+                    windows.append((str(s["segment_id"]), str(s.get("speaker_id") or "SPEAKER_00"), int(s["start_ms"]), int(s["end_ms"])))
+        units: list[dict[str, Any]] = []
+        for name, speaker, start, end in windows[: self.PHRASE_PLAN_UNITS]:
+            words = _window(refined, start, end)
+            pace = (self._segment_pace({"start_ms": start, "end_ms": end, "speaker_id": speaker}) or {}).get("voice_syllables_per_s") or 5.8
+            found = pp.blocks(words, float(pace), window_end_s=end / 1000.0) if words else []
+            if not found:
+                continue
+            units.append({("item_id" if item_ids else "segment_id"): name, "speaker_id": speaker, "window_s": round((end - start) / 1000.0, 1), "voice_syllables_per_s": round(float(pace), 1), "blocks": found,
+                          "syllables_about_total": sum(b["syllables_about"] for b in found)})
+        return {"units": units, "note": pp.NOTE, **({"more_units_not_shown": len(windows) - self.PHRASE_PLAN_UNITS} if len(windows) > self.PHRASE_PLAN_UNITS else {})}
+
+    PLACED_UNITS_SHOWN = 10
+
+    def _placed_dead_air(self, items: list[dict[str, Any]], card: dict[str, Any]) -> list[dict[str, Any]]:
+        """The units of this submission whose sentences, laid out as the render will lay them (placed_view), leave a silence over the English speaker's talking: where, how long, what he says there and the
+        syllables to add to the sentence before it.  On every submit, free, never a gate; off with MATHULA_PLACED_VIEW=0."""
+        out: list[dict[str, Any]] = []
+        try:
+            for item in items:
+                path = (card.get("audio_paths") or {}).get(str(item.get("item_id")))
+                if not path:
+                    continue
+                found = self._placed_view(path, item.get("item_id"), item.get("speaker_id"), item.get("start_ms"), item.get("end_ms"))
+                if found and found.get("dead_air"):
+                    out.append({"unit": str(item.get("item_id")), "dead_air_total_s": found["dead_air_total_s"], "dead_air": found["dead_air"], "placed_length_ms": found.get("placed_length_ms")})
+        except Exception:  # noqa: BLE001 - an advisory view must never fail a submission
+            return out
+        out.sort(key=lambda e: -float(e["dead_air_total_s"]))
+        return out[:self.PLACED_UNITS_SHOWN]
 
     def _speech_density(self, items: list[dict[str, Any]], card: dict[str, Any]) -> list[dict[str, Any]]:
         """The units of this submission with a stretch packed well above real spoken Zulu (speech_density), read from the audio each unit was measured on.  On every submit, free, never a gate."""

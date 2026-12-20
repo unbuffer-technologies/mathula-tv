@@ -564,7 +564,7 @@ class Console:
     # -- draws: which draw of a sentence the listener approves --------------------------------------------------------------------------------
     DRAWS_PER_DAY = int(os.environ.get("MATHULA_DRAWS_PER_DAY") or 80)          # new draws a day (a run raises it for itself with MATHULA_DRAWS_PER_DAY; the default is the owner's guard): each is a real synthesis of up to three sentences on the GPU
 
-    def _run_voice(self, job: str, run: str) -> dict[str, Any] | None:
+    def _run_voice(self, job: str, run: str, unit_id: Any = None) -> dict[str, Any] | None:
         """The voice settings a run asks for (``experience/runs/<run>/<clip>/voice.json``): {"generation": {"position_temperature": 1.0}} for the model's decoding settings and/or
         {"span_sentences": 2} (or "fill") for how many sentences one generation speaks; None for the defaults.  An experiment is a run of the same text with one setting changed, so that the Studio can play it
         beside the others."""
@@ -581,8 +581,22 @@ class Console:
             voice["span_sentences"] = per_span
         elif per_span == "fill":
             voice["span_sentences"] = 99          # omnivoice_tts.FILL_SENTENCES: as many sentences as fit the time budget
+        by_unit = data.get("span_sentences_units")          # {"unit-00001": 1}: a unit that is spoken another way than the run (job 66b33a83: the first unit one sentence at a time, the question rising, the rest in fill)
+        if unit_id is not None and isinstance(by_unit, dict) and str(unit_id) in by_unit:
+            own = by_unit[str(unit_id)]
+            if own == "fill":
+                voice["span_sentences"] = 99
+            elif isinstance(own, int) and not isinstance(own, bool) and 1 <= own <= 4:
+                voice["span_sentences"] = own
         if data.get("follow_word") is False:
             voice["follow_word"] = False
+        if data.get("no_follow_cut") is True:          # a span a ~pauseN cut out of a sentence has no follow word (omnivoice_tts no_follow_cut)
+            voice["no_follow_cut"] = True
+        marks = data.get("no_follow_after")          # ".?": a sentence that ends with one of these marks is spoken with no follow word (omnivoice_tts no_follow_after); "..." keeps its follow word
+        if isinstance(marks, str) and marks and all(m in ".?!" for m in marks):
+            voice["no_follow_after"] = marks
+        if data.get("question_follow") is False:          # a sentence that ends with "?" is spoken with no follow word, and a fill cluster ends at it (omnivoice_tts question_follow)
+            voice["question_follow"] = False
         quiet = data.get("no_pace_ceiling_speakers")          # the speakers whose units the voice draws with no pace ceiling (see _studio_make): a run's own measurement of how they are to be paced
         if isinstance(quiet, list) and quiet and all(isinstance(x, str) for x in quiet):
             voice["no_pace_ceiling_speakers"] = sorted(quiet)
@@ -601,6 +615,9 @@ class Console:
         anchor = data.get("anchor_blocks")          # {"floor_ms": 450}: the blocks of a unit are placed where the English phrases begin (block_sync), no join shorter than this
         if isinstance(anchor, dict) and isinstance(anchor.get("floor_ms"), int) and not isinstance(anchor.get("floor_ms"), bool) and 100 <= anchor["floor_ms"] <= 1000:
             voice["anchor_blocks"] = {"floor_ms": int(anchor["floor_ms"])}
+            run_on = anchor.get("run_on_below_ms")          # 300: a sentence whose English phrase follows a silence shorter than this follows the one before at once (block_sync.RUN_ON)
+            if isinstance(run_on, int) and not isinstance(run_on, bool) and 100 <= run_on <= 1500:
+                voice["anchor_blocks"]["run_on_below_ms"] = run_on
         if data.get("phrase_pairs") is True:          # the listener's pairing of the dub's sentences with the English phrases (phrase_pairs.py) places the blocks the aligned words cannot
             voice["phrase_pairs"] = True
         match = data.get("primer_syllables")
@@ -649,6 +666,9 @@ class Console:
             copy.generation = dict(voice["generation"]) if voice.get("generation") else None          # on top of the client's own defaults (64 steps)
             copy.span_sentences = int(voice.get("span_sentences") or 1)
             copy.follow_word = voice.get("follow_word") is not False
+            copy.no_follow_after = str(voice.get("no_follow_after") or "")
+            copy.no_follow_cut = voice.get("no_follow_cut") is True
+            copy.question_follow = voice.get("question_follow") is not False
             copy.splice_names = voice.get("splice_names") is not False
             copy.match_primer_syllables = float(voice.get("primer_syllables") or 0.0)
             copy.pin_to_reference = voice.get("pin_to_reference") is True
@@ -672,6 +692,7 @@ class Console:
                 copy.speaker_pace = dict(voice["pace_percent_speakers"])
             if isinstance(voice.get("anchor_blocks"), dict):
                 copy.anchor_blocks = int(voice["anchor_blocks"]["floor_ms"])
+                copy.anchor_run_on_ms = voice["anchor_blocks"].get("run_on_below_ms")
             copy.phrase_pairs = voice.get("phrase_pairs") is True
             if isinstance(voice.get("clause_pauses"), dict):
                 copy.clause_pauses = (int(voice["clause_pauses"]["comma"]), int(voice["clause_pauses"]["stop"]))
@@ -707,7 +728,7 @@ class Console:
         item = items[unit]
         store = self._store()
         corpus = Path(store.root) / "corpus" / job[:8]
-        backend = self._omni_with(self._run_voice(job, run))
+        backend = self._omni_with(self._run_voice(job, run, item.get("item_id")))
         try:
             from .dub_pronunciation import register_clip_pronunciation
 
@@ -1018,9 +1039,9 @@ class Console:
             if any(seed is not None for seed in seeds):          # a draw kept as its seed is another sentence than the same retake: the audio kept for the unit must not be the one made without it
                 retakes = [f"{retake}/seed{seed}" if seed is not None else retake for retake, seed in zip(retakes, seeds)]
             pins = [draws.take_for(store, text, ref.start_s, ref.end_s) for text in spans]
-            generation = self._run_voice(job, run)
+            generation = self._run_voice(job, run, group.get("group_id") or group.get("item_id"))
             steps = json.dumps(getattr(getattr(self._omni(), "client", None), "default_generation", None), sort_keys=True)
-            name = hashlib.sha256((f"studio2|level1|tone{room_tone.VERSION}|steps{steps}|{job}|{index}|{spans}|{retakes}|{pins}|{ref.start_s:.2f}-{ref.end_s:.2f}|lead={prior}" + (f"|voice={json.dumps(generation, sort_keys=True)}" if generation else "") + ("|names-from-primed-sentence-longest-name-picked-stretch-guard-by-word-prefixed-words-whole-word-glued-in-sentence-spaced-in-primed-trailing-follow-connector-names-restored-everywhere-mixed-in-at-quiet-points-synced-clear-of-the-name-clarity-draws-commits-found-by-clip-edges-letters-must-agree-primer-cut-by-aligner-each-name-primed-alone-figures-primed-unheard-sayings-respelled-leaked-onset-trimmed-tail-cut-from-the-signal-room-tone-between-units-stray-sounds-removed-reference-by-fidelity-per-unit-option-pace-from-match-reference-old-score-slowest-above-12-slack-in-pauses-vowel-initial-next-word-is-not-the-follow-word-breath-after-the-last-word-is-cut-take-chosen-without-holes-in-words-reference-is-the-best-clip-under-the-pace-ceiling-a-zulu-word-does-not-take-a-restored-name-by-a-lowered-bar-names-are-the-english-phases-list" if generation and generation.get("span_sentences") else "") + ("|title-with-any-glued-prefix-is-written-out-v1" if generation and generation.get("span_sentences") and abbreviations.glued_titles(" ".join(spans)) else "") + ("|name-with-its-figure-is-written-out-v1" if generation and generation.get("span_sentences") and abbreviations.name_figures(" ".join(spans)) else "") + ("|figures-in-plain-english-v1" if generation and generation.get("span_sentences") and re.search(r"\d", " ".join(spans)) else "") + ("|english-months-are-not-primed-as-names-v1" if generation and generation.get("span_sentences") and re.search(r"(?i)\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\b", " ".join(spans)) else "") + ("|a-year-after-a-month-is-spoken-in-groups-v1" if generation and generation.get("span_sentences") and abbreviations.bare_figures(" ".join(spans)) else "") + ("|a-swallowed-doubled-syllable-is-mended-by-more-takes-v1" if generation and generation.get("span_sentences") and any(draw_defects.doubled_syllable_word(w) for w in " ".join(spans).split()) else "") + (f"|spoken-spellings-v1={json.dumps(spelling_state, sort_keys=True)}" if generation and generation.get("span_sentences") and (spelling_state := omnivoice_tts.respelling_state(" ".join(spans))) else "") + ("|an-acronym-said-as-a-word-is-written-in-title-case-v1" if generation and generation.get("span_sentences") and omnivoice_tts.word_case_acronyms(" ".join(spans)) != " ".join(spans) else "") + ("|a-capital-i-prefix-is-written-in-lower-case-v1" if generation and generation.get("span_sentences") and re.search(r"\bI-[A-Za-z]", " ".join(spans)) else "") + ("|a-three-letter-english-word-after-a-prefix-is-primed-v2" if generation and generation.get("span_sentences") and re.search(r"[A-Za-z]+-[a-z]{3}(?![A-Za-z])", " ".join(spans)) else "") + ("|takes-with-a-splice-gap-lose-and-an-end-click-is-dropped-v2" if generation and generation.get("span_sentences") else "") + ("|a-name-ends-into-the-hosts-pause-v1" if generation and generation.get("span_sentences") else "") + ("|a-break-in-a-word-is-mended-by-more-takes-and-picked-before-the-splice-marks-and-a-closure-inside-the-last-word-is-not-its-pause-v2" if generation and generation.get("span_sentences") else "") + ("|name-heard-as-two-words-is-restored-whole-v1" if generation and self._absorbed_name(generation, corpus, group) else "") + ("|a-hole-of-silence-inside-a-word-is-cut-to-a-closure-the-take-is-picked-before-it-v2" if getattr(self._omni(), "close_word_holes", False) else "") + ("|the-voices-pause-at-a-comma-is-lengthened-to-the-speakers-hold-v28-held-opener-gets-an-exclamation-mark" if generation and generation.get("anchor_blocks") else "") + self._pace_tag() + self._stretch_tag(group) + (("|phrase-pairs-" + phrase_pairs.stamp(corpus)) if generation and generation.get("phrase_pairs") else "")).encode("utf-8")).hexdigest()[:32]          # a cluster's names are taken from the primed sentence and put in (omnivoice_tts speak)
+            name = hashlib.sha256((f"studio2|level1|tone{room_tone.VERSION}|steps{steps}|{job}|{index}|{spans}|{retakes}|{pins}|{ref.start_s:.2f}-{ref.end_s:.2f}|lead={prior}|endbreath9|cut2" + (f"|runon{generation['anchor_blocks']['run_on_below_ms']}" if isinstance(generation, dict) and isinstance(generation.get("anchor_blocks"), dict) and generation["anchor_blocks"].get("run_on_below_ms") else "") + ("|money2" if any(re.search(r"(?<![\d,.])[1-9][0-9]{2}(?![\d,.])", text) for text in spans) else "") + (f"|voice={json.dumps(generation, sort_keys=True)}" if generation else "") + ("|names-from-primed-sentence-longest-name-picked-stretch-guard-by-word-prefixed-words-whole-word-glued-in-sentence-spaced-in-primed-trailing-follow-connector-names-restored-everywhere-mixed-in-at-quiet-points-synced-clear-of-the-name-clarity-draws-commits-found-by-clip-edges-letters-must-agree-primer-cut-by-aligner-each-name-primed-alone-figures-primed-unheard-sayings-respelled-leaked-onset-trimmed-tail-cut-from-the-signal-room-tone-between-units-stray-sounds-removed-reference-by-fidelity-per-unit-option-pace-from-match-reference-old-score-slowest-above-12-slack-in-pauses-vowel-initial-next-word-is-not-the-follow-word-breath-after-the-last-word-is-cut-take-chosen-without-holes-in-words-reference-is-the-best-clip-under-the-pace-ceiling-a-zulu-word-does-not-take-a-restored-name-by-a-lowered-bar-names-are-the-english-phases-list" if generation and generation.get("span_sentences") else "") + ("|title-with-any-glued-prefix-is-written-out-v1" if generation and generation.get("span_sentences") and abbreviations.glued_titles(" ".join(spans)) else "") + ("|name-with-its-figure-is-written-out-v1" if generation and generation.get("span_sentences") and abbreviations.name_figures(" ".join(spans)) else "") + ("|figures-in-plain-english-v1" if generation and generation.get("span_sentences") and re.search(r"\d", " ".join(spans)) else "") + ("|english-months-are-not-primed-as-names-v1" if generation and generation.get("span_sentences") and re.search(r"(?i)\b(?:january|february|march|april|may|june|july|august|september|october|november|december)\b", " ".join(spans)) else "") + ("|a-year-after-a-month-is-spoken-in-groups-v1" if generation and generation.get("span_sentences") and abbreviations.bare_figures(" ".join(spans)) else "") + ("|a-swallowed-doubled-syllable-is-mended-by-more-takes-v1" if generation and generation.get("span_sentences") and any(draw_defects.doubled_syllable_word(w) for w in " ".join(spans).split()) else "") + (f"|spoken-spellings-v1={json.dumps(spelling_state, sort_keys=True)}" if generation and generation.get("span_sentences") and (spelling_state := omnivoice_tts.respelling_state(" ".join(spans))) else "") + ("|an-acronym-said-as-a-word-is-written-in-title-case-v1" if generation and generation.get("span_sentences") and omnivoice_tts.word_case_acronyms(" ".join(spans)) != " ".join(spans) else "") + ("|a-capital-i-prefix-is-written-in-lower-case-v1" if generation and generation.get("span_sentences") and re.search(r"\bI-[A-Za-z]", " ".join(spans)) else "") + ("|a-three-letter-english-word-after-a-prefix-is-primed-v2" if generation and generation.get("span_sentences") and re.search(r"[A-Za-z]+-[a-z]{3}(?![A-Za-z])", " ".join(spans)) else "") + ("|takes-with-a-splice-gap-lose-and-an-end-click-is-dropped-v2" if generation and generation.get("span_sentences") else "") + ("|a-name-ends-into-the-hosts-pause-v1" if generation and generation.get("span_sentences") else "") + ("|a-break-in-a-word-is-mended-by-more-takes-and-picked-before-the-splice-marks-and-a-closure-inside-the-last-word-is-not-its-pause-v2" if generation and generation.get("span_sentences") else "") + ("|name-heard-as-two-words-is-restored-whole-v1" if generation and self._absorbed_name(generation, corpus, group) else "") + ("|a-hole-of-silence-inside-a-word-is-cut-to-a-closure-the-take-is-picked-before-it-v2" if getattr(self._omni(), "close_word_holes", False) else "") + ("|the-voices-pause-at-a-comma-is-lengthened-to-the-speakers-hold-v28-held-opener-gets-an-exclamation-mark" if generation and generation.get("anchor_blocks") else "") + self._pace_tag() + self._stretch_tag(group) + (("|phrase-pairs-" + phrase_pairs.stamp(corpus)) if generation and generation.get("phrase_pairs") else "")).encode("utf-8")).hexdigest()[:32]          # a cluster's names are taken from the primed sentence and put in (omnivoice_tts speak)
             self._lead_ins = getattr(self, "_lead_ins", {})
             self._lead_ins[name] = prior
             prepared.append((name, corpus, group, spans, gaps, pins, store, ref, generation))
@@ -1106,7 +1127,7 @@ class Console:
                                   "primed": [[{"url": f"/audio/{x['file']}", "text": x["text"], "names": x.get("names") or [], "stretched": bool(x.get("stretched"))} for x in ((data.get("primed") or {}).get(str(k)) or {}).get(str(t), [])] for t in range(3)],
                                   "marked": pins[k] is not None,
                                   "start": words[0]["start"] if words else offset, "end": words[-1]["end"] if words else offset})
-        key = hashlib.sha256(("|".join(p[0] for p in prepared) + "|speech-level-matched-v3-quiet-stretches|first-word-at-window-start|begins-where-the-speakers-mouth-does-v2-opener-before-the-window|room-tone-under-fades-v1|unit-waits-for-the-speakers-last-unit-v1|" + room_tone.FLOOR_TAG).encode("utf-8")).hexdigest()[:32]
+        key = hashlib.sha256(("|".join(p[0] for p in prepared) + "|speech-level-matched-v3-quiet-stretches|first-word-at-window-start|begins-where-the-speakers-mouth-does-v2-opener-before-the-window|room-tone-under-fades-v1|unit-waits-for-the-speakers-last-unit-v1|" + room_tone.FLOOR_TAG + ("" if room_tone.MIN_DELTA_DB == 40.0 else f"|bed{room_tone.MIN_DELTA_DB:g}")).encode("utf-8")).hexdigest()[:32]
         target = self.audio_dir / f"{key}.wav"
         if not target.is_file():
             leveled = speech_level.match([a for _, a in pieces], rate)          # every unit at one speech level: a quiet reference clip no longer makes a quiet voice
@@ -1144,12 +1165,26 @@ class Console:
             if aligner is None:
                 return audio, []
             found = aligner(text, audio, rate)
+            if os.environ.get("MATHULA_DEBUG_STRAYS"):
+                print(f"[strays] aligned {len(found) if isinstance(found, list) else found!r} of {len(text.split())} words, {len(audio) / rate:.1f} s: {text[:60]!r}", flush=True)
             if not isinstance(found, list) or len(found) != len(text.split()):
                 return audio, []
-            ranges = vt.find_stray_sounds(audio, rate, [(float(w["start"]), float(w["end"])) for w in found if w])
-            if not ranges:
+            word_spans = [(float(w["start"]), float(w["end"])) for w in found if w]
+            ranges = vt.find_stray_sounds(audio, rate, word_spans)
+            if os.environ.get("OMNIVOICE_END_BREATH_CUT", "1").strip().lower() not in {"0", "false", "no", "off"}:          # the soft exhale after a word that is not a word's tail (job 66b33a83 0:12)
+                breaths = vt.find_breaths(audio, rate, word_spans)
+                if os.environ.get("MATHULA_DEBUG_STRAYS"):
+                    words = text.split()
+                    for a, b in breaths:
+                        before = max((k for k, (ws, we) in enumerate(word_spans) if we <= a / rate + 0.005), default=None)
+                        after = next((k for k, (ws, we) in enumerate(word_spans) if ws >= b / rate - 0.005), None)
+                        print(f"[strays] breath {a / rate:.2f}-{b / rate:.2f} s after {words[before] if before is not None else None!r} (ends {word_spans[before][1] if before is not None else None}) before {words[after] if after is not None else None!r} (starts {word_spans[after][0] if after is not None else None})", flush=True)
+            else:
+                breaths = []
+            if not ranges and not breaths:
                 return audio, []
-            return vt.quiet_over(audio, rate, ranges), [{"at_s": round(a / rate, 2), "length_s": round((b - a) / rate, 2)} for a, b in ranges]
+            cleaned = vt.silence_over(vt.quiet_over(audio, rate, ranges) if ranges else audio, rate, breaths) if breaths else vt.quiet_over(audio, rate, ranges)          # a stray sound is replaced by the quiet around it; a breath goes to silence, and the room tone fills it
+            return cleaned, [{"at_s": round(a / rate, 2), "length_s": round((b - a) / rate, 2)} for a, b in sorted(set(ranges) | set(breaths))]
         except Exception:                                                  # noqa: BLE001 - a repair is an improvement, never a reason the unit cannot be made
             return audio, []
 

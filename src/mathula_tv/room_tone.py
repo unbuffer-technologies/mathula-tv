@@ -6,6 +6,7 @@ quietest second, not digital silence) and fills the joins with it at the level t
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -15,7 +16,7 @@ import soundfile as sf
 RATE = 24000
 TONE_S = 1.0                 # the length of the sample of floor that is looped
 FRAME_S = 0.05
-MIN_DELTA_DB = 40.0          # the floor is at least this far under the speech (a noisier source is not copied hiss for hiss; 2c3d4824's floor was a murmur 30 dB under, heard as a mumble coming and going)
+MIN_DELTA_DB = float(os.environ.get("MATHULA_ROOM_TONE_MIN_DELTA") or 40.0)          # 40 unless a run is made to try the source's own distance (job 66b33a83, 2026-12-19: its pauses sit 25 dB under its speech, the dub's gaps 32); the floor is at least this far under the speech (a noisier source is not copied hiss for hiss; 2c3d4824's floor was a murmur 30 dB under, heard as a mumble coming and going)
 MAX_DELTA_DB = 60.0          # and never so far under that it is just zero again
 FADE_S = 0.03
 STEADY_WINDOWS_S = (1.0, 0.6, 0.4)   # a steady stretch this long is looped; a source that is never steady for a whole second may still have a steady 0.6 s (the flat floor after a breath)

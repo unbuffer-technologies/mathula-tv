@@ -20,15 +20,18 @@ from typing import Any, Callable, Mapping, Sequence
 import numpy as np
 
 MAX_GAP_S = 1.4                 # no silence at a join is made longer than this: a longer hole is heard as the speaker stopping
+RUN_ON = -1.0                   # a join's target when the English speaker does not pause at the point it answers: the next block follows at once (RUN_ON_S) instead of waiting there (a hole while he talks)
+RUN_ON_S = 0.25                 # the silence of such a join: the voice's own breath between two sentences
 TAIL_ALLOWED_S = 0.2            # the last block may end this long after the window (the next unit starts at its own first word)
 SILENT = 0.008                  # peak amplitude under which the middle of a join counts as silence (so that cutting there removes no sound)
 KEEP_EDGE_S = 0.02              # the part of a join next to speech that is never cut
 
 
-def boundary_targets(spans: Sequence[str], inside: Sequence[Mapping[str, Any]], aligner: Callable[..., Any] | None) -> list[float | None]:
+def boundary_targets(spans: Sequence[str], inside: Sequence[Mapping[str, Any]], aligner: Callable[..., Any] | None, run_on_below_s: float | None = None) -> list[float | None]:
     """For each join between consecutive ``spans``, the seconds after the speaker's first word at which the English phrase answering the next span begins; None where the words give no anchor.
 
-    ``inside`` are the English words of the unit's window (``text``, ``start``, ``end`` in seconds)."""
+    ``inside`` are the English words of the unit's window (``text``, ``start``, ``end`` in seconds).  With ``run_on_below_s`` a join whose English phrase begins after a silence shorter than that (he
+    does not pause there) is RUN_ON instead: the dub does not hold the next sentence for a phrase that follows his last word at once."""
     from .comma_check import NEAR_CHARS, NEAR_FRACTION, _place_in_zulu
 
     joins = len(spans) - 1
@@ -69,14 +72,45 @@ def boundary_targets(spans: Sequence[str], inside: Sequence[Mapping[str, Any]], 
             best[nearest] = (score, k)
     out: list[float | None] = []
     for entry in best:
-        out.append(None if entry is None else round(float(english[entry[1] + 1]["start"]) - first, 3))
+        if entry is None:
+            out.append(None)
+        elif run_on_below_s is not None and float(english[entry[1] + 1]["start"]) - float(english[entry[1]]["end"]) < run_on_below_s:
+            out.append(RUN_ON)
+        else:
+            out.append(round(float(english[entry[1] + 1]["start"]) - first, 3))
     for i in range(1, len(out)):          # the phrases come in order: a join whose target is not after the one before it has no usable anchor
-        if out[i] is not None and out[i - 1] is not None and out[i] <= out[i - 1]:
+        if out[i] is not None and out[i - 1] is not None and out[i] != RUN_ON and out[i - 1] != RUN_ON and out[i] <= out[i - 1]:
             out[i] = None
     return out
 
 
-def retime(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]], targets: Sequence[float | None], room_s: float, *, floor_s: float = 0.45) -> tuple[np.ndarray, list[dict[str, Any]], list[float]]:
+SILENT_MARGIN_S = 0.01          # next to a sound inside a join the cut keeps this much of the silent stretch
+
+
+def _silent_stretch(audio: np.ndarray, rate: int, lo: int, hi: int) -> tuple[int, int] | None:
+    """The longest stretch (start, end in samples) of ``audio[lo:hi]`` whose 5 ms frames all peak under SILENT * 4, or None where there is none."""
+    if hi <= lo:
+        return None
+    frame = max(1, int(rate * 0.005))
+    best: tuple[int, int] | None = None
+    start: int | None = None
+    position = lo
+    while position < hi:
+        end = min(hi, position + frame)
+        quiet = float(np.max(np.abs(audio[position:end]))) <= SILENT * 4
+        if quiet and start is None:
+            start = position
+        if not quiet and start is not None:
+            if best is None or position - start > best[1] - best[0]:
+                best = (start, position)
+            start = None
+        position = end
+    if start is not None and (best is None or hi - start > best[1] - best[0]):
+        best = (start, hi)
+    return best
+
+
+def retime(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]], targets: Sequence[float | None], room_s: float, *, floor_s: float = 0.45, run_on_s: float = RUN_ON_S) -> tuple[np.ndarray, list[dict[str, Any]], list[float]]:
     """(the unit's audio with each join's silence changed, the words with their times moved with it, the change made at each join in seconds).
 
     ``words`` are the studio's ({"span", "start_s", "end_s", ...}, unit-relative seconds); ``targets`` are ``boundary_targets`` (seconds after the unit's first word); ``room_s`` is the
@@ -93,6 +127,7 @@ def retime(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]], tar
     first_start = spans[order[0]][0]
     last_end = spans[order[-1]][1]
     changes: list[float] = [0.0] * (len(order) - 1)
+    cut_at: dict[int, int] = {}          # join -> the sample the silence is taken out around (the middle of the silent stretch it is taken from)
     shift = {order[0]: 0.0}
     cum = 0.0
     for i in range(len(order) - 1):
@@ -102,16 +137,27 @@ def retime(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]], tar
         target = targets[i] if i < len(targets) else None
         delta = 0.0
         if target is not None and old > 2 * KEEP_EDGE_S:
-            wanted = (first_start + float(target)) - (a_end + cum)
-            remaining = last_end - b_start
-            ceiling = max(old, (first_start + room_s + TAIL_ALLOWED_S) - (a_end + cum) - remaining)
-            new = min(max(wanted, min(floor_s, old)), ceiling, max(MAX_GAP_S, old))
-            new = max(new, 2 * KEEP_EDGE_S)
+            if target == RUN_ON:          # he does not pause here: the next sentence follows, the silence is only the voice's breath
+                new = max(min(old, run_on_s), 2 * KEEP_EDGE_S)
+            else:
+                wanted = (first_start + float(target)) - (a_end + cum)
+                remaining = last_end - b_start
+                ceiling = max(old, (first_start + room_s + TAIL_ALLOWED_S) - (a_end + cum) - remaining)
+                new = min(max(wanted, min(floor_s, old)), ceiling, max(MAX_GAP_S, old))
+                new = max(new, 2 * KEEP_EDGE_S)
             delta = new - old
-            if delta < 0:          # only silence is taken out
+            if delta < 0:          # only silence is taken out: from the longest silent stretch of the join (a short sound that the voice leaves behind a sentence, a breath or an exhale of 0.04 s, no longer keeps the whole join from being cut: job 66b33a83 0:06 and 1:23)
                 lo, hi = int((a_end + KEEP_EDGE_S) * rate), int((b_start - KEEP_EDGE_S) * rate)
-                if hi <= lo or float(np.max(np.abs(audio[lo:hi]))) > SILENT * 4:
+                stretch = _silent_stretch(audio, rate, lo, hi)
+                if stretch is None:
                     delta = 0.0
+                else:
+                    available = (stretch[1] - stretch[0]) / rate - (SILENT_MARGIN_S if stretch[0] > lo else 0.0) - (SILENT_MARGIN_S if stretch[1] < hi else 0.0)
+                    if available < 2 * KEEP_EDGE_S:
+                        delta = 0.0
+                    else:
+                        delta = -min(-delta, available)
+                        cut_at[i] = (stretch[0] + stretch[1]) // 2
         changes[i] = delta
         cum += delta
         shift[order[i + 1]] = cum
@@ -131,8 +177,9 @@ def retime(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]], tar
             cursor = middle
         else:
             cut = int(round(-delta * rate))
-            pieces.append(audio[cursor:max(cursor, middle - cut // 2)])
-            cursor = min(len(audio), middle + (cut - cut // 2))
+            centre = cut_at.get(i, middle)
+            pieces.append(audio[cursor:max(cursor, centre - cut // 2)])
+            cursor = min(len(audio), centre + (cut - cut // 2))
     pieces.append(audio[cursor:])
     moved = [{**w, "start_s": round(float(w["start_s"]) + shift.get(int(w["span"]), 0.0), 3), "end_s": round(float(w["end_s"]) + shift.get(int(w["span"]), 0.0), 3)} for w in words]
     return np.concatenate(pieces).astype("float32"), moved, [round(c, 3) for c in changes]

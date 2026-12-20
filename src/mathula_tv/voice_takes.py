@@ -14,6 +14,8 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping, Sequence
 
+import math
+
 import numpy as np
 
 from .internal_silence import FRAME_S, silent_runs
@@ -217,6 +219,75 @@ def find_stray_sounds(audio: np.ndarray, rate: int, word_spans_s: Sequence[tuple
         else:
             i += 1
     return found
+
+
+BREATH_GAP_S = 0.25           # a breath is looked for only after a word that a silence of this length follows (before the next word or the end of the audio)
+BREATH_REACH_S = 0.6          # ... and no further than this after the word
+BREATH_AFTER_WORD_S = 0.03    # (kept for reference: a run may start one frame before the aligner's word end, never inside the word)
+BREATH_DIP_DB = 8.0           # the frame before a breath is at least this far under it: a dip between the word and the breath (a word's own fricative tail has none)
+BREATH_WORD_VOICED = 0.5      # a word's own voiced frames (0.5-0.7 in its last syllable); a breath's first frame, a rise out of the quiet, is 0.3-0.4
+BREATH_VOICED_DB = 30.0       # a voiced frame is no more than this far under the speech (the word's own decay)
+BREATH_RUN_S = 0.06           # a breath is at least this long (3 frames of 20 ms)
+BREATH_UNDER_SPEECH_DB = 16.0  # and at least this far under the speech: a sound as loud as the speech is find_stray_sounds' (a word or half a word)
+
+
+def find_breaths(audio: np.ndarray, rate: int, word_spans_s: Sequence[tuple[float, float]]) -> list[tuple[int, int]]:
+    """(first sample, one past the last) of each breath the voice makes in the silence after a word: noise (no pitch, a flat spectrum) 0.06 s or longer, set apart from the word by a quiet frame, that no word
+    of the text accounts for (job 66b33a83 0:12, "ngempela?": 0.1 s of exhale 18 dB under the speech, 0.1 s after the word).  Never touches a sound that runs on from a word."""
+    frame = int(0.02 * rate)
+    count = len(audio) // frame
+    if count < 30 or not word_spans_s:
+        return []
+    chunks = audio[: count * frame].astype(np.float64).reshape(count, frame)
+    db = 20.0 * np.log10(np.sqrt((chunks ** 2).mean(axis=1)) + 1e-9)
+    speech = float(np.percentile(db, 90))
+    lo_lag, hi_lag = int(rate / 400), int(rate / 70)
+    noise = np.zeros(count, dtype=bool)
+    for i in range(count):
+        x = chunks[i] - chunks[i].mean()
+        energy = float(x @ x)
+        if energy < 1e-9 or db[i] > speech - BREATH_UNDER_SPEECH_DB or frame <= hi_lag:
+            continue
+        ac = np.correlate(x, x, "full")[len(x) - 1:]
+        spectrum = np.abs(np.fft.rfft(x * np.hanning(len(x)))) + 1e-9
+        flatness = float(np.exp(np.log(spectrum).mean()) / spectrum.mean())
+        noise[i] = float(ac[lo_lag:hi_lag].max() / (ac[0] + 1e-9)) < BREATH_VOICED and flatness >= BREATH_FLAT
+    spans = sorted((float(a), float(b)) for a, b in word_spans_s)
+    found: list[tuple[int, int]] = []
+    for k, (_, we) in enumerate(spans):
+        if k + 1 < len(spans):          # only after the LAST word of the audio: the aligner's word ends inside a unit are not exact (job 66b33a83: the final "thi" of "sikhathi" and the "s" of "Affairs" lay after their aligned ends, and were cut as breaths)
+            continue
+        nxt = spans[k + 1][0] if k + 1 < len(spans) else we + BREATH_REACH_S + 0.03          # after the last word the audio simply ends: a breath there has no next word to be 0.25 s short of
+        if nxt - we < BREATH_GAP_S:
+            continue
+        first, last = max(1, int(math.floor((we - 0.02) / 0.02))), min(int(min(nxt - 0.03, we + BREATH_REACH_S) / 0.02), count - 1)
+        i = first
+        while i <= last:
+            if noise[i] and (i == 0 or not noise[i - 1]):
+                j = i
+                while j + 1 <= last and noise[j + 1]:
+                    j += 1
+                if (j - i + 1) * 0.02 >= BREATH_RUN_S - 1e-9 and i >= 2 and float(db[i - 2: i].min()) <= float(db[i: j + 1].max()) - BREATH_DIP_DB:          # a dip in one of the two frames before it (its first frame rises out of the quiet)
+                    found.append(((i - 1) * frame, (j + 2) * frame))
+                i = j + 1
+            else:
+                i += 1
+    return found
+
+
+def silence_over(audio: np.ndarray, rate: int, spans: Sequence[tuple[int, int]]) -> np.ndarray:
+    """``audio`` with each span (a breath) taken out to exact silence, the 10 ms before it faded down and the 10 ms after it faded up: the room tone laid under the dub afterwards fills it, as it fills any
+    pause.  quiet_over's noise at the level around the span would be, at the end of a unit, a hiss of nearly the breath's own level (the word's decay is what surrounds it)."""
+    out = np.array(audio, dtype=np.float32, copy=True)
+    fade = int(0.01 * rate)
+    for a, b in spans:
+        lo, hi = max(0, a - fade), min(len(out), b + fade)
+        out[a:b] = 0.0
+        if a > lo:
+            out[lo:a] *= np.linspace(1.0, 0.0, a - lo, dtype=np.float32)
+        if hi > b:
+            out[b:hi] *= np.linspace(0.0, 1.0, hi - b, dtype=np.float32)
+    return out
 
 
 def quiet_over(audio: np.ndarray, rate: int, spans: Sequence[tuple[int, int]]) -> np.ndarray:

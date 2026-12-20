@@ -1086,7 +1086,9 @@ class ReferenceBank:
                 data = np.load(cached)
                 from .room_tone import VERSION as TONE_VERSION
 
-                if (int(data["version"]) if "version" in data.files else 1) >= TONE_VERSION:
+                from .room_tone import MIN_DELTA_DB
+
+                if (int(data["version"]) if "version" in data.files else 1) >= TONE_VERSION and float(data["min_delta_db"] if "min_delta_db" in data.files else 40.0) == MIN_DELTA_DB:
                     self._tone = (data["tone"].astype(np.float32), float(data["delta_db"]))
             if self._tone is None:
                 from .room_tone import find_room_tone
@@ -1094,9 +1096,9 @@ class ReferenceBank:
                 self._tone = find_room_tone(self.audio_path)
                 if cached is not None:
                     cached.parent.mkdir(parents=True, exist_ok=True)
-                    from .room_tone import VERSION as TONE_VERSION
+                    from .room_tone import MIN_DELTA_DB, VERSION as TONE_VERSION
 
-                    np.savez(cached, tone=self._tone[0], delta_db=self._tone[1], version=TONE_VERSION)
+                    np.savez(cached, tone=self._tone[0], delta_db=self._tone[1], version=TONE_VERSION, min_delta_db=MIN_DELTA_DB)
         return self._tone
 
     def choose(self, speaker_id: str, start_ms: int, end_ms: int) -> dict[str, Any]:
@@ -1980,7 +1982,7 @@ def voice_hygiene(text: str) -> str:
     return re.sub(r"(\.{3,})(?:\s*\.{3,})+", r"\1", " ".join(kept))
 
 
-def merge_spans(spans: Sequence[str], gaps: Sequence[int], per_span: int, max_chars: int = 320, fits: Callable[[str], bool] | None = None) -> tuple[list[str], list[int]]:
+def merge_spans(spans: Sequence[str], gaps: Sequence[int], per_span: int, max_chars: int = 320, fits: Callable[[str], bool] | None = None, break_after_question: bool = False) -> tuple[list[str], list[int]]:
     """Up to ``per_span`` consecutive sentences spoken in ONE generation (no more than ``max_chars`` characters), the gap after the last of them kept between generations.  The voice then plans the
     intonation across those sentences, as it does for one long sentence; the price measured on 2026-11-22 was 15-19% faster, shorter speech with weak syllables dropped, so this is for listening
     experiments (a run's voice.json says ``span_sentences``), not the default.
@@ -1993,6 +1995,8 @@ def merge_spans(spans: Sequence[str], gaps: Sequence[int], per_span: int, max_ch
     for index, text in enumerate(spans):
         gap = int(gaps[index]) if index < len(gaps) else 0
         held = index > 0 and index - 1 < len(gaps) and int(gaps[index - 1]) >= HELD_JOIN_MS          # the speaker held the thought between these two sentences: the join is a pause the model cannot make in
+        if break_after_question and merged and merged[-1].rstrip().endswith("?"):          # a question closes its own generation: nothing is spoken after it
+            held = True
         if merged and not held and count < per_span and (fits(f"{merged[-1]} {text}") if fits is not None else len(merged[-1]) + 1 + len(text) <= max_chars):
             merged[-1] = f"{merged[-1]} {text}"
             after[-1] = gap
@@ -2798,6 +2802,9 @@ class OmniVoiceTTSBackend:
         self.client = client
         self.default_voice = default_voice
         self.speed = speed
+        self.question_follow = True          # False: a sentence that ends with "?" is spoken with NOTHING after it (no follow word), and a fill cluster ends at it, so the model plans the question's rise as the end of what it says (job 66b33a83: "ngempela?" fell with "Futhi" after it)
+        self.no_follow_cut = False          # True: a span that a ~pauseN cut out of a sentence (it ends with no sentence mark) is spoken with NOTHING after it: the voice is not made to expect the next word where the text pauses
+        self.no_follow_after = ""          # the end marks after which a sentence is spoken with NOTHING after it (".?": a sentence that closes with a full stop or a question mark carries no rhythm into the next, job 66b33a83): the generation ends where the text ends
         self.follow_word = True          # a span is spoken with the first word of the next one after it (cut off afterwards) so that its last word is not the last thing the model makes; an experiment can turn it off
         self.name_draws = False          # the final render: a span with names is drawn as many times as the Studio draws it (the names differ draw to draw), and the longest name is used, so the video is the audio that was listened to; a run's measurements make one
         self.primer_usual_pace = True       # a name the speaker drew out in the window is replaced in the primer by their usual saying of it (the drawn-out one drags a whole primed sentence); False for a splice, which takes only the name
@@ -2818,7 +2825,9 @@ class OmniVoiceTTSBackend:
         self.match_primer_syllables = 0.0          # 0: the names are put in front of the reference as the speaker said them; 1.5 (say): a name said faster than the reference clip is slowed toward its syllable speed, at most this many times longer
         self.splice_names = True         # a cluster's names are cut from their primed sentences and put in; False: the whole span is spoken primed (every name of the span in front of the reference) and used as it is, with no splice
         self.repair_defects = True       # a take with a hole inside a word or a dragged-out word is spoken once more and the span of the better take is kept (one repair, voice_takes.word_defects)
+        self.anchor_run_on_ms: int | None = None          # ms: a join whose English phrase begins after a silence shorter than this is not waited for, the next sentence follows at once (block_sync.RUN_ON); None = every join waits for its phrase
         self.anchor_blocks: int | None = None          # ms: the blocks of a unit are placed where the English phrases begin (block_sync), their joins no shorter than this; None = the joins as the voice made them
+        self.placed_measure = False          # the unit a measurement (synthesize_group) makes is laid out as the render lays it (block_sync.retime), so its length is the one the unit will have: set by the dubbing agent's workbench, off for every other caller
         self.phrase_pairs = False          # a listener's pairing of the dub's sentences with the English phrases they answer (phrase_pairs.py) fills the joins the aligned words give no anchor for, and sets where a unit begins; best effort
         self.clause_pauses: tuple[int, int] | None = None          # (after a comma, after a sentence) in ms, the least silence at a clause end (clause_pause_markers); None = the source speaker's own pauses only
         self.speaker_pace: dict[str, float] = {}          # {speaker: percent longer than the voice's own draw}: ONE adjustment for every span of a speaker in a job (set by ear, or by Gemini listening: pace_gemini.py), see _unit_stretch
@@ -2872,6 +2881,9 @@ class OmniVoiceTTSBackend:
         floor = (env.get("OMNIVOICE_ANCHOR_BLOCKS") or "").strip()          # "450": place the blocks of a unit where the English phrases begin, no join shorter than 450 ms (block_sync)
         if floor.isdigit() and 100 <= int(floor) <= 1000:
             backend.anchor_blocks = int(floor)
+        run_on = (env.get("OMNIVOICE_ANCHOR_RUN_ON_BELOW_MS") or "").strip()          # "300": where the English speaker pauses less than 300 ms before the phrase a sentence answers, the sentence follows the one before at once
+        if run_on.isdigit() and 100 <= int(run_on) <= 1500:
+            backend.anchor_run_on_ms = int(run_on)
         backend.splice_mix = (env.get("OMNIVOICE_SPLICE_MIX") or "1").strip().lower() not in {"0", "false", "no", "off"}
         backend.reference_per_unit = (env.get("OMNIVOICE_REFERENCE_PER_UNIT") or "0").strip().lower() in {"1", "true", "yes", "on"}
         spread = (env.get("OMNIVOICE_SPREAD_SLACK") or "").strip()          # "all", or the ids of the units whose shortfall goes into pauses ("u-03,u-04")
@@ -3073,7 +3085,7 @@ class OmniVoiceTTSBackend:
                 fits = lambda text: od.estimate_seconds([text], [], reference.text, reference.seconds, speed) <= CLUSTER_MAX_S      # noqa: E731
             except Exception:                                              # noqa: BLE001 - no reference to read the pace from: the character cap stands
                 fits = None
-            return merge_spans(spans, gaps, self.span_sentences, fits=fits)
+            return merge_spans(spans, gaps, self.span_sentences, fits=fits, break_after_question=not self.question_follow)
         return spans, gaps
 
     def _raw_window(self, group: Mapping[str, Any], job_root: Path | str | None) -> list[dict[str, Any]]:
@@ -3144,7 +3156,7 @@ class OmniVoiceTTSBackend:
                 return [], 0.0
             root = Path(str(job_root))
             aligner = span_cuts.get_aligner(str(root.parents[2])) if len(root.parents) > 2 else None
-            targets = block_sync.boundary_targets(spans, inside, aligner)
+            targets = block_sync.boundary_targets(spans, inside, aligner, (self.anchor_run_on_ms / 1000.0) if self.anchor_run_on_ms else None)
             if self.phrase_pairs:          # where the words anchor nothing, the listener's pairing may (best effort: a join with no confirmed pair stays as the voice made it)
                 from . import phrase_pairs
 
@@ -3300,7 +3312,7 @@ class OmniVoiceTTSBackend:
         marked = dr.load(job_root)                                      # the draws the listener approved (draws.py); ``retakes`` tries others without keeping them
 
         leads = [(str(lead_in).strip() or None) if lead_in else None] + [vt.lead_sentence(spans[i - 1]) for i in range(1, len(spans))]          # ``lead_in``: the last sentence of the unit before (the studio gives it), so the first span does not begin cold either; it is cut away like every lead
-        follows = [(_follow_word(spans[i + 1]) if i + 1 < len(spans) else TRAILING_FOLLOW) if self.follow_word else None for i in range(len(spans))]          # the first word of the span after: spoken after this one so its last word is not the last thing the model makes (the last span of a unit has none: a plain word, cut away like the others)
+        follows = [(None if ((not self.question_follow and spans[i].rstrip().endswith("?")) or (self.no_follow_after and spans[i].rstrip()[-1:] in self.no_follow_after and not spans[i].rstrip().endswith("...")) or (self.no_follow_cut and not re.search(r"[.?!…]$", spans[i].rstrip()))) else (_follow_word(spans[i + 1]) if i + 1 < len(spans) else TRAILING_FOLLOW)) if self.follow_word else None for i in range(len(spans))]          # the first word of the span after: spoken after this one so its last word is not the last thing the model makes (the last span of a unit has none: a plain word, cut away like the others)
         notes: list[list[dict[str, Any]]] = []
         host_fresh: set[int] = set()                                     # the takes that speak the whole unit again (a repair: voice_takes.word_defects), not only the spans that carry names
         take_count = [0]                                                 # which take this is: every take is a draw of its own, and the same one every time
@@ -3607,6 +3619,11 @@ class OmniVoiceTTSBackend:
                         if after:
                             core = vt.fade_out(core[:int(after * rate)], rate)
                             entry.update(stray_tail_s=after)
+                        elif os.environ.get("OMNIVOICE_END_BREATH_CUT", "1").strip().lower() not in {"0", "false", "no", "off"}:          # the soft exhale after the last word that is not as loud as speech (job 66b33a83 0:12, "ngempela?": noise 18 dB under the speech, 0.1-0.2 s after the word, heard as a breath)
+                            noise_cut = vt.breath_after(core, rate, float(own[-1]["end"]) - model_pad_s - head_cut_s)
+                            if noise_cut is not None and noise_cut < len(core) / rate - 0.02:
+                                core = vt.fade_out(core[:int(noise_cut * rate)], rate, 0.03)
+                                entry.update(breath_cut_s=round(noise_cut, 3))
                 if leads[index]:
                     n_lead = len(leads[index].split())
                     if use_words:
@@ -3755,6 +3772,37 @@ class OmniVoiceTTSBackend:
         answer = {"span_starts_s": starts, "span_ms": lengths, "gpu_s": round(sum(t[3] for t in takes), 2)}
         return audio, rate, answer, report, reference
 
+    def _place_blocks(self, group: Mapping[str, Any], spans: Sequence[str], job_root: Path | str | None, audio: Any, rate: int, natural: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+        """The unit as the render lays it out: each sentence moved to where the English phrase it answers begins (block_sync.retime, the step of the studio's render), so that what the dubbing agent measures is the
+        length and the timing the unit will have (job 66b33a83: expanding a sentence over a silence the render would have closed was measured as an overrun, and the agent took the words out again).  The word
+        and sentence times follow the audio.  Unchanged when the unit cannot be read against its English."""
+        try:
+            from . import block_sync
+
+            targets, room = self.block_targets(group, spans, job_root)
+            words = natural.get("words") or []
+            if not words or not any(t is not None for t in targets):
+                return audio, natural
+            placed, moved, changes = block_sync.retime(audio, rate, words, targets, room, floor_s=self.anchor_blocks / 1000.0)
+            before: dict[int, tuple[float, float]] = {}
+            for w in words:
+                k = int(w["span"])
+                a, b = float(w["start_s"]), float(w["end_s"])
+                before[k] = (min(a, before[k][0]), max(b, before[k][1])) if k in before else (a, b)
+            shift: dict[int, float] = {}
+            for original, now in zip(words, moved):          # retime keeps the words in order: a span moves as a whole
+                shift.setdefault(int(original["span"]), round(float(now["start_s"]) - float(original["start_s"]), 3))
+            def moved_by(t: float) -> float:
+                for k, (a, b) in before.items():
+                    if a - 0.01 <= t <= b + 0.01:
+                        return shift.get(k, 0.0)
+                return 0.0
+            sentences = [{**x, "start_s": round(float(x["start_s"]) + moved_by((float(x["start_s"]) + float(x["end_s"])) / 2.0), 2), "end_s": round(float(x["end_s"]) + moved_by((float(x["start_s"]) + float(x["end_s"])) / 2.0), 2)}
+                         for x in natural.get("sentences") or []]
+            return placed, {**natural, "words": moved, "sentences": sentences, "block_changes_s": changes, "placed": True}
+        except Exception:                      # noqa: BLE001 - the placement is an improvement, never a reason a unit cannot be measured
+            return audio, natural
+
     def estimate_seconds(self, group: Mapping[str, Any], voice_info: Mapping[str, Any], job_root: Path | str | None) -> float:
         """The free estimate of this group's natural length (see omnivoice_duration), from its reference clip's pace: no synthesis, no GPU."""
         spans, gaps = self.plan(group, voice_info, job_root)
@@ -3784,7 +3832,7 @@ class OmniVoiceTTSBackend:
         from . import draws as dr
 
         marked = dr.load(job_root)
-        request_hash = hashlib.sha256(json.dumps({"spans": spans, "gaps": gaps, "ref": [reference.start_s, reference.end_s], "speed": unit_speed, "stretch": self._unit_stretch(group), "lora": self.lora,
+        request_hash = hashlib.sha256(json.dumps({"placed": bool(self.placed_measure and self.anchor_blocks), **({"run_on": self.anchor_run_on_ms} if self.anchor_run_on_ms and self.placed_measure and self.anchor_blocks else {}), "spans": spans, "gaps": gaps, "ref": [reference.start_s, reference.end_s], "speed": unit_speed, "stretch": self._unit_stretch(group), "lora": self.lora,
                                                   "natural": 10, "generation": {**getattr(self.client, "default_generation", {}), **(self.generation or {})}, "retakes": [dr.retake_for(marked, sp, reference.start_s, reference.end_s) for sp in spans], **({"seeds": [dr.seed_for(marked, sp, reference.start_s, reference.end_s) for sp in spans]} if any(dr.seed_for(marked, sp, reference.start_s, reference.end_s) is not None for sp in spans) else {}), "primers": [None if p is None else [p["names"], p["reps"]] for p in self.span_primers(group, spans, job_root)]},
                                                  ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         manifest = output_path.with_suffix(".omnivoice.json")
@@ -3798,6 +3846,8 @@ class OmniVoiceTTSBackend:
         if not reuse:
             output_path.parent.mkdir(parents=True, exist_ok=True)
             audio, rate, answer, natural, reference = self.speak(group, spans, gaps, job_root)
+            if self.placed_measure and self.anchor_blocks and len(spans) > 1:
+                audio, natural = self._place_blocks(group, spans, job_root, audio, rate, natural)
             output_path.write_bytes(wav_bytes(audio, rate))
             starts = answer.get("span_starts_s")
             manifest.write_text(json.dumps({"request_hash": request_hash, "spans": spans, "gaps_ms": gaps, "reference": {"start_s": reference.start_s, "end_s": reference.end_s, "text": reference.text},

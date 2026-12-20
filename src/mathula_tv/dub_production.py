@@ -381,6 +381,9 @@ def run_production(
                 setting["pace_percent_speakers"] = speaker_pace
             if anchor_floor.isdigit() and 100 <= int(anchor_floor) <= 1000:
                 setting["anchor_blocks"] = {"floor_ms": int(anchor_floor)}
+                run_on = (os.environ.get("OMNIVOICE_ANCHOR_RUN_ON_BELOW_MS") or "").strip()          # "300": a sentence whose English phrase follows a silence shorter than this follows the one before at once
+                if run_on.isdigit() and 100 <= int(run_on) <= 1500:
+                    setting["anchor_blocks"]["run_on_below_ms"] = int(run_on)
             if clause:
                 setting["clause_pauses"] = {"comma": int(clause.group(1)), "stop": int(clause.group(2))}
             voice_file.write_text(json.dumps(setting), encoding="utf-8")

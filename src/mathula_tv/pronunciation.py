@@ -31,7 +31,7 @@ ZU_ENGLISH_SERVICE_CODE_SWITCH_VERSION = "mathula-zu-english-service-code-switch
 ZU_ENGLISH_ENTITY_CODE_SWITCH_VERSION = "mathula-zu-english-entity-code-switch-v9-brigitte-v13.19.25"
 ZU_WEB_RESEARCHED_ORGANISATION_PRONUNCIATION_VERSION = "mathula-zu-web-researched-entity-pronunciation-v2-v13.19.14"
 ZU_PREFIXED_CARDINAL_VERSION = "mathula-zu-prefixed-cardinal-v2-currency-safe-v13.18.62"
-ZU_RAND_MILLION_CODE_SWITCH_VERSION = "mathula-zu-rand-million-code-switch-v1-v13.18.62"
+ZU_RAND_MILLION_CODE_SWITCH_VERSION = "mathula-zu-rand-million-code-switch-v2-english-money-2026-12-19"
 ZU_SPACE_GROUPED_THOUSAND_CODE_SWITCH_VERSION = "mathula-zu-space-grouped-thousand-code-switch-v1"
 ZU_GROUPED_AMOUNT_CODE_SWITCH_VERSION = "mathula-zu-grouped-amount-english-v1"
 ZU_NATIVE_AMOUNT_VERSION = "mathula-zu-native-rand-amount-v1"
@@ -896,10 +896,30 @@ def _zulu_prefixed_two_digit_cardinal(match: re.Match[str], text: str = "", over
     return f"{match.group('prefix')}-{_figure_words(match, text, override)}"
 
 
+# An amount of money of three digits ("izigidi ezingama-286 zamarandi", "R286 million") is said in full English, "two hundred and eighty-six": the short counting reading ("two-eighty-six", chosen by ear
+# 2026-11-29 for a count of votes, "one-nineteen") is how people say a count, not an amount of money, and the listener heard the money wrong (2026-12-19, job 66b33a83, "286 million rand").
+_MONEY_AFTER_FIGURE = re.compile(r"\s*(?:zama|ama)?[Rr]andi\b|\s*(?:million|billion|rand)\b", re.IGNORECASE)
+_MONEY_BEFORE_FIGURE = re.compile(r"(?:izigidi|zigidi|ibhiliyoni|amabhiliyoni|amarandi|amaRandi)\s+\S*$|\bR\s?$", re.IGNORECASE)
+
+
+def _is_money_figure(match: re.Match[str], text: str) -> bool:
+    """A whole figure of 100-999 that stands for an amount of rand: the words after it say rand/million/billion, or the words before it say millions/billions/rand."""
+    if len(match.group("number")) != 3 or match.group("decimals") or match.group("percent"):
+        return False
+    return bool(_MONEY_AFTER_FIGURE.match(text, match.end()) or _MONEY_BEFORE_FIGURE.search(text[max(0, match.start() - 40):match.start()]))
+
+
+def _money_figure_words(value: int) -> str:
+    """The English words of an amount of 100-999, hyphen-joined as one figure the renderer spaces for the voice: 286 -> "two-hundred-and-eighty-six" (read "two hundred and eighty-six": the voice
+    said the "and" of an amount when it was written, and a listener heard the money wrong without it, job 66b33a83 2026-12-19)."""
+    hundreds, rest = divmod(value, 100)
+    return f"{_EN_UNITS[hundreds]}-hundred" + (f"-and-{_english_cardinal_word(rest)}" if rest else "")
+
+
 def _figure_words(match: re.Match[str], text: str, override: Mapping[str, str] | None = None) -> str:
     """The English words of a figure match (number, decimals, percent groups): a person's spelling when the dictionary has one, else the rules'; the unit not said twice."""
     figure = match.group("number") + ("." + match.group("decimals") if match.group("decimals") else "") + ("%" if match.group("percent") else "")
-    words = (override or {}).get(figure) or figure_spelling(match.group("number"), match.group("decimals") or "", bool(match.group("percent")))
+    words = (override or {}).get(figure) or (_money_figure_words(int(match.group("number"))) if _is_money_figure(match, text) else figure_spelling(match.group("number"), match.group("decimals") or "", bool(match.group("percent"))))
     if match.group("percent") and _unit_just_said(text[max(0, match.start() - 80):match.start()]):
         words = re.sub(r"\s+(?:w?amaphesenti|percent)$", "", words, flags=re.IGNORECASE)          # the sentence just said the unit, whoever spelled the figure
     return words
@@ -909,10 +929,11 @@ _ZU_CODE_SWITCH_RAND_MILLION = re.compile(
     r"(?<![\w.,])R\s?(?P<number>[1-9][0-9]{0,2})(?:\.(?P<decimals>[0-9]{1,2}))?\s?(?P<unit>million|billion)(?!\w)",
     re.IGNORECASE | re.UNICODE,
 )          # "u-R28 million", "ngo-R250 million", "ku-R14.6 million": how Isolezwe writes a rand amount (169 times in its crawl; "izigidi ezingama-28 zamarandi" twice); the prefix stays in front of what the match is replaced by
-# The written form chooses the reading (the user, 2026-12-09: code-switching money is for compacting speech, native is for filling a window): "u-R28 million" is the short English reading,
-# "izigidi ezingu-28 zamaRandi" (the concord is any: ezi-, ezingu-, ezingama-, eziyi-) is the long native one, "izigidi ezingamashumi amabili nesishiyagalombili zamaRandi".  20 to 99 only: the reviewed range.
+# Money is said in English (the user, 2026-12-19, after hearing "izigidi ezingama-286 zamarandi" and then the English phrase by ear: "omnivoice can pronounce english"; this replaces the 2026-12-09 choice of a
+# long native reading for a written "izigidi ezingu-28 zamaRandi").  Written "izigidi ezingu-28 zamaRandi" (the concord is any: ezi-, ezingu-, ezingama-, eziyi-), with or without the prefix that
+# joins "izigidi" ("kwezigidi", "ngezigidi", "nezigidi"), is said "twenty-eight million rand", the prefix kept: "kwe-two hundred and eighty-six million rand".  1 to 999.
 _ZU_NATIVE_RAND_MILLION = re.compile(
-    r"(?<![\w-])izigidi\s+(?:ezi(?:ngu|ngama|yi)?|ezingama)\s*-\s*(?P<number>[2-9][0-9])\s+zama[Rr]andi(?!\w)",
+    r"(?<![\w-])(?:(?P<pre>kwe|nge|ne|ye|we|ze|le)zigidi|izigidi)\s+(?:ezi(?:ngu|ngama|yi)?|ezingama)\s*-\s*(?P<number>[1-9][0-9]{0,2})\s+zama[Rr]andi(?!\w)",
     re.IGNORECASE | re.UNICODE,
 )
 
@@ -978,6 +999,8 @@ def _zulu_dynamic_currency_candidates(
         return []
     candidates: list[tuple[int, int, PronunciationEntry]] = []
     for match in _ZU_NATIVE_RAND_MILLION.finditer(text):
+        number = match.group("number")
+        words = _money_figure_words(int(number)) if len(number) == 3 else _english_cardinal_word(int(number))          # "two-hundred-and-eighty-six", "twenty-eight": plain English words, as the voice says an amount
         candidates.append(
             (
                 match.start(),
@@ -985,19 +1008,19 @@ def _zulu_dynamic_currency_candidates(
                 PronunciationEntry(
                     display_text=match.group(0),
                     spoken_text=match.group(0),
-                    tts_text="izigidi " + _zulu_class10_two_digit_cardinal(int(match.group("number"))) + " zamaRandi",
+                    tts_text=(f"{match.group('pre')}-" if match.group("pre") else "") + f"{words} million rand",
                     language=language,
                     source="application_default",
                     confidence=1.0,
                     kind="currency",
-                    notes=("Application-controlled isiZulu rand-million reading (written as izigidi ezingu-N zamaRandi)", ZU_RAND_MILLION_CODE_SWITCH_VERSION,
+                    notes=("Application-controlled English rand-million reading (written as izigidi ezingu-N zamaRandi)", ZU_RAND_MILLION_CODE_SWITCH_VERSION,
                            "Approved/display text remains immutable"),
                 ),
             )
         )
     for match in _ZU_CODE_SWITCH_RAND_MILLION.finditer(text):
         before = match.group(0)
-        after = f"{figure_spelling(match.group('number'), match.group('decimals') or '')} {match.group('unit').lower()} rand"          # code-switched English after the Zulu prefix, as the corpus writes it: "u-R28 million" -> "u-twenty-eight million rand"
+        after = f"{_money_figure_words(int(match.group('number'))) if len(match.group('number')) == 3 and not match.group('decimals') else _english_cardinal_word(int(match.group('number'))) if len(match.group('number')) < 3 and not match.group('decimals') else figure_spelling(match.group('number'), match.group('decimals') or '')} {match.group('unit').lower()} rand"          # code-switched English after the Zulu prefix, as the corpus writes it: "u-R28 million" -> "u-twenty-eight million rand"
         candidates.append(
             (
                 match.start(),

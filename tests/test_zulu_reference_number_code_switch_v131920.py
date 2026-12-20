@@ -64,9 +64,9 @@ def test_rand_million_amount_is_code_switched_the_way_isolezwe_writes_it() -> No
     assert "wan" not in result.tts_text and "triiy" not in result.tts_text
     other = dictionary.apply("Ngakho ngo-R250 million, ku-R14.6 million nobhiliyoni engu-R2 billion.").tts_text
     assert "million rand" in other and "billion rand" in other and "R250" not in other and "R14" not in other and "izigidi" not in other
-    for written in ("izigidi ezingu-28 zamaRandi", "izigidi ezingama-28 zamarandi", "izigidi ezi-28 zamaRandi"):          # the native form is the long reading: the written form chooses
-        native = dictionary.apply(f"Ngakho {written} ezongiwe.").tts_text
-        assert "izigidi ezingamashumi amabili nesishiyagalombili zamaRandi" in native and "twenty" not in native and "million" not in native
+    for written in ("izigidi ezingu-28 zamaRandi", "izigidi ezingama-28 zamarandi", "izigidi ezi-28 zamaRandi"):          # 2026-12-19: the native written form is said in English too; money is English whichever way it is written
+        said = dictionary.apply(f"Ngakho {written} ezongiwe.").tts_text
+        assert "twenty-eight million rand" in said and "izigidi" not in said and "amabili" not in said
 
 
 def test_space_grouped_thousand_reads_as_a_magnitude_not_digit_spelled() -> None:

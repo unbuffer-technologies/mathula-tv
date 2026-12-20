@@ -62,6 +62,7 @@ def english_stem(prefix: str, stem: str) -> bool:
 NUMBER_RESPELLED = {"wan": "one", "waan": "one", "tuu": "two", "fayiv": "five", "faif": "five", "seeks": "six", "eyt": "eight", "nayn": "nine", "thurteen": "thirteen", "eyteen": "eighteen", "naynteen": "nineteen", "thethi": "thirty"}
 _NUMBER_PLAIN = frozenset("zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand oh".split())
 NUMBER_WORDS = _NUMBER_PLAIN | frozenset(NUMBER_RESPELLED)
+_FIGURE_WORDS = NUMBER_WORDS | {"and"}          # "two-hundred-and-eighty-six": the "and" of an amount belongs to the figure (2026-12-19), but is not a number word on its own
 _TENS = frozenset("twenty thirty forty fifty sixty seventy eighty ninety thethi".split())
 _ONES = frozenset("one two three four five six seven eight nine wan waan tuu fayiv faif seeks eyt nayn".split())
 _FIGURE_TOKEN = re.compile(r"(?P<lead>[^\w]*)(?P<core>[A-Za-z]+(?:-[A-Za-z]+)+)(?P<tail>[^\w-]*)")
@@ -72,7 +73,7 @@ def figure_split(core: str) -> tuple[str, list[str]] | None:
     183 times) that is not itself a number word, then only number words, so "e-mail" is never a figure."""
     parts = core.split("-")
     for at in range(1, len(parts)):
-        if parts[at - 1].isalpha() and 1 <= len(parts[at - 1]) <= 7 and parts[at - 1].lower() not in NUMBER_WORDS and all(p.lower() in NUMBER_WORDS for p in parts[at:]):
+        if parts[at - 1].isalpha() and 1 <= len(parts[at - 1]) <= 8 and parts[at - 1].lower() not in NUMBER_WORDS and all(p.lower() in _FIGURE_WORDS for p in parts[at:]) and parts[-1].lower() != "and":
             return "-".join(parts[:at]), parts[at:]
     return None
 
@@ -85,7 +86,7 @@ def _bare_figure_words(token: str) -> tuple[list[str]] | None:
         return None
     parts = f.group("core").split("-")
     lower = [p.lower() for p in parts]
-    if len(parts) < 3 or "oh" in lower or not all(p in NUMBER_WORDS for p in lower):
+    if len(parts) < 3 or "oh" in lower or not all(p in _FIGURE_WORDS for p in lower) or lower[0] == "and" or lower[-1] == "and":
         return None
     return (parts,) if len(spoken_figure(parts).split()) >= 2 else None
 

@@ -54,7 +54,8 @@ def test_sound_is_never_cut():
     audio, words = _unit((0.0, 2.0), (3.5, 5.0))
     audio[int(2.7 * RATE):int(2.9 * RATE)] = 0.4          # a breath in the middle of the join
     new, _, changes = block_sync.retime(audio, RATE, words, [2.6], 6.0, floor_s=0.45)
-    assert changes == [0.0] and len(new) == len(audio)
+    assert changes[0] < 0.0 and len(new) == len(audio) + round(changes[0] * RATE)          # silence is taken out of the stretch before the breath ...
+    assert int(np.sum((np.abs(new) > 0.39) & (np.abs(new) < 0.41))) == 200          # ... and the breath itself is whole
 
 
 def _english(*words):
@@ -236,3 +237,41 @@ def test_the_quiet_after_a_word_and_the_room_tone_laid_after_it_are_crossfaded_w
     floor = float(np.median(level[1:8]))
     quiet_part = level[int(0.62 * rate / hop):int(2.0 * rate / hop)]
     assert min(quiet_part) > floor - 3.5          # no frame under the room's own level between the word and the next
+
+
+def test_a_join_the_english_does_not_pause_at_runs_on_and_one_he_pauses_at_still_waits():
+    inside = _english(("The", 1.0, 1.2), ("criticism", 1.2, 1.9), ("of", 1.9, 2.0), ("you", 2.0, 2.3), ("Advocate", 3.0, 3.6), ("Mothibi", 3.6, 4.2))
+    aligner = lambda e, z: [(4, 3), (5, 4)]
+    spans = ["Ukugxekwa kwakho kwakho.", "Advocate Mothibi."]
+    assert block_sync.boundary_targets(spans, inside, aligner, 0.5) == [pytest.approx(2.0)]          # he is silent 0.7 s before "Advocate": the join waits for it
+    assert block_sync.boundary_targets(spans, inside, aligner, 0.9) == [block_sync.RUN_ON]          # a pause under the limit: the next sentence follows at once
+    assert block_sync.boundary_targets(spans, inside, aligner) == [pytest.approx(2.0)]          # off by default: as before
+
+
+def test_a_run_on_join_is_cut_to_the_voices_breath_and_later_blocks_move_up():
+    audio, words = _unit((0.0, 2.0), (2.74, 4.0), (4.9, 6.0))
+    new, moved, changes = block_sync.retime(audio, RATE, words, [block_sync.RUN_ON, None], 8.0, floor_s=0.45)
+    assert changes[0] == pytest.approx(-0.49, abs=0.01) and changes[1] == 0.0          # 0.74 s of silence cut to 0.25 s
+    assert moved[1]["start_s"] == pytest.approx(2.25, abs=0.01) and moved[2]["start_s"] == pytest.approx(4.41, abs=0.01)
+    audio, words = _unit((0.0, 2.0), (2.2, 4.0))
+    _, _, changes = block_sync.retime(audio, RATE, words, [block_sync.RUN_ON], 8.0, floor_s=0.45)
+    assert changes == [0.0]          # a join already shorter than the breath is left alone
+
+
+
+def test_a_short_sound_left_after_a_sentence_does_not_keep_the_join_from_being_cut():
+    audio, words = _unit((0.0, 2.0), (2.74, 4.0), (4.9, 6.0))
+    audio[int(2.06 * RATE):int(2.10 * RATE)] = 0.05          # 40 ms of residue (the voice's exhale) just after the sentence
+    new, moved, changes = block_sync.retime(audio, RATE, words, [block_sync.RUN_ON, None], 8.0, floor_s=0.45)
+    assert changes[0] == pytest.approx(-0.49, abs=0.02) and changes[1] == 0.0          # still cut to 0.25 s, out of the silent stretch after the residue
+    assert moved[1]["start_s"] == pytest.approx(2.25, abs=0.02)
+    assert float(np.max(np.abs(new[int(2.06 * RATE):int(2.10 * RATE)]))) == pytest.approx(0.05)          # the residue itself is not touched
+    loud = np.flatnonzero(np.abs(new) > 0.1)
+    assert (loud[np.flatnonzero(np.diff(loud) > 50)[0] + 1] / RATE) == pytest.approx(2.25, abs=0.02)
+
+
+def test_a_join_with_less_silence_than_the_cut_needs_is_cut_as_far_as_its_silence_goes():
+    audio, words = _unit((0.0, 2.0), (2.74, 4.0))
+    audio[int(2.30 * RATE):int(2.33 * RATE)] = 0.05          # a sound in the middle: 0.25 s of silence before it, 0.4 s after
+    new, _, changes = block_sync.retime(audio, RATE, words, [block_sync.RUN_ON], 8.0, floor_s=0.45)
+    assert -0.49 < changes[0] < 0.0 and len(new) == len(audio) + round(changes[0] * RATE)

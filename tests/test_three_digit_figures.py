@@ -35,3 +35,22 @@ def test_what_was_already_handled_is_left_as_it_was():
     assert _spoken("ngo-9:30") == "ngo-nayn thethi"                        # a time
     assert _spoken("angu-1000") == "angu-1000"                            # four digits without a separator: as before
     assert _spoken("ku-100%") == "ku-one-hundred wamaphesenti"
+
+
+def test_an_amount_of_money_of_three_digits_is_said_in_full_english_not_as_a_count():
+    # job 66b33a83 0:18: "izigidi ezingama-286 zamarandi" was said "two-eighty-six", the way a count of votes is said; the listener heard the money wrong
+    # 2026-12-19: money is said in English whole, "and" included ("omnivoice can pronounce english"); Gemini heard the old reading without its "and" and rated it 2-3 of 5, this one 4-5
+    assert _spoken("imali engaphezu kwezigidi ezingama-286 zamarandi emanzini") == "imali engaphezu kwe-two-hundred-and-eighty-six million rand emanzini"
+    assert _spoken("imali engaphezu kwe-R286 million emanzini") == "imali engaphezu kwe-two-hundred-and-eighty-six million rand emanzini"
+    assert _spoken("izigidi ezingu-300 zamarandi") == "three-hundred million rand"
+    assert _spoken("ngezigidi ezingu-28 zamaRandi") == "nge-twenty-eight million rand"
+    assert _spoken("izigidi ezi-5 zamarandi") == "five million rand"
+    assert _spoken("abangu-119") == "abangu-one-nineteen"                  # a count keeps the short reading
+
+
+def test_a_figure_after_an_eight_letter_prefix_is_split_from_it_for_the_voice():
+    # "ezingama-two-hundred-eighty-six" stayed one glued word: the prefix limit was seven letters
+    text, groups = abbreviations.separate_stems("kwezigidi ezingama-two-hundred-eighty-six zamarandi")
+    assert "ezingama two hundred eighty-six" in text
+    text, groups = abbreviations.separate_stems("engaphezu kwe-two-hundred-and-eighty-six million rand emanzini")
+    assert "kwe two hundred and eighty-six million rand" in text
