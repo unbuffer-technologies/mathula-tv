@@ -754,6 +754,19 @@ class Workbench:
         if isinstance(glossary_doc.get("zulu_terminology_glossary"), dict):          # a form like maFighter never reaches the agent, whatever the file says
             glossary_doc["zulu_terminology_glossary"], self.glossary_corrections = fix_glossary(glossary_doc["zulu_terminology_glossary"])
         ledger_doc = read_json(native / "context_ledger.json")
+        office_holders: list[dict[str, Any]] = []
+        if os.getenv("MATHULA_ROLE_HOLDERS", "0") == "1" and (os.getenv("MATHULA_AI_PROVIDER") or "azure").strip().lower() == "gemini":          # off in tests; the service turns it on
+            try:        # the offices the speaker names without a name (a recogniser that cannot catch a name leaves "the MMC quarters"): a Gemini search once per clip, kept beside the clip and in the ledger (role_holders)
+                from . import role_holders
+                from .gemini_web_research import create_web_research_provider
+
+                found = role_holders.load_or_search(native, pass1["segments"], create_web_research_provider)
+                if found.get("holders"):
+                    office_holders = role_holders.view(found)
+                    ledger_doc = role_holders.add_to_ledger(ledger_doc, found)
+                    (native / "context_ledger.json").write_text(json.dumps(ledger_doc, ensure_ascii=False, indent=2), encoding="utf-8")
+            except Exception:  # noqa: BLE001 - the clip opens as it was
+                office_holders = []
         mine = set(self.scope["segment_ids"]) if self.scope else None
         corrections_path = native / "source_corrections.json"
         self.source_corrections = (read_json(corrections_path).get("corrections") or []) if corrections_path.is_file() else []
@@ -793,6 +806,11 @@ class Workbench:
             opened["source_audio_note"] = ("These stretches of the video are in a language the recogniser cannot write (the speaker mixes it in) and are NOT dubbed: the speaker's own audio plays there, untouched, and no unit covers them. "
                                            "They are not in the segments. End the unit before a stretch on a complete clause (never a dangling 'ukuthi' or 'ngoba' that the listener then hears answered in another language), "
                                            "begin the unit after it as a fresh sentence, and do not try to close the stretch with words: the silence of the dub there is the speaker's own voice in the finished video.")
+        if office_holders:
+            opened["office_holders"] = office_holders
+            opened["office_holders_note"] = ("People the speaker names only by their office (the recogniser wrote a title, or a garbled name), found by a Google Search for the day of the clip: the office, what the recogniser wrote, the "
+                                             "name and the page. Say them the way the speaker does, title then surname (u-MMC Coutriers, u-Chief Jaca), spelled as the page spells them; if the speaker's own audio shows another spelling "
+                                             "keep the audio's. They are also in the context ledger, so check_text knows them. A name the search could not settle is not here: say the title as before.")
         opened["share_note"] = ("share_of_clip_pct is a segment's window as a share of the whole clip. The bar counts dead air over the whole clip, so a short segment can cost the bar little "
                                 "however far it is off: weigh your effort by it.")
         if any(s.get("murmur_in_the_english") for s in opened["segments"]):
@@ -1433,7 +1451,7 @@ class Workbench:
     def grammar_stale(self, items: list[dict[str, Any]] | None = None) -> list[str]:
         """The units of the current submission whose wording the grammar reviewer has not read as it stands (after the first reading: every unit written or rewritten since).  Free; empty before the first reading, when
         the agent has not been asked yet (the first reading is its own step)."""
-        if not self.grammar_reviews:
+        if not self.grammar_reviews or self.grammar_reviews >= GRAMMAR_REVIEW_CEILING:          # before the first reading nobody is behind; after the last one allowed there is nothing the agent can still ask for (job b710f23c: three refused calls after the ceiling)
             return []
         rows = items if items is not None else list(getattr(self, "last_items", None) or [])
         return [str(i.get("item_id")) for i in rows if self._grammar_read.get(str(i.get("item_id"))) != self._wording_key(i.get("zulu_text"))]

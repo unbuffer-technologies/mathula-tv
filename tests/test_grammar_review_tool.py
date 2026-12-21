@@ -119,3 +119,12 @@ def test_wording_already_read_is_not_read_again_and_a_rewritten_unit_is_named_st
     assert wb.grammar_stale([{"item_id": "u1", "zulu_text": "ikomiti yesigungu lilindele kakhulu"}]) == ["u1"]
     third = wb.grammar_review()
     assert third["reviewed"] == ["u1"] and reviewer.calls == 2 and wb.grammar_stale([{"item_id": "u1", "zulu_text": "ikomiti yesigungu lilindele kakhulu"}]) == []
+
+
+def test_nothing_is_called_stale_once_the_reviewer_has_answered_as_often_as_it_will(tmp_path):
+    wb = _workbench(tmp_path, reviewer=_Reviewer())
+    for n in range(GRAMMAR_REVIEW_CEILING):
+        _rewrite(wb, f"ikomiti yesigungu ilindele {n}")
+        wb.grammar_review()
+    changed = [{"item_id": "u1", "zulu_text": "ikomiti yesigungu ilindele kakhulu"}]
+    assert wb.grammar_reviews == GRAMMAR_REVIEW_CEILING and wb.grammar_stale(changed) == []

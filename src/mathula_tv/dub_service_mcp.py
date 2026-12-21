@@ -34,7 +34,7 @@ except ImportError:           # pragma: no cover
 
 ROOT = Path(__file__).resolve().parents[2]
 STAGES = ("submit", "upload", "transcribe", "pass1", "agent", "finish", "repair", "reword", "audio")
-STANDING_ENV = {"OMNIVOICE_SPAN_SENTENCES": "fill", "MATHULA_DRAWS_PER_DAY": "300", "MATHULA_REMASTER_ENGLISH": "1", "GEMINI_THINKING": "medium",
+STANDING_ENV = {"OMNIVOICE_SPAN_SENTENCES": "fill", "MATHULA_DRAWS_PER_DAY": "300", "MATHULA_REMASTER_ENGLISH": "1", "GEMINI_THINKING": "medium", "MATHULA_ROLE_HOLDERS": "1",
                 # placement (job 66b33a83, 801d7c80): the blocks of a unit go where the English phrases begin (block_sync: no join shorter than 450 ms; a sentence whose English phrase follows less than 300 ms of silence follows the one before at once),
                 # the least silence after a full stop is 740 ms and after a comma the voice's own.  The agent measures with them (placed_measure) and dub_production writes them to voice.json, so the finish places the unit as the agent measured it.
                 "OMNIVOICE_ANCHOR_BLOCKS": "450", "OMNIVOICE_ANCHOR_RUN_ON_BELOW_MS": "300", "OMNIVOICE_CLAUSE_PAUSES": "0/740"}

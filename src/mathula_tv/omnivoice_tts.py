@@ -2983,6 +2983,20 @@ class OmniVoiceTTSBackend:
                 reps -= 1
         return {"names": names, "snippets": chosen, "reps": reps, "seconds": sum(s[2] for s in chosen) * reps, "pool": chosen, "pool_names": names}
 
+    def _listed_in_text(self, span_text: str) -> dict[str, Any] | None:
+        """A name the job lists with a plain language tag (voice.json "name_languages": {"jaca": "xh"}) that the span writes but the speaker's audio does not carry (the recogniser never wrote it: the chief's name in job b710f23c): a primer with no audio, which only says
+        the name is drawn in that language and mixed in.  A name listed "+primed" needs the speaker's own saying, so it is not made here."""
+        chosen: list[tuple[Any, ...]] = []
+        for word in str(span_text).split():
+            bare = re.sub(r"^\W+|\W+$", "", word)
+            entry = self._language_entry(bare) if bare else None
+            if entry and not entry.endswith("+primed") and all(str(s[0]).lower() != bare.lower() for s in chosen):
+                chosen.append((bare, None, 0.0))
+        if not chosen:
+            return None
+        names = sorted(_primer_words(chosen))
+        return {"names": names, "snippets": chosen, "reps": 1, "seconds": 0.0, "pool": chosen, "pool_names": names}
+
     def span_primers(self, group: Mapping[str, Any], spans: Sequence[str], job_root: Path | str | None) -> list[dict[str, Any] | None]:
         """For each span, the speaker's own names it carries (ReferenceBank.primer_for), or None."""
         if not self.priming:
@@ -2992,7 +3006,9 @@ class OmniVoiceTTSBackend:
             start = int(group.get("start_ms") or 0)
             end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
             found = [bank.primer_for(str(group.get("speaker_id") or ""), start / 1000.0, end / 1000.0, span, self.primer_usual_pace and not (self.splice_mix and self.splice_names), self.primer_align) for span in spans]
-            return [self._only_listed_names(p) for p in found] if self.name_language else found
+            if self.name_language:
+                return [self._only_listed_names(p) or self._listed_in_text(span) for p, span in zip(found, spans)]
+            return found
         except Exception:                      # noqa: BLE001 - a primer is an improvement, never a reason a unit cannot be spoken
             return [None] * len(spans)
 
