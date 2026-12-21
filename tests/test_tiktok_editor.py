@@ -1840,3 +1840,27 @@ def test_late_payoff_candidate_loses_to_equally_grounded_early_candidate() -> No
     )
     assert late["reason"] == "late_title_payoff"
     assert late["payoff_start_latency_seconds"] == 70.0
+
+
+_LONG_HOOK = "UHerman Mashaba uzwakalise ukudumala kwakhe ngomnyango wezasekhaya ngesikhathi ehlola indawo yokudlela e-Yeoville."
+
+
+def test_a_portrait_footer_panel_takes_three_to_four_lines_and_shows_the_whole_hook(tmp_path) -> None:
+    full = tiktok_editor._render_title_panel(output_path=tmp_path / "full.png", title=_LONG_HOOK, width=1080, height=1920)
+    clipped = tiktok_editor._render_title_panel(output_path=tmp_path / "clipped.png", title=_LONG_HOOK[:85], width=1080, height=1920)
+    assert full["line_count"] == 4 and not full["truncated"] and full["rendered_text"].replace("\n", " ") == _LONG_HOOK
+    assert clipped["line_count"] == 3 and not clipped["truncated"]
+    assert full["panel_bounds"][1] < clipped["panel_bounds"][1]          # the 4-line panel is the taller one
+
+
+def test_a_landscape_footer_panel_stays_at_two_lines(tmp_path) -> None:
+    panel = tiktok_editor._render_title_panel(output_path=tmp_path / "wide.png", title=_LONG_HOOK[:85], width=1920, height=1080)
+    assert panel["line_count"] == 2 and not panel["truncated"]
+
+
+def test_a_portrait_frame_uses_the_hook_before_the_card_length_clip_and_a_landscape_one_does_not() -> None:
+    selection = {"title_length_policy": {"input_title": _LONG_HOOK}}
+    assert tiktok_editor._portrait_title(_LONG_HOOK[:85], selection, width=1080, height=1920) == (_LONG_HOOK, True)
+    assert tiktok_editor._portrait_title(_LONG_HOOK[:85], selection, width=1920, height=1080) == (_LONG_HOOK[:85], False)
+    too_long = {"title_length_policy": {"input_title": _LONG_HOOK * 2}}
+    assert tiktok_editor._portrait_title(_LONG_HOOK[:85], too_long, width=1080, height=1920) == (_LONG_HOOK[:85], False)

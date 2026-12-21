@@ -299,6 +299,7 @@ _ENGAGEMENT_WEIGHTS = {
 }
 
 _TITLE_CARD_MAX_CHARACTERS = 90
+_TITLE_CARD_MAX_CHARACTERS_PORTRAIT = 150          # a portrait frame is narrow: its footer panel takes 3 to 4 lines, so the hook is not clipped at the landscape length (_portrait_title)
 _PROVIDER_HOOK_MAX_CHARACTERS = 160
 
 # Optional explicit title-card font override.  Never assume a Linux font path:
@@ -3516,14 +3517,23 @@ def render_tiktok_hook_edit(
     seo_title = caption_without_hashtags(title_text)
     if not seo_title:
         raise ValueError("TikTok publication requires a localized SEO cover hook")
+    frame_width = int(source_video_stream.get("width") or 1920)
+    frame_height = int(source_video_stream.get("height") or 1080)
+    seo_title, longer_hook = _portrait_title(seo_title, selection, width=frame_width, height=frame_height)
     _atomic_write_text(hook_text_path, seo_title + "\n")
     title_panel_path = hook_text_path.with_name("tiktok_title_panel.png")
     title_panel = _render_title_panel(
         output_path=title_panel_path,
         title=seo_title,
-        width=int(source_video_stream.get("width") or 1920),
-        height=int(source_video_stream.get("height") or 1080),
+        width=frame_width,
+        height=frame_height,
     )
+    if longer_hook and title_panel.get("truncated"):          # the longer hook does not fit in 4 lines without a cut: the clipped one, which ends at a word, is shown instead
+        seo_title = caption_without_hashtags(title_text)
+        _atomic_write_text(hook_text_path, seo_title + "\n")
+        title_panel = _render_title_panel(output_path=title_panel_path, title=seo_title, width=frame_width, height=frame_height)
+        longer_hook = False
+    title_panel["portrait_full_hook"] = longer_hook
     output_path.parent.mkdir(parents=True, exist_ok=True)
     temporary = output_path.with_name(
         f".{output_path.stem}.partial{output_path.suffix}"
@@ -4093,69 +4103,56 @@ def _render_title_panel(
     left = round(width * 0.046)
     right = round(width * 0.954)
     bottom = height - max(12, round(height * 0.011))
-    top = bottom - round(height * 0.20)
     radius = max(18, round(height * 0.026))
     accent_width = max(12, round(width * 0.0073))
-    draw.rounded_rectangle(
-        (left, top, right, bottom),
-        radius=radius,
-        fill=(236, 28, 36, 255),
-    )
-    draw.rounded_rectangle(
-        (left + accent_width, top, right, bottom),
-        radius=radius,
-        fill=(10, 12, 16, 255),
-    )
-
     text_left = left + accent_width + round(width * 0.022)
     text_right = right - round(width * 0.022)
     maximum_text_width = text_right - text_left
-    minimum_font_size = max(28, round(height * 0.032))
+    minimum_font_size = max(28, round(height * 0.032)) if height <= width else max(16, round(height * 0.026))          # a portrait frame is narrow (a 480x852 source is common): its minimum follows the frame, not a fixed 28 px, so 3 to 4 lines hold the hook
     maximum_font_size = max(minimum_font_size, round(height * 0.078))
     vertical_padding = round(height * 0.026)
-    maximum_text_height = bottom - top - (vertical_padding * 2)
+    # landscape: a panel of 2 lines.  portrait (taller than wide): 3 lines in a panel a little taller, and 4 lines in a taller one when the hook does not fit in 3
+    plans = [(2, 0.20)] if height <= width else [(3, 0.235), (4, 0.27)]
+
+    def layout_for(max_lines: int, ratio: float) -> tuple[ImageFont.FreeTypeFont, list[str], int, int] | None:
+        panel_top = bottom - round(height * ratio)
+        maximum_text_height = bottom - panel_top - (vertical_padding * 2)
+        for font_size in range(maximum_font_size, minimum_font_size - 1, -1):
+            font = _load_title_font(font_size)
+            found = _wrap_title_lines(draw=draw, value=title, font=font, maximum_width=maximum_text_width, max_lines=max_lines)
+            spacing = round(font_size * 0.23)
+            line_h = round(font_size * 1.18)
+            text_h = line_h * len(found) + spacing * (len(found) - 1)
+            if len(found) <= max_lines and all(draw.textlength(line, font=font) <= maximum_text_width for line in found) and text_h <= maximum_text_height:
+                return font, found, spacing, line_h
+        return None
+
     selected_layout: tuple[ImageFont.FreeTypeFont, list[str], int, int] | None = None
-    for font_size in range(maximum_font_size, minimum_font_size - 1, -1):
-        font = _load_title_font(font_size)
-        lines = _wrap_title_lines(
-            draw=draw,
-            value=title,
-            font=font,
-            maximum_width=maximum_text_width,
-        )
-        line_spacing = round(font_size * 0.23)
-        line_height = round(font_size * 1.18)
-        text_height = line_height * len(lines) + line_spacing * (len(lines) - 1)
-        widths_fit = all(
-            draw.textlength(line, font=font) <= maximum_text_width for line in lines
-        )
-        if len(lines) <= 2 and widths_fit and text_height <= maximum_text_height:
-            selected_layout = (font, lines, line_spacing, line_height)
+    ratio = plans[-1][1]
+    max_lines = plans[-1][0]
+    for max_lines, ratio in plans:
+        selected_layout = layout_for(max_lines, ratio)
+        if selected_layout is not None:
             break
+    top = bottom - round(height * ratio)
+    draw.rounded_rectangle((left, top, right, bottom), radius=radius, fill=(236, 28, 36, 255))
+    draw.rounded_rectangle((left + accent_width, top, right, bottom), radius=radius, fill=(10, 12, 16, 255))
 
     truncated = selected_layout is None
     if selected_layout is None:
         font_size = minimum_font_size
         font = _load_title_font(font_size)
-        lines = _wrap_title_lines(
-            draw=draw,
-            value=title,
-            font=font,
-            maximum_width=maximum_text_width,
-        )[:2]
+        lines = _wrap_title_lines(draw=draw, value=title, font=font, maximum_width=maximum_text_width, max_lines=max_lines)[:max_lines]
         if not lines:
             lines = [""]
-        while (
-            draw.textlength(lines[-1] + "…", font=font) > maximum_text_width
-            and lines[-1]
-        ):
+        while draw.textlength(lines[-1] + "…", font=font) > maximum_text_width and lines[-1]:
             lines[-1] = lines[-1][:-1].rstrip()
         lines[-1] += "…"
         line_spacing = round(font_size * 0.23)
         line_height = round(font_size * 1.18)
     else:
         font, lines, line_spacing, line_height = selected_layout
-        font_size = int(getattr(font, "size", font_size))
+        font_size = int(getattr(font, "size", minimum_font_size))
     text_height = line_height * len(lines) + line_spacing * (len(lines) - 1)
     text_top = top + (bottom - top - text_height) // 2
     for index, line in enumerate(lines):
@@ -4197,6 +4194,7 @@ def _wrap_title_lines(
     value: str,
     font: ImageFont.FreeTypeFont,
     maximum_width: int,
+    max_lines: int = 2,
 ) -> list[str]:
     words = value.split()
     full_line = " ".join(words)
@@ -4214,6 +4212,12 @@ def _wrap_title_lines(
             )
     if balanced_candidates:
         return min(balanced_candidates, key=lambda item: item[0])[1]
+    if max_lines > 2:
+        # the fewest lines the text fits in, cut so that the lines are of about one length (no line left with a stub)
+        for count in range(3, max_lines + 1):
+            best = _balanced_lines(draw, words, font, maximum_width, count)
+            if best is not None:
+                return best
 
     lines: list[str] = []
     current = ""
@@ -4227,6 +4231,42 @@ def _wrap_title_lines(
     if current:
         lines.append(current)
     return lines
+
+
+def _balanced_lines(draw: ImageDraw.ImageDraw, words: list[str], font: ImageFont.FreeTypeFont, maximum_width: int, count: int) -> list[str] | None:
+    """``words`` cut into exactly ``count`` lines that each fit ``maximum_width``, the cut that leaves the widest line narrowest (so no line is a stub); None when no cut fits."""
+    best: tuple[float, list[str]] | None = None
+
+    def split(start: int, left: int, taken: list[str]) -> None:
+        nonlocal best
+        if left == 1:
+            line = " ".join(words[start:])
+            if not line or draw.textlength(line, font=font) > maximum_width:
+                return
+            lines = taken + [line]
+            widest = max(draw.textlength(item, font=font) for item in lines)
+            if best is None or widest < best[0]:
+                best = (widest, lines)
+            return
+        for end in range(start + 1, len(words) - left + 2):
+            line = " ".join(words[start:end])
+            if draw.textlength(line, font=font) > maximum_width:
+                break
+            split(end, left - 1, taken + [line])
+
+    split(0, count, [])
+    return None if best is None else best[1]
+
+
+def _portrait_title(title: str, selection: Mapping[str, Any], *, width: int, height: int) -> tuple[str, bool]:
+    """(the hook the footer panel shows, whether it is the longer one): a portrait frame shows the hook as written before the card-length clip (up to _TITLE_CARD_MAX_CHARACTERS_PORTRAIT characters), because its panel takes 3 to 4 lines; a landscape frame keeps the clipped one."""
+    if height <= width:
+        return title, False
+    policy = selection.get("title_length_policy") if isinstance(selection, Mapping) else None
+    full = caption_without_hashtags(str((policy or {}).get("input_title") or "")) if isinstance(policy, Mapping) else ""
+    if full and len(title) < len(full) <= _TITLE_CARD_MAX_CHARACTERS_PORTRAIT:
+        return full, True
+    return title, False
 
 
 def _record_publication_artifacts(
