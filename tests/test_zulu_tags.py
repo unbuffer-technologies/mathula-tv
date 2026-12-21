@@ -49,3 +49,24 @@ def test_sentences_are_split_where_the_planner_splits_them() -> None:
 def test_the_locative_prefix_is_written_in_lower_case_before_the_voice_speaks_it() -> None:
     out, changes = abbreviations.expand("EJohannesburg nino-MMC, ETshwane, EFF, Eskom, ENCA")
     assert out == "eJohannesburg nino-MMC, eTshwane, EFF, Eskom, ENCA" and len(changes) == 2
+
+
+_AKUSONA = "a[HortPre]ku[SCHort][15]si[OC][7]on[VRoot]a[VT]"
+_AKULONA = "a[HortPre]ku[SCHort][15]li[OC][5]on[VRoot]a[VT]"
+_IGUNYA = "i[NPrePre][5]li[BPre][5]gunya.5-6[NStem]"
+_ADV = "nga[AdvPre]impela[Adv]"
+
+
+def test_a_negative_copula_whose_class_is_not_the_nouns_is_flagged_and_the_agreeing_one_is_not():
+    wrong = zulu_tags.tag_sentence("Akusona ngempela igunya lethu.", {"akusona": [_AKUSONA], "ngempela": [_ADV], "igunya": [_IGUNYA]})
+    flagged = [a for a in wrong["alerts"] if a["flag"] == "copula_class_mismatch"]
+    assert len(flagged) == 1 and flagged[0]["words"] == ["Akusona", "igunya"] and flagged[0]["copula_class"] == "7" and flagged[0]["noun_class"] == "5"
+    right = zulu_tags.tag_sentence("Akulona ngempela igunya lethu.", {"akulona": [_AKULONA], "ngempela": [_ADV], "igunya": [_IGUNYA]})
+    assert not [a for a in right["alerts"] if a["flag"] == "copula_class_mismatch"]
+
+
+def test_the_copula_only_looks_a_few_words_ahead_and_at_the_first_noun():
+    far = zulu_tags.tag_sentence("Akusona a b c igunya.", {"akusona": [_AKUSONA], "igunya": [_IGUNYA]})
+    assert not [a for a in far["alerts"] if a["flag"] == "copula_class_mismatch"]
+    no_analysis = zulu_tags.tag_sentence("Akusona igunya.", {})
+    assert not no_analysis["alerts"]

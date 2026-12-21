@@ -23,6 +23,10 @@ _TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9'-]*")
 _SENTENCE = re.compile(r"(?<=[.?!])\s+")
 _CAPITAL_LOCATIVE = re.compile(r"\bE[A-Z][a-z]+")          # EJohannesburg, ETshwane: not EFF, ENCA, Eskom
 LINK_RUN = 3                                                   # this many possessive/locative words in a row is a chain
+_COPULA = re.compile(r"\[SC(?:Hort)?\]\[15\][a-z]+\[OC\]\[(\w+)\]on\[VRoot\]a\[VT\]$")          # aku-sona / aku-lona / aku-yona: the impersonal "it is not (it)", ending in the absolute pronoun of a class
+_NOUN_CLASS = re.compile(r"^[iua]\[NPrePre\]\[(\w+)\]")          # a noun reading that STARTS with its pre-prefix (igunya, umsebenzi): not an adverb or a locative that has a noun inside it (ngempela, kuphela, esomsebenzi)
+_NUMBERED_CLASS = re.compile(r"^\d+a?$")
+COPULA_NOUN_WINDOW = 3                                         # the noun the copula is about stands within this many words after it ("Akulona ngempela igunya lethu")
 READING_NOTE = ("NO PARSE is a flag, not proof of an error: the analyser does not know names, loanwords or the voice-made forms (yi-EFF, kwi-EFF, ne-EFF), and misses real words too (yinhlangano, "
                 "zingxoxo, lemeya, izimpilo, locatives in e-...-ni, -ebesi- verbs); it also parses a name as a verb (Mphahlele) and takes the first reading of an ambiguous word. Look at the word and the "
                 "English; change it only when the Zulu says something the English does not. The tags are for structure: who a relative clause describes, what a concord agrees with, what a chain of "
@@ -49,7 +53,7 @@ def tag_sentence(sentence: str, analyses: Mapping[str, Sequence[str]] | None = N
     rows: list[dict[str, Any]] = []
     for i, word in enumerate(words):
         reading = list(analyses.get(word.lower()) or [])
-        rows.append({"word": word, "tags": reading[0] if reading else None, "readings": len(reading), "name_like": _is_name_like(word, i), "parsed": bool(reading)})
+        rows.append({"word": word, "tags": reading[0] if reading else None, "readings": len(reading), "all": reading, "name_like": _is_name_like(word, i), "parsed": bool(reading)})
     alerts: list[dict[str, Any]] = []
     for i, row in enumerate(rows):
         tags = row["tags"] or ""
@@ -57,6 +61,20 @@ def tag_sentence(sentence: str, analyses: Mapping[str, Sequence[str]] | None = N
             before = next((r["word"] for r in reversed(rows[:i]) if r["tags"] and "NStem" in r["tags"]), None)
             alerts.append({"flag": "relative_who_is", "word": row["word"], "tags": tags,
                            "describes": before, "note": f"'{row['word']}' is a relative clause with a copula ('who is ...'); it will be taken to describe the noun before it ('{before}'). Check that noun is the one the English means."})
+    for i, row in enumerate(rows):          # akusona igunya: no class the copula can be (-sona is 7, but -wona is 2, 3 or 6: every reading counts) is the noun's class (a real news corpus keeps them together: akulona iqiniso 18, akusona isikhathi 11, akuyona into 67)
+        copula_classes = {c for reading in row["all"] for c in _COPULA.findall(reading) if _NUMBERED_CLASS.match(c)}          # not the person pronouns (1pp, 2ps)
+        if not copula_classes:
+            continue
+        for later in rows[i + 1:i + 1 + COPULA_NOUN_WINDOW]:
+            if later["tags"] and ("[AdvPre]" in later["tags"] or "[Adv]" in later["tags"]):          # ngempela, nje, neze: skipped; the next word is the one the copula is about
+                continue
+            noun_classes = {c for reading in later["all"] if "NStem" in reading for c in _NOUN_CLASS.findall(reading)}
+            if noun_classes:
+                if not (copula_classes & noun_classes):
+                    alerts.append({"flag": "copula_class_mismatch", "words": [row["word"], later["word"]], "copula_class": "/".join(sorted(copula_classes)), "noun_class": "/".join(sorted(noun_classes)),
+                                   "note": f"'{row['word']}' is the copula of class {'/'.join(sorted(copula_classes))} but '{later['word']}' (the noun it is about) reads as class {'/'.join(sorted(noun_classes))}: the copula takes the noun's class (akulona igunya, akusona isikhathi, akuyona into). "
+                                           "A flag, not proof: the analyser's class for a noun can be wrong, so check the noun's class before you change it."})
+            break          # the first word that is not an adverb: if it is not a noun (wonke, zonke, ukuthi, a relative) there is nothing to compare
     run: list[str] = []
     for row in rows + [{"word": "", "tags": None, "parsed": True}]:
         tags = row["tags"] or ""

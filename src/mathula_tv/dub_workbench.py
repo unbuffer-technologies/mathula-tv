@@ -2408,6 +2408,16 @@ class Workbench:
         capitals = capital_locative.findall(spoken)
         if capitals:
             problems.append({"flag": "capital_locative", "evidence": capitals, "note": "write the locative prefix in lower case before a name (eJohannesburg, not EJohannesburg): the voice reads a capital E as an English word"})
+        if re.search(r"\bak(?:u[a-z]|w)ona\b", spoken, re.IGNORECASE):          # a negative copula (akusona, akulona, akuyona ...): read its class against the noun it is about (zulu_tags, ZulMorph tags); only asked for when the text has one
+            try:
+                from . import zulu_tags
+
+                for sentence in zulu_tags.tag_text(spoken):
+                    for alert in sentence["alerts"]:
+                        if alert.get("flag") == "copula_class_mismatch":
+                            problems.append({"flag": "copula_class_mismatch", "evidence": [" ".join(alert["words"])], "note": alert["note"]})
+            except Exception:  # noqa: BLE001 - the analyser may be absent: no reading, no flag
+                pass
         from .zulu_punctuation import check as punctuation_check
 
         for found in punctuation_check(spoken):          # a comma against what real news does, with its count (a signal: the ear and the grammar reviewer decide)
