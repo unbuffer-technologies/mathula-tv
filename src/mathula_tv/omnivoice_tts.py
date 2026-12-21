@@ -2820,6 +2820,9 @@ class OmniVoiceTTSBackend:
         self.splice_sync = True             # each join of a mix where there is speech is lined up first (sync_join): the primed track moved by the lag at which the two syllables' loudness shapes agree
         self.splice_inside_prefix = False   # a name with a Zulu prefix is taken alone and joined inside its prefix, at the moment the two generations look most alike (not with the word before it)
         self.splice_phrases = False         # and widens each swapped stretch to the nearest real pauses (at most 3 words each way), so its joins fall in silence
+        self.name_language = False          # priming by language: no name is taken from the speaker's audio; the sentence is spoken with the PLAIN reference and the model's language tag of the name's own language (name_language_of), and the name is mixed in from it as a primed name is
+        self.name_languages: dict[str, str] = {}          # {name, or one word of it, in lower case: the language tag} the job decides (voice.json "name_languages"); a name that is not listed keeps the default
+        self.name_language_default = "zu"          # the tag of a name that is not listed
         self.priming = True          # False: the reference clip only; no name of the speaker is put in front of it and none is kept out of the pronunciation dictionary (phonetic respelling decides how a name is read)
         self.pin_to_reference = False          # a primed sentence is spoken for the length the plain reference clip gives it (its pace), not the length its primed reference gives it
         self.match_primer_syllables = 0.0          # 0: the names are put in front of the reference as the speaker said them; 1.5 (say): a name said faster than the reference clip is slowed toward its syllable speed, at most this many times longer
@@ -2936,6 +2939,50 @@ class OmniVoiceTTSBackend:
         self._banks[key].reference_per_unit = self.reference_per_unit          # the bank is shared by the copies of this backend: each call says how it wants the reference chosen
         return self._banks[key]
 
+    def _language_entry(self, snippet_text: str) -> str | None:
+        """The language tag the job gives a name (voice.json "name_languages"): the whole name as the dub writes it ("victoria mxenge") if it is listed, else its last word's (the surname), else any word's; None when it is not listed."""
+        words = [re.sub(r"^\W+|\W+$", "", w).lower() for w in str(snippet_text).split()]
+        words = [w for w in words if w and w not in NAME_CONNECTORS]
+        table = {str(k).lower(): str(v) for k, v in (self.name_languages or {}).items() if v}
+        for key in (" ".join(words), *reversed(words)):
+            if key in table:
+                return table[key]
+        return None
+
+    def _entry_of(self, primer: Mapping[str, Any] | None) -> str | None:
+        try:
+            return self._language_entry(str(primer["snippets"][0][0])) if primer else None
+        except (KeyError, IndexError, TypeError):
+            return None
+
+    def name_language_of(self, primer: Mapping[str, Any]) -> str:
+        """The model's language tag for a primed name (_language_entry; "en+primed" is the tag "en"), the default when the job does not list it."""
+        entry = self._entry_of(primer)
+        return (entry.split("+")[0] if entry else None) or self.name_language_default
+
+    def _name_ref(self, bank: Any, reference: Reference, primer: Mapping[str, Any] | None) -> Reference:
+        """The reference a name's sentence is spoken with: the plain one in language priming, or (the job lists the name as "en+primed") the speaker's own saying of the name in front of it as well."""
+        entry = self._entry_of(primer)
+        if self.name_language and not (entry and entry.endswith("+primed")):
+            return reference
+        return bank.primed(reference, primer, self.match_primer_syllables)
+
+    def _only_listed_names(self, primer: Mapping[str, Any] | None) -> dict[str, Any] | None:
+        """Language priming draws a name again only when the job lists a language for it: a name the Zulu setting says well (the default) is left to the host's own reading.  None when none of the primer's names is listed."""
+        if not primer:
+            return None
+        chosen = [s for s in (primer.get("pool") or primer["snippets"]) if self._language_entry(str(s[0]))]
+        if not chosen:
+            return None
+        names = sorted(_primer_words(chosen))
+        reps = 1
+        if any((self._language_entry(str(s[0])) or "").endswith("+primed") for s in chosen):          # the speaker's saying of the name goes in front of the reference, as many times as it fits (narrow_primer)
+            reps = PRIMER_REPS
+            total = sum(s[2] for s in chosen) + PRIMER_GAP_S * len(chosen)
+            while reps > 1 and total * reps > PRIMER_MAX_S:
+                reps -= 1
+        return {"names": names, "snippets": chosen, "reps": reps, "seconds": sum(s[2] for s in chosen) * reps, "pool": chosen, "pool_names": names}
+
     def span_primers(self, group: Mapping[str, Any], spans: Sequence[str], job_root: Path | str | None) -> list[dict[str, Any] | None]:
         """For each span, the speaker's own names it carries (ReferenceBank.primer_for), or None."""
         if not self.priming:
@@ -2944,7 +2991,8 @@ class OmniVoiceTTSBackend:
             bank = self.bank_for(job_root)
             start = int(group.get("start_ms") or 0)
             end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
-            return [bank.primer_for(str(group.get("speaker_id") or ""), start / 1000.0, end / 1000.0, span, self.primer_usual_pace and not (self.splice_mix and self.splice_names), self.primer_align) for span in spans]
+            found = [bank.primer_for(str(group.get("speaker_id") or ""), start / 1000.0, end / 1000.0, span, self.primer_usual_pace and not (self.splice_mix and self.splice_names), self.primer_align) for span in spans]
+            return [self._only_listed_names(p) for p in found] if self.name_language else found
         except Exception:                      # noqa: BLE001 - a primer is an improvement, never a reason a unit cannot be spoken
             return [None] * len(spans)
 
@@ -3346,7 +3394,7 @@ class OmniVoiceTTSBackend:
             times of each); a service that cannot is answered by speaking each lead alone as well and warping it onto the start of the generation (voice_takes.align_end)."""
             use_words = getattr(self, "service_aligns", None) is not False          # a unit of one sentence has no lead to cut, but its words are the Studio's word strip and the cut of its stray ends
 
-            refs = [bank.primed(reference, primer, self.match_primer_syllables) for primer in primers]
+            refs = [self._name_ref(bank, reference, primer) for primer in primers]          # language priming: the plain reference, unless the job says a name is also primed from the speaker ("en+primed")
             take_no = take_count[0]
             take_count[0] += 1
             salt = f"{reference.start_s:.2f}-{reference.end_s:.2f}"
@@ -3378,6 +3426,8 @@ class OmniVoiceTTSBackend:
 
                 def primed_kwargs(index: int, text: str, tag: str, primer: Mapping[str, Any] | None = None, ref: Reference | None = None) -> dict[str, Any]:
                     kwargs = dict(spans=[text], gaps_ms=[], reference=ref or refs[index], speed=unit_speed, lora=self.lora, generation=self.generation, align=True, seeds=[seed_for(index, text, tag, salt, (primer or primers[index])["names"])])
+                    if self.name_language:          # the name is said in its own language: the tag of the generation that the name is cut from
+                        kwargs["languages"] = [self.name_language_of(primer or primers[index])]
                     if self.pin_to_reference:          # the length is what the PLAIN reference gives this text (the model's own estimate from the clip's characters a second): the names in front of it say how the names sound, and nothing else
                         kwargs["durations_s"] = [round(od.estimate_seconds([text], [], reference.text, reference.seconds, unit_speed), 3)]
                     return kwargs
@@ -3399,7 +3449,7 @@ class OmniVoiceTTSBackend:
                             parts = {p for w in words_s[region[0]: region[1] + 1] for p in re.split(r"[-\s]+", re.sub(r"^\W+|\W+$", "", w).lower()) if p}
                             parts |= {NUMBER_RESPELLED[p] for p in parts if p in NUMBER_RESPELLED}
                             sub = None if (self.splice_phrases or not self.name_alone) else narrow_primer(primer, parts)
-                            plan.append((region, sub or primer, refs[index] if sub is None else bank.primed(reference, sub, self.match_primer_syllables)))
+                            plan.append((region, sub or primer, refs[index] if sub is None else self._name_ref(bank, reference, sub)))
                         region_cache[key] = plan
                     return region_cache[key]
 
@@ -3413,14 +3463,14 @@ class OmniVoiceTTSBackend:
                     if primer is None:
                         continue
                     sentences_in = [x for x in vt.SENTENCE_END.split(spans[index].strip()) if x.strip()]
-                    if self.splice_names and self.span_sentences > 1 and len(sentences_in) >= 1 and sum(len(x.split()) for x in sentences_in) == len(spans[index].split()):
+                    if self.splice_names and (self.span_sentences > 1 or self.name_language) and len(sentences_in) >= 1 and sum(len(x.split()) for x in sentences_in) == len(spans[index].split()):
                         for j in reversed(range(len(sentences_in))):
                             if name_runs(sentences_in[j].split(), primer_names(primer)):
                                 text_in = sentence_plan(index, j, sentences_in)[2]
                                 for _region, sub, sub_ref in region_plan(index, sentences_in[j]):          # every name is primed alone: one generation of the sentence for each
                                     if ("s", index, text_in, tuple(sub["names"])) not in futures:
                                         futures[("s", index, text_in, tuple(sub["names"]))] = pool.submit(synth, **primed_kwargs(index, text_in, "primed-sentence", sub, sub_ref))
-                    else:
+                    elif not self.name_language:          # language priming never speaks a whole span in a name's language: only the name is taken
                         futures[("b", index)] = pool.submit(synth, **primed_kwargs(index, sent[index], "primed"))
                 first = first_pass[host_key] if reused else first_future.result()
                 if not isinstance(first.get("words"), list):
@@ -3436,7 +3486,7 @@ class OmniVoiceTTSBackend:
                     sentences_in = [x for x in vt.SENTENCE_END.split(spans[index].strip()) if x.strip()]
                     n_lead = len(leads[index].split()) if leads[index] else 0
                     now_times = words_by_span[index]
-                    if self.splice_names and self.span_sentences > 1 and len(sentences_in) >= 1 and isinstance(now_times, list) and len(now_times) == len(sent[index].split()) and sum(len(x.split()) for x in sentences_in) == len(spans[index].split()):
+                    if self.splice_names and (self.span_sentences > 1 or self.name_language) and len(sentences_in) >= 1 and isinstance(now_times, list) and len(now_times) == len(sent[index].split()) and sum(len(x.split()) for x in sentences_in) == len(spans[index].split()):
                         ranges, at = [], n_lead
                         for x in sentences_in:
                             ranges.append((at, at + len(x.split()) - 1, x))
@@ -3479,6 +3529,8 @@ class OmniVoiceTTSBackend:
                         if redone:
                             parts[index], words_by_span[index] = audio_now, times_now
                             continue
+                    if self.name_language:          # no name could be mixed in (its words have no time): the span stays as the host said it
+                        continue
                     natural = len(vt.trim_zero_pads(parts[index])[0]) / rate_seen
                     reply = fetch(("b", index), primed_kwargs(index, sent[index], "primed"))
                     if not isinstance(reply.get("words"), list) or not reply["words"]:
@@ -3524,7 +3576,7 @@ class OmniVoiceTTSBackend:
                 if isinstance(registry, dict):
                     for text_, lead_, follow_ in zip(sent, leads, follows):
                         registry[text_] = (lead_, follow_ if with_words else None)
-                if with_words and any(ref is not reference for ref in refs):
+                if with_words and (any(ref is not reference for ref in refs) or (self.name_language and any(primers))):          # language priming keeps the plain reference: a primed pass is still wanted for the names it lists
                     return ask_per_reference(sent), 0
                 reply = synth(spans=sent, gaps_ms=[max(0, g) for g in gaps] + [0] * len(heard), reference=reference, speed=unit_speed, lora=self.lora, generation=self.generation, **({"align": True} if with_words else {}),
                                                seeds=[seed_for(i, text, "first", salt) for i, text in enumerate(sent)])

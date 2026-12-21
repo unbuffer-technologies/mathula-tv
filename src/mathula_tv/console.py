@@ -641,6 +641,14 @@ class Console:
         for flag in ("host_spaced", "host_per_draw", "splice_refine", "splice_phrases", "splice_inside_prefix"):
             if data.get(flag) is True:
                 voice[flag] = True          # a better splice: cuts where the two generations look alike, name at its host's level; stretches widened to real pauses
+        if data.get("name_language") is True:
+            voice["name_language"] = True          # names are not taken from the speaker's audio: the plain reference, and the model's language tag of each name's own language
+            if isinstance(data.get("name_languages"), dict):
+                voice["name_languages"] = {str(k): str(v) for k, v in data["name_languages"].items()}
+            if isinstance(data.get("name_language_default"), str):
+                voice["name_language_default"] = data["name_language_default"]
+        if data.get("timbre_match") is False:
+            voice["timbre_match"] = False          # the voices keep the colour they were made in (no matching to the source speaker's tone)
         if data.get("priming") is False:
             voice["priming"] = False          # the reference clip only: names are read from their spelling (the pronunciation dictionary and the respelling rules)
         if data.get("pin_to_reference") is True:
@@ -673,6 +681,9 @@ class Console:
             copy.match_primer_syllables = float(voice.get("primer_syllables") or 0.0)
             copy.pin_to_reference = voice.get("pin_to_reference") is True
             copy.priming = voice.get("priming") is not False
+            copy.name_language = voice.get("name_language") is True
+            copy.name_languages = {str(k).lower(): str(v) for k, v in (voice.get("name_languages") or {}).items()}
+            copy.name_language_default = str(voice.get("name_language_default") or "zu")
             copy.primer_usual_pace = voice.get("primer_usual_pace") is not False
             copy.splice_mix = voice.get("splice_mix") is not False
             copy.primer_align = voice.get("primer_align") is not False
@@ -1127,10 +1138,24 @@ class Console:
                                   "primed": [[{"url": f"/audio/{x['file']}", "text": x["text"], "names": x.get("names") or [], "stretched": bool(x.get("stretched"))} for x in ((data.get("primed") or {}).get(str(k)) or {}).get(str(t), [])] for t in range(3)],
                                   "marked": pins[k] is not None,
                                   "start": words[0]["start"] if words else offset, "end": words[-1]["end"] if words else offset})
-        key = hashlib.sha256(("|".join(p[0] for p in prepared) + "|speech-level-matched-v3-quiet-stretches|first-word-at-window-start|begins-where-the-speakers-mouth-does-v2-opener-before-the-window|room-tone-under-fades-v1|unit-waits-for-the-speakers-last-unit-v1|" + room_tone.FLOOR_TAG + ("" if room_tone.MIN_DELTA_DB == 40.0 else f"|bed{room_tone.MIN_DELTA_DB:g}")).encode("utf-8")).hexdigest()[:32]
+        timbre_on = not any(isinstance(p[8], dict) and p[8].get("timbre_match") is False for p in prepared)          # voice.json "timbre_match": false leaves the voices in the colour they were made in
+        key = hashlib.sha256(("|".join(p[0] for p in prepared) + "|speech-level-matched-v3-quiet-stretches|first-word-at-window-start|begins-where-the-speakers-mouth-does-v2-opener-before-the-window|room-tone-under-fades-v1|unit-waits-for-the-speakers-last-unit-v1|" + ("|timbre-v1" if timbre_on else "") + room_tone.FLOOR_TAG + ("" if room_tone.MIN_DELTA_DB == 40.0 else f"|bed{room_tone.MIN_DELTA_DB:g}")).encode("utf-8")).hexdigest()[:32]
         target = self.audio_dir / f"{key}.wav"
         if not target.is_file():
             leveled = speech_level.match([a for _, a in pieces], rate)          # every unit at one speech level: a quiet reference clip no longer makes a quiet voice
+            if timbre_on:
+                try:                                                       # every speaker in the tone of the same speaker in the source: one microphone, no jump in colour at a change of speaker (timbre_match)
+                    from . import timbre_match
+
+                    source_path = self._omni_with(prepared[0][8]).bank_for(prepared[0][1]).audio_path
+                    source_audio, source_rate = sf.read(str(source_path), dtype="float32", always_2d=True)
+                    windows: dict[str, list[tuple[float, float]]] = {}
+                    for p in prepared:
+                        g = p[2]
+                        windows.setdefault(str(g.get("speaker_id") or ""), []).append((int(g.get("start_ms") or 0) / 1000.0, int(g.get("source_end_ms") or (int(g.get("start_ms") or 0) + int(g.get("source_span_ms") or 0))) / 1000.0))
+                    leveled, self.last_timbre = timbre_match.match(leveled, [str(p[2].get("speaker_id") or "") for p in prepared], rate, source_audio.mean(axis=1), int(source_rate), windows)
+                except Exception:                                          # noqa: BLE001 - an improvement, never a reason the dub cannot be made
+                    pass
             pieces = [(at, a) for (at, _), a in zip(pieces, leveled)]
             track = np.zeros(max(at + len(a) for at, a in pieces), dtype=np.float32)
             for at, a in pieces:
