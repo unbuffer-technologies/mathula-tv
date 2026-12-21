@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .atomic_io import atomic_write_json, read_json
-from .dub_fit import measure_text_fit
+from .dub_fit import lead_in_after, measure_text_fit
 from .placed_view import NOTE as PLACED_VIEW_NOTE
 from .voice_limits import MURMUR_NOTE, murmurs
 from .dub_submission import score_submission_dir, validate_submission, write_submission
@@ -2272,7 +2272,7 @@ class Workbench:
                 source_text=request.get("source_text", ""), output_root=root,
                 voice_info=pick_voice_info(self.voices, request.get("speaker_id"), request["start_ms"],
                                            request["end_ms"], self.segments),
-                pronunciation_root=self.pronunciation_root,
+                pronunciation_root=self.pronunciation_root, lead_in=request.get("lead_in"),
             )
             return out
 
@@ -2320,7 +2320,9 @@ class Workbench:
                 continue
             position, unit = by_id[key]
             following = ordered[position + 1] if position + 1 < len(ordered) else None
-            requests.append({"item_id": key, "text": text, "start_ms": int(unit["start_ms"]), "end_ms": int(unit["end_ms"]),
+            before = ordered[position - 1] if position else None          # the unit before, as it stands in the submission: the finish speaks its last sentence in front of this unit's first (dub_fit.lead_in_after)
+            lead_in = lead_in_after(self.tts, before, voice_info=pick_voice_info(self.voices, before.get("speaker_id"), int(before["start_ms"]), int(before["end_ms"]), self.segments), pronunciation_root=self.pronunciation_root) if before else None
+            requests.append({"item_id": key, "text": text, "lead_in": lead_in, "start_ms": int(unit["start_ms"]), "end_ms": int(unit["end_ms"]),
                              "next_start_ms": int(following["start_ms"]) if following else None, "speaker_id": unit.get("speaker_id") or "SPEAKER_00",
                              "source_text": " ".join(english.get(str(x), "") for x in unit.get("source_segment_ids") or [])})
             labels.append(key)

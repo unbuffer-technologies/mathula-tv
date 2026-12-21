@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .atomic_io import atomic_write_json, read_json
-from .dub_fit import measure_text_fit
+from .dub_fit import lead_in_after, measure_text_fit
 from .dub_voices import pick_voice_info
 from .episode_scoring import _load_context, score_items
 
@@ -230,6 +230,10 @@ def score_submission_dir(
             else (int(next_start_after_ms) if next_start_after_ms is not None else None)
         )
         jobs.append((item, next_start, _source_text(item, segments_by_id, shared_ids)))
+    leads: dict[str, str | None] = {}
+    for index, item in enumerate(raw_items):          # the finish speaks the sentence the unit before ends in in front of this unit's first sentence: so does the measurement (dub_fit.lead_in_after)
+        before = raw_items[index - 1] if index else None
+        leads[str(item["item_id"])] = lead_in_after(tts, before, voice_info=pick_voice_info(voices or {}, str(before["speaker_id"]), int(before["start_ms"]), int(before["end_ms"]), segments), pronunciation_root=pronunciation_root) if before else None
 
     def measure(job: tuple[Mapping[str, Any], int | None, str]) -> dict[str, Any]:
         item, next_start, source_text = job
@@ -239,7 +243,7 @@ def score_submission_dir(
             output_root=measure_root,
             voice_info=pick_voice_info(voices or {}, str(item["speaker_id"]), int(item["start_ms"]),
                                        int(item["end_ms"]), segments),
-            pronunciation_root=pronunciation_root,
+            pronunciation_root=pronunciation_root, lead_in=leads.get(str(item["item_id"])),
         )
 
     # Every unit is synthesised by Azure (one request per unit, cached by text): done one after another, a full submission took 7.6 minutes

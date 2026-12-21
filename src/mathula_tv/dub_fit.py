@@ -56,6 +56,27 @@ def _group(
     }
 
 
+def lead_in_after(tts: Any, previous: Mapping[str, Any] | None, *, voice_info: Mapping[str, Any] | None, pronunciation_root: Path | None) -> str | None:
+    """The sentence the studio puts in front of a unit's first sentence: the last sentence of the unit before (voice_takes.lead_sentence of its last span, the spans the voice is given).  A measurement made
+    with it is drawn as the finish draws the unit (job b710f23c: without it unit 5 measured 25.40 s and finished 26.23 s).  None for the first unit, or a voice that does not plan spans."""
+    if not previous or not hasattr(tts, "plan"):
+        return None
+    try:
+        from . import voice_takes as vt
+
+        text = str(previous.get("zulu_text") or "").strip()
+        if not text:
+            return None
+        item_id = str(previous.get("item_id") or "previous")
+        start, end = int(previous.get("start_ms") or 0), int(previous.get("end_ms") or 0)
+        group = _group(item_id=item_id, speaker_id=str(previous.get("speaker_id") or "SPEAKER_00"), start_ms=start, end_ms=max(end, start + 1), source_text="")
+        group["parts"] = [{"type": "text", "segment_id": f"{item_id}_seg", "text": text}]
+        spans, _gaps = tts.plan(group, dict(voice_info or {}), pronunciation_root)
+        return vt.lead_sentence(spans[-1]) if spans else None
+    except Exception:  # noqa: BLE001 - a measurement without the lead is the measurement as it was
+        return None
+
+
 def measure_text_fit(
     tts: Any,
     *,
@@ -71,6 +92,7 @@ def measure_text_fit(
     voice_info: Mapping[str, Any] | None = None,
     pronunciation_root: Path | None = None,
     force: bool = False,
+    lead_in: str | None = None,
 ) -> dict[str, Any]:
     """Synthesize ``text`` for real and report how it sits in ``[start_ms, end_ms]``.
 
@@ -97,6 +119,8 @@ def measure_text_fit(
     group = _group(
         item_id=item_id, speaker_id=speaker_id, start_ms=start_ms, end_ms=end_ms, source_text=source_text,
     )
+    if lead_in:          # the sentence the unit before ends in: the finish speaks it in front of this unit's first sentence (and cuts it away), so the measurement does too (omnivoice_tts.speak lead_in)
+        group["lead_in"] = str(lead_in)
     is_bridge = (
         group["source_span_ms"] <= _BRIDGE_MAX_SOURCE_SPAN_MS
         and len(re.findall(r"\w+", source_text)) <= _BRIDGE_MAX_WORD_COUNT

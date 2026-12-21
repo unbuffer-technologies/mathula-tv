@@ -2830,6 +2830,7 @@ class OmniVoiceTTSBackend:
         self.repair_defects = True       # a take with a hole inside a word or a dragged-out word is spoken once more and the span of the better take is kept (one repair, voice_takes.word_defects)
         self.anchor_run_on_ms: int | None = None          # ms: a join whose English phrase begins after a silence shorter than this is not waited for, the next sentence follows at once (block_sync.RUN_ON); None = every join waits for its phrase
         self.anchor_blocks: int | None = None          # ms: the blocks of a unit are placed where the English phrases begin (block_sync), their joins no shorter than this; None = the joins as the voice made them
+        self.measure_all_takes = (os.environ.get("MATHULA_MEASURE_ALL_TAKES") or "1").strip().lower() not in {"0", "false", "no", "off"}          # a measurement makes the draws the studio makes (three where a span carries names, the best kept), so its length is the finished one (job b710f23c: unit 3 +0.3 s from the pick)
         self.placed_measure = False          # the unit a measurement (synthesize_group) makes is laid out as the render lays it (block_sync.retime), so its length is the one the unit will have: set by the dubbing agent's workbench, off for every other caller
         self.phrase_pairs = False          # a listener's pairing of the dub's sentences with the English phrases they answer (phrase_pairs.py) fills the joins the aligned words give no anchor for, and sets where a unit begins; best effort
         self.clause_pauses: tuple[int, int] | None = None          # (after a comma, after a sentence) in ms, the least silence at a clause end (clause_pause_markers); None = the source speaker's own pauses only
@@ -3900,7 +3901,9 @@ class OmniVoiceTTSBackend:
         from . import draws as dr
 
         marked = dr.load(job_root)
-        request_hash = hashlib.sha256(json.dumps({"placed": bool(self.placed_measure and self.anchor_blocks), **({"run_on": self.anchor_run_on_ms} if self.anchor_run_on_ms and self.placed_measure and self.anchor_blocks else {}), "spans": spans, "gaps": gaps, "ref": [reference.start_s, reference.end_s], "speed": unit_speed, "stretch": self._unit_stretch(group), "lora": self.lora,
+        lead_in = str(group.get("lead_in") or "").strip() or None          # the last sentence of the unit before, as the studio gives it
+        all_takes = bool(self.placed_measure and self.measure_all_takes)
+        request_hash = hashlib.sha256(json.dumps({"placed": bool(self.placed_measure and self.anchor_blocks), **({"lead_in": lead_in} if lead_in else {}), **({"all_takes": True} if all_takes else {}), **({"run_on": self.anchor_run_on_ms} if self.anchor_run_on_ms and self.placed_measure and self.anchor_blocks else {}), "spans": spans, "gaps": gaps, "ref": [reference.start_s, reference.end_s], "speed": unit_speed, "stretch": self._unit_stretch(group), "lora": self.lora,
                                                   "natural": 10, "generation": {**getattr(self.client, "default_generation", {}), **(self.generation or {})}, "retakes": [dr.retake_for(marked, sp, reference.start_s, reference.end_s) for sp in spans], **({"seeds": [dr.seed_for(marked, sp, reference.start_s, reference.end_s) for sp in spans]} if any(dr.seed_for(marked, sp, reference.start_s, reference.end_s) is not None for sp in spans) else {}), "primers": [None if p is None else [p["names"], p["reps"]] for p in self.span_primers(group, spans, job_root)]},
                                                  ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         manifest = output_path.with_suffix(".omnivoice.json")
@@ -3913,7 +3916,7 @@ class OmniVoiceTTSBackend:
                 reuse = False
         if not reuse:
             output_path.parent.mkdir(parents=True, exist_ok=True)
-            audio, rate, answer, natural, reference = self.speak(group, spans, gaps, job_root)
+            audio, rate, answer, natural, reference = self.speak(group, spans, gaps, job_root, all_takes=all_takes, lead_in=lead_in)
             if self.placed_measure and self.anchor_blocks and len(spans) > 1:
                 audio, natural = self._place_blocks(group, spans, job_root, audio, rate, natural)
             output_path.write_bytes(wav_bytes(audio, rate))
