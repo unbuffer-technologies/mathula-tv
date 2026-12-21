@@ -1973,7 +1973,7 @@ class Workbench:
         return (found["predicted_ms"], float(found["band_pct"])) if found else (None, None)
 
     WEIGHT_CHECK_NOTE = ("Your own count of each unit's weight (a letter 1.0, a space 0.2, a punctuation mark 0.5, a digit 3.5) against what the voice's rule gives that text, so a miscount shows before it moves a unit by seconds: "
-                         "off_pct is (your count - actual) / actual. More than 1% either way is a miscount: count that wording again, letter by letter. It checks your arithmetic; it does not choose your words, and the length is still worked from your count.")
+                         "the reading says whether your count is within 1% and, if not, which way it is off and roughly how far (1-3%, 3-10%, more). The true weight is not given: count that wording again, letter by letter. It checks your arithmetic; it does not choose your words, and the length is still worked from your count.")
 
     def _is_omnivoice(self) -> bool:
         """Whether the voice is OmniVoice (it has the length formula); False when no voice is loaded."""
@@ -1994,8 +1994,13 @@ class Workbench:
         if actual <= 0:
             return {"unit": label, "problem": "the text has no weight"}
         off = (counted - actual) / actual * 100.0
-        reading = "counted right" if abs(off) <= 1.0 else ("counted too high: recount" if off > 0 else "counted too low: recount")
-        return {"unit": label, "your_count": round(counted, 1), "actual_weight": round(actual, 1), "off_pct": round(off, 1), "reading": reading}
+        size = abs(off)
+        if size <= 1.0:
+            reading = "counted right (within 1%)"
+        else:                      # direction and a coarse size only: the true weight is never given back, or the agent would copy it instead of counting
+            band = "1-3%" if size <= 3.0 else "3-10%" if size <= 10.0 else "more than 10%"
+            reading = f"counted too {'high' if off > 0 else 'low'} by {band}: count that wording again, letter by letter"
+        return {"unit": label, "your_count": round(counted, 1), "within_1pct": size <= 1.0, "reading": reading}
 
     def _weight_check(self, items: list[dict[str, Any]], counts: dict[str, Any], sent_ids: list[str]) -> dict[str, Any]:
         """The weight counts the agent sent with the units of this submit, against the true weights; the units it sent without a count are named.  Empty when the voice is not OmniVoice."""

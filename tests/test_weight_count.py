@@ -38,7 +38,7 @@ def test_timeline_fit_lays_a_draft_out_from_the_agents_count_and_checks_it():
     row = out["sentences"][0]
     expected = round((od.SPEECH_FACTOR * 150.0 * 0.08 + od.EDGE_PAD_S) * 1000)
     assert row["estimated_ms"] == expected
-    assert row["weight_check"]["actual_weight"] == 149.2 and row["weight_check"]["reading"] == "counted right"
+    assert row["weight_check"]["within_1pct"] is True and "actual_weight" not in row["weight_check"] and "off_pct" not in row["weight_check"]
 
 
 def test_timeline_fit_without_a_count_gives_no_layout_for_omnivoice():
@@ -52,7 +52,7 @@ def test_submit_check_names_a_miscount_and_the_units_sent_without_one():
     items = [{"item_id": "u1", "zulu_text": "a" * 200}, {"item_id": "u2", "zulu_text": "b" * 50}]
     found = bench._weight_check(items, {"u1": 190.0}, ["u1", "u2"])
     row = found["units"][0]
-    assert row["actual_weight"] == 200.0 and row["off_pct"] == -5.0 and "recount" in row["reading"]
+    assert row["within_1pct"] is False and "too low by 3-10%" in row["reading"] and "actual_weight" not in row and "off_pct" not in row
     assert found["no_count"] == ["u2"] and found["note"]
 
 

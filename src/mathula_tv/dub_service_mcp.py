@@ -187,7 +187,11 @@ class Pipeline:
                 agent.append("--fresh")
             below = stage("agent", agent, ok_codes=(0, AGENT_BELOW_BAR)) == AGENT_BELOW_BAR
             stage("finish", [py, "-u", "-m", "mathula_tv.dub_finish", "--job", job, "--run", run])
-            stage("repair", [py, "-u", "-m", "mathula_tv.dub_hole_repair", "--job", job, "--run", run])          # one agent repair of the units that end short with the English still speaking, run over a join, or have a grammar finding the agent agrees with; the better of the two renders stays
+            if str(self.env.get("MATHULA_SERVICE_REPAIR") or "") == "1":          # the automated repair is off unless asked for: the holes are read and the text edited by hand after the agent (its 6 minutes bought no better audio on job 132740c8, and it cut a clause)
+                stage("repair", [py, "-u", "-m", "mathula_tv.dub_hole_repair", "--job", job, "--run", run])          # one agent repair of the units that end short with the English still speaking, run over a join, or have a grammar finding the agent agrees with; the better of the two renders stays
+            elif not self.done(folder, "repair"):
+                say("repair", STAGES.index("repair") / len(STAGES), "repair: skipped (repaired by hand)")
+                (folder / "repair.ok").write_text("skipped")
             kept = self.root / "working" / "jobs" / job / "output" / "repaired_run.txt"
             if kept.is_file():
                 run = kept.read_text(encoding="utf-8").strip() or run                      # the run whose audio is in the output now: the next stage continues from it

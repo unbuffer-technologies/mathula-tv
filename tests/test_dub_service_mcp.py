@@ -81,3 +81,18 @@ def test_keys_are_stable_and_the_environment_carries_the_standing_settings(tmp_p
     (tmp_path / ".env").write_text("GEMINI_API_KEY=abc\nexport OTHER='v'\n# c\n")
     env = svc.load_env(tmp_path)
     assert env["GEMINI_API_KEY"] == "abc" and env["OTHER"] == "v" and env["OMNIVOICE_SPAN_SENTENCES"] == "fill"
+
+
+def test_the_automated_repair_stage_is_off_unless_asked_for_and_a_resume_still_finds_it_done(tmp_path: Path) -> None:
+    calls: list = []
+    seen: list = []
+    pipe = svc.Pipeline(tmp_path, runner=_fake(tmp_path, calls), python="py", env={})
+    assert pipe.dub("https://youtu.be/abc", progress=lambda s, f, m: seen.append(m))["ok"]
+    assert not any("mathula_tv.dub_hole_repair" in c for c in calls)
+    assert any("repair: skipped" in m for m in seen)
+    assert pipe.status("https://youtu.be/abc")["next_stage"] is None
+    asked: list = []
+    pipe2 = svc.Pipeline(tmp_path / "second", runner=_fake(tmp_path / "second", asked), python="py", env={"MATHULA_SERVICE_REPAIR": "1"})
+    (tmp_path / "second").mkdir()
+    assert pipe2.dub("https://youtu.be/abc")["ok"]
+    assert any("mathula_tv.dub_hole_repair" in c for c in asked)
