@@ -1972,6 +1972,78 @@ class Workbench:
         found = self._estimate_ms(pick_voice_info(self.voices, speaker_id, start_ms, end_ms, self.segments), text)
         return (found["predicted_ms"], float(found["band_pct"])) if found else (None, None)
 
+    WEIGHT_CHECK_NOTE = ("Your own count of each unit's weight (a letter 1.0, a space 0.2, a punctuation mark 0.5, a digit 3.5) against what the voice's rule gives that text, so a miscount shows before it moves a unit by seconds: "
+                         "off_pct is (your count - actual) / actual. More than 1% either way is a miscount: count that wording again, letter by letter. It checks your arithmetic; it does not choose your words, and the length is still worked from your count.")
+
+    def _is_omnivoice(self) -> bool:
+        """Whether the voice is OmniVoice (it has the length formula); False when no voice is loaded."""
+        try:
+            return getattr(self.tts, "estimate_seconds", None) is not None
+        except Exception:  # noqa: BLE001 - no voice, no formula
+            return False
+
+    def _weight_row(self, label: str, text: Any, count: Any) -> dict[str, Any]:
+        """One unit's count against the true weight of its text (omnivoice_duration.weight): the check on the agent's own arithmetic."""
+        from . import omnivoice_duration as od
+
+        actual = od.weight(str(text or ""))
+        try:
+            counted = float(count)
+        except (TypeError, ValueError):
+            return {"unit": label, "problem": "weight_count must be a number"}
+        if actual <= 0:
+            return {"unit": label, "problem": "the text has no weight"}
+        off = (counted - actual) / actual * 100.0
+        reading = "counted right" if abs(off) <= 1.0 else ("counted too high: recount" if off > 0 else "counted too low: recount")
+        return {"unit": label, "your_count": round(counted, 1), "actual_weight": round(actual, 1), "off_pct": round(off, 1), "reading": reading}
+
+    def _weight_check(self, items: list[dict[str, Any]], counts: dict[str, Any], sent_ids: list[str]) -> dict[str, Any]:
+        """The weight counts the agent sent with the units of this submit, against the true weights; the units it sent without a count are named.  Empty when the voice is not OmniVoice."""
+        if not self._is_omnivoice():
+            return {}
+        rows: list[dict[str, Any]] = []
+        missing: list[str] = []
+        for item in items:
+            label = str(item.get("item_id"))
+            if label not in sent_ids:
+                continue
+            if label in counts:
+                rows.append(self._weight_row(label, item.get("zulu_text"), counts[label]))
+            else:
+                missing.append(label)
+        found: dict[str, Any] = {}
+        if rows:
+            found["units"] = rows
+        if missing:
+            found["no_count"] = missing
+        if found:
+            found["note"] = self.WEIGHT_CHECK_NOTE
+        return found
+
+    def _ms_from_weight(self, count: Any, speaker_id: str, start_ms: int, end_ms: int) -> int | None:
+        """The length the voice's formula gives for the agent's own weight count (omnivoice_duration: the reference's pace, the short-output lift, the 0.93 of the dub's speech, 0.2 s of padding, the speaker's stretch); None without a count or a reference."""
+        from . import omnivoice_duration as od
+        from .dub_fit import _group
+
+        try:
+            counted = float(count)
+            if counted <= 0:
+                return None
+            group = _group(item_id="estimate", speaker_id=speaker_id, start_ms=start_ms, end_ms=end_ms, source_text="")
+            reference = self.tts.reference_for(group, self.pronunciation_root)
+            speed = self.tts.unit_speed(group, self.pronunciation_root)
+            pace = od.seconds_per_weight(reference.text, reference.seconds)
+            tokens = counted * pace / (speed if speed > 0 else 1.0) * od.FPS
+            if 0 < tokens < od.LOW_TOKENS:
+                tokens = od.LOW_TOKENS * (tokens / od.LOW_TOKENS) ** od.ALPHA
+            seconds = od.SPEECH_FACTOR * tokens / od.FPS + od.EDGE_PAD_S
+            stretch = self.tts._unit_stretch(group)
+            if stretch != 1.0:
+                seconds += (seconds - od.EDGE_PAD_S) * (stretch - 1.0)
+            return int(round(seconds * 1000))
+        except Exception:  # noqa: BLE001 - no reference clip or an unreadable count means no layout for this item, never a failed call
+            return None
+
     def timeline_fit(self, items: list[dict[str, Any]]) -> dict[str, Any]:
         """Free: a draft laid out on the timeline the way a person would watch it, sentence by sentence.  Each item is one source segment and the Zulu you would say for it.
         A sentence starts where its source starts, or after the previous one ends (plus the least gap) when that one ran long; the lateness it carries is what every later sentence
@@ -1988,21 +2060,34 @@ class Workbench:
                 if sid not in index:
                     raise ValueError(f"unknown segment_id {sid!r}: use the ids from open_clip")
                 segment = ordered[index[sid]]
-                windows.append({"label": sid, "start": int(segment["start_ms"]), "end": int(segment["end_ms"]), "speaker": str(segment.get("speaker_id") or "SPEAKER_00"), "text": item.get("text")})
+                windows.append({"label": sid, "start": int(segment["start_ms"]), "end": int(segment["end_ms"]), "speaker": str(segment.get("speaker_id") or "SPEAKER_00"), "text": item.get("text"), "weight_count": item.get("weight_count")})
             elif item.get("start_ms") is not None and item.get("end_ms") is not None:
                 start, end = int(item["start_ms"]), int(item["end_ms"])
                 if end <= start:
                     raise ValueError("end_ms must be greater than start_ms")
                 covering = next((s for s in ordered if int(s["start_ms"]) <= start < int(s["end_ms"])), None)
                 windows.append({"label": str(item.get("item_id") or f"{start}-{end}"), "start": start, "end": end,
-                                "speaker": str(item.get("speaker_id") or (covering or {}).get("speaker_id") or "SPEAKER_00"), "text": item.get("text")})
+                                "speaker": str(item.get("speaker_id") or (covering or {}).get("speaker_id") or "SPEAKER_00"), "text": item.get("text"), "weight_count": item.get("weight_count")})
             else:
                 raise ValueError("each item needs a segment_id, or a start_ms and an end_ms")
         rows: list[dict[str, Any]] = []
         previous_end: int | None = None
         for window in sorted(windows, key=lambda w: (w["start"], w["end"])):
             sid, start, end, speaker = window["label"], window["start"], window["end"], window["speaker"]
-            estimated, band = self._text_ms(str(window.get("text") or ""), speaker, start, end)
+            omni = self._is_omnivoice()
+            weight_row = None
+            if omni:            # OmniVoice: the layout stands on the agent's OWN count of the text's weight (the formula in its instructions); no estimate of ours is shown beside it
+                count = window.get("weight_count")
+                estimated = self._ms_from_weight(count, speaker, start, end) if count is not None else None
+                band = self._omnivoice_band_pct(end - start)
+                if count is not None and window.get("text"):
+                    weight_row = self._weight_row(sid, window.get("text"), count)
+                if estimated is None:
+                    rows.append({"segment_id": sid, "available": False, "note": "give weight_count: your own count of this text's weight (the length formula in your instructions); the layout is worked from your count"})
+                    previous_end = None
+                    continue
+            else:
+                estimated, band = self._text_ms(str(window.get("text") or ""), speaker, start, end)
             if estimated is None:
                 rows.append({"segment_id": sid, "available": False, "note": "no estimate for this voice yet: measure it"})
                 previous_end = None
@@ -2017,7 +2102,7 @@ class Workbench:
                 "starts_ms": placed, "ends_ms": placed_end, "late_by_ms": placed - start, "over_window_by_ms": placed_end - end,
                 "free_gap_after_ms": (next_start - end) if next_start is not None else None,
                 "runs_into_next_speaker_ms": max(0, placed_end - next_start) if (other and next_start is not None) else 0,
-                "band_pct": band})
+                "band_pct": band, **({"weight_check": weight_row} if weight_row else {})})
             previous_end = placed_end
         usable = [r for r in rows if r.get("available", True)]
         late = [r for r in usable if r["late_by_ms"] > self.TIMELINE_LATE_MS]
@@ -2461,6 +2546,13 @@ class Workbench:
     ) -> dict[str, Any]:
         replaced: list[str] = []
         sent = len(items)
+        items = [dict(i) for i in items]
+        counts: dict[str, Any] = {}                                   # the agent's own count of each unit's weight (weight_count): checked against the true weight, never stored in the submission
+        for unit in items:
+            value = unit.pop("weight_count", None)
+            if value is not None:
+                counts[str(unit.get("item_id"))] = value
+        sent_ids = [str(unit.get("item_id")) for unit in items]
         items, restored_words = self._restore_written_words(items)
         if partial:
             if not self.last_items:
@@ -2574,6 +2666,7 @@ class Workbench:
                                               + [{**self._flagged_entry(g), "flags": [*g["flags"], "dead_air_residual"], "ends_early_ms": g["_early_ms"]} for g in dead_air_units(card, flagged_ids)], items),
             "listening_load": self._listening_load(items),
             "text_checks": self._text_checks(items, segments),
+            "weight_check": self._weight_check(items, counts, sent_ids),
             "spoken_form_gaps": self._spoken_form_gaps(items),
             "sentence_timing": self._sentence_timing(items, card),
             "placed_dead_air": self._placed_dead_air(items, card),
