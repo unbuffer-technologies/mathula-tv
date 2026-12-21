@@ -275,8 +275,8 @@ When you are satisfied, call submit_dub (it returns your score and which units a
 
 # Said only when the grammar reference follows: with it switched off the sentence would point at nothing (the first grammar-off runs of the comparison had that flaw).
 GRAMMAR_POINTER = ("The grammar reference below (eight modules, from real news and a checked corpus) is the rule system to apply. "
-                   "grammar_review (free, no measurement) is a second reader of your Zulu with only the grammar to look at: call it ONCE, after your first accepted submission, apply the fixes you agree with "
-                   "(each must keep every name, number and date and must not lengthen the unit), and re-measure only the units you changed; it answers at most twice in a run. "
+                   "grammar_review (free, no measurement) is a second reader of your Zulu with only the grammar to look at: call it after your first accepted submission and AGAIN at the end, when the length is settled (every submit_dub names grammar_stale, the units written or rewritten since its last reading, and the second call reads only those): the wording you wrote while fitting the length is the wording nobody has read. Apply the fixes you agree with "
+                   "(each must keep every name, number and date and its weight within a few letters, which sentence_plan shows), and re-measure only the units you changed; it answers at most twice in a run. "
                    "It is a sampled English-speaking model: act on a phrase it flags when the English also shows the Zulu is wrong (a meaning that is not the English's, a verb form that is plainly wrong, a word with the wrong colour such as uzulazula, which is aimless wandering, for someone going around a city) or when a second reader flags the same phrase; leave a phrase that only it flags and that you can defend (an applicative object before the direct object, kokubili, a locative after kanye na-). ")
 
 SYSTEM_PROMPT = _SYSTEM_PROMPT_TEMPLATE.replace("{max_dead_air}", f"{DEFAULT_MAX_RESIDUAL_DEAD_AIR_PCT}%").replace("{grammar_pointer}", "")
@@ -379,7 +379,7 @@ def free_prompt(base: str) -> str:
     return base + FREE_PROMPT
 
 
-GRAMMAR_PENDING_TAIL = ("ONE thing is still to do before you finish, and it is the grammar check you were given a tool for: call grammar_review once now (it reads every unit against the grammar reference). "
+GRAMMAR_PENDING_TAIL = ("ONE thing is still to do before you finish, and it is the grammar check you were given a tool for: call grammar_review now (it reads the units written or rewritten since its last reading against the grammar reference). "
                         "Apply the fixes it agrees with, keeping the names, the numbers and the length, measure only the units you changed, and send them with one submit_dub partial=true. Then reply with one short sentence "
                         "and no tool call. If it finds nothing, reply with one short sentence at once.")
 
@@ -622,7 +622,7 @@ TOOL_SPECS = [
           "(pause_after_s) and the syllables the voice speaks in that time at this unit's pace (syllables_low to syllables_high). With no arguments: every source segment. item_ids: the units of your current submission. "
           "Read it before you write a unit: one sentence to a block with the block's syllables puts the silence between your sentences where the speaker also pauses. It is arithmetic over his word times, not a verdict on your wording.",
           {"item_ids": {"type": "array", "items": {"type": "string"}}, "segment_ids": {"type": "array", "items": {"type": "string"}}}, []),
-    _tool("grammar_review", "Free (no TTS, costs no measurement): a second reader of the isiZulu in your current submission. For each unit it lists the phrases it finds ungrammatical ('grammar') or "
+    _tool("grammar_review", "Free (no TTS, costs no measurement): a second reader of the isiZulu in your current submission. It reads only the units whose wording changed since it last read them (the others are listed in unchanged_since_reading), so a second call at the end of your work is cheap and is how you check the wording the length fitting left. For each unit it lists the phrases it finds ungrammatical ('grammar') or "
           "too fused to say in one breath ('fused'), each with a suggested rewrite. It is an opinion, not a gate: apply a fix only where you agree it is better isiZulu and says the same. "
           "item_ids limits it to those units.", {"item_ids": {"type": "array", "items": {"type": "string"}}}, []),
     _tool("tag_text", "Free (no TTS, costs no measurement): the structure of the isiZulu you wrote, read from ZulMorph's tags. For the units of your current submission (item_ids, at most 6) you get the unit's English "
@@ -1183,7 +1183,7 @@ SUBMIT_KEY_ROUTES: dict[str, tuple[str, ...]] = {
     # in tests/test_dub_agent.py reads the workbench source and fails when a new key is added without a route here (slim_submit is an allow-list).
     "accepted": ("accepted",), "warnings": ("warnings",), "headline": ("headline",), "gates": ("gates",), "merged": ("merged",),
     "regressions_accepted": ("regressions_accepted",), "note": ("note",), "meaning": ("meaning_loss", "claims_to_check"), "timing_lock": ("timing_lock",), "measured_with": ("measured_with",), "auto_reverted": ("auto_reverted",), "whole_speech": ("whole_speech",), "speech_breaks": ("speech_breaks",),
-    "turn_padding": ("turns_ending_early",), "weight_check": ("weight_check",), "flagged_units": ("flagged_units",), "listening_load": ("listening_load",), "text_checks": ("text_checks",), "spoken_form_gaps": ("spoken_form_gaps",),
+    "turn_padding": ("turns_ending_early",), "weight_check": ("weight_check",), "grammar_stale": ("grammar_stale",), "flagged_units": ("flagged_units",), "listening_load": ("listening_load",), "text_checks": ("text_checks",), "spoken_form_gaps": ("spoken_form_gaps",),
     "sentence_timing": ("sentence_timing",), "placed_dead_air": ("placed_dead_air",), "speech_density": ("speech_density",), "english_left_out": ("english_left_out",), "left_out_literals": ("left_out_literals",), "units_ending_early": ("units_ending_early",), "built_words": ("built_words",), "built_words_unexplained": ("built_words_unexplained",), "voice_limit_words": ("voice_limit_words",), "held_pauses": ("held_pauses",), "figures_as_spoken": ("figures_as_spoken",), "decisions_so_far": ("decisions_so_far",),
     "settled_units": ("settled_units",), "units_overview": ("units_overview",), "naturalness": ("naturalness",), "speaker_rates_chars_per_s": ("speaker_rates_chars_per_s",),
 }
@@ -1224,6 +1224,8 @@ def slim_submit(result: dict[str, Any]) -> dict[str, Any]:
         slim["text_checks"] = result["text_checks"]
     if result.get("weight_check"):
         slim["weight_check"] = result["weight_check"]
+    if result.get("grammar_stale"):
+        slim["grammar_stale"] = {"units": result["grammar_stale"], "note": "the grammar reviewer has not read these units as they are worded now (they were written or rewritten after its last reading): call grammar_review before you stop; it reads only these"}
         slim["text_checks_note"] = ("check_text run for you on every unit (what check_texts would return): a problem with a gate is a hard failure to fix; a flag is soft evidence to weigh. "
                                     "You do not need to call check_text again for these units.")
     if result.get("listening_load"):
@@ -1982,7 +1984,7 @@ def _run_agent(
                 if not told_bar:                                                    # told once: the soft points are not a reason to talk to the agent again after every submit
                     residual = (latest.get("headline") or {}).get("residual_dead_air_pct")
                     text = free_bar_message(residual, new_points, first=not told_bar,
-                                            grammar_pending="grammar_review" in dispatch and not tool_counts.get("grammar_review"))
+                                            grammar_pending="grammar_review" in dispatch and (not tool_counts.get("grammar_review") or bool(getattr(workbench, "grammar_stale", lambda: [])())))
                     points_sent.update(new_points)
                     messages.append({"role": "user", "content": text})
                     trace.log("bar_reached", turn=turn, first=not told_bar, points=new_points, text=text)

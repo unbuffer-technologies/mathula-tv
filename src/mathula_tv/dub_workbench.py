@@ -11,6 +11,7 @@ chooses, then submits units.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -280,6 +281,7 @@ class Workbench:
         self.judge = judge        # a dub_judge.UnitJudge, or None for no meaning check
         self.grammar_reviewer: Any = None        # a dub_judge.UnitJudge used only by grammar_review, so the grammar can be read without the meaning judge running on every submission
         self.grammar_reviews = 0                 # how many times the agent has asked for it (GRAMMAR_REVIEW_CEILING)
+        self._grammar_read: dict[str, str] = {}   # {unit id: the key of the wording the reviewer last read}: a second call reads only wording that changed since
         self.locked_segments: set[str] = set()
         self.episode: dict[str, Any] | None = None
         self.last_submit: dict[str, Any] | None = None   # the latest accepted submit_dub result, for the harness
@@ -1424,30 +1426,48 @@ class Workbench:
             has_zulu = set()
         return [{k: v for k, v in item.items() if k != "_stem"} for item in found.values() if item["_stem"] not in has_zulu]
 
+    @staticmethod
+    def _wording_key(text: Any) -> str:
+        return hashlib.sha1(" ".join(str(text or "").split()).encode("utf-8")).hexdigest()
+
+    def grammar_stale(self, items: list[dict[str, Any]] | None = None) -> list[str]:
+        """The units of the current submission whose wording the grammar reviewer has not read as it stands (after the first reading: every unit written or rewritten since).  Free; empty before the first reading, when
+        the agent has not been asked yet (the first reading is its own step)."""
+        if not self.grammar_reviews:
+            return []
+        rows = items if items is not None else list(getattr(self, "last_items", None) or [])
+        return [str(i.get("item_id")) for i in rows if self._grammar_read.get(str(i.get("item_id"))) != self._wording_key(i.get("zulu_text"))]
+
     def grammar_review(self, item_ids: list[str] | None = None) -> dict[str, Any]:
         """A second reader of the current Zulu: per unit, the phrases a model finds ungrammatical or too fused to say in one breath, each with a suggested rewrite.  It is an opinion, not a gate: an English-speaking
         model cannot judge all of isiZulu, so the writer decides; it costs no TTS measurement."""
         reviewer = self.grammar_reviewer if self.grammar_reviewer is not None else self.judge
         if reviewer is None or not hasattr(reviewer, "grammar"):
             return {"error": "no reviewer is configured for this run; read your own text for phrases that run together or do not parse, and use check_text"}
-        if self.grammar_reviews >= GRAMMAR_REVIEW_CEILING:
-            return {"error": f"grammar_review has answered {GRAMMAR_REVIEW_CEILING} times in this run, which is all it gives (the reviewer is a sampled model, so more readings move the target without improving the text); keep what you have"}
-        self.grammar_reviews += 1
         submission = Path(self._episode()["dir"]) / "submission.json"
         if not submission.is_file():
             raise ValueError("submit a dub first: there is no Zulu text to review yet")
-        items = read_json(submission).get("items", [])
-        current = {str(s["segment_id"]): str(s.get("restored_text") or s.get("source_text") or "") for s in getattr(self, "segments", None) or []}
         wanted = {str(i) for i in item_ids} if item_ids else None
+        asked = [i for i in read_json(submission).get("items", []) if wanted is None or str(i.get("item_id")) in wanted]
+        unchanged = [str(i.get("item_id")) for i in asked if self._grammar_read.get(str(i.get("item_id"))) == self._wording_key(i.get("zulu_text"))]
+        if asked and len(unchanged) == len(asked):          # every wording asked for has been read as it stands: no second reading of identical text (a sampled reviewer flags other phrases each time)
+            return {"units": [], "reviewed": [], "unchanged_since_reading": unchanged, "note": "Nothing to read: the wording of these units has not changed since the reviewer read it."}
+        if self.grammar_reviews >= GRAMMAR_REVIEW_CEILING:
+            return {"error": f"grammar_review has answered {GRAMMAR_REVIEW_CEILING} times in this run, which is all it gives (the reviewer is a sampled model, so more readings move the target without improving the text); keep what you have"}
+        self.grammar_reviews += 1
+        current = {str(s["segment_id"]): str(s.get("restored_text") or s.get("source_text") or "") for s in getattr(self, "segments", None) or []}
         units = [{"id": str(i.get("item_id")), "english": " ".join(current.get(str(x), "") for x in i.get("source_segment_ids") or []), "zulu": str(i.get("zulu_text") or "")}
-                 for i in items if wanted is None or str(i.get("item_id")) in wanted]
+                 for i in asked if str(i.get("item_id")) not in unchanged]          # only the wording the reviewer has not read as it stands
         try:
             issues = reviewer.grammar(units)
             register = reviewer.register(units) if hasattr(reviewer, "register") else {}          # the same call: where the Zulu is softer than the English (quote -> reported, "you" -> impersonal, a blunt sentence dropped)
         except Exception as exc:                                              # noqa: BLE001 - an outage of the reviewer never stops the run
             return {"error": f"the reviewer could not be reached ({type(exc).__name__}); read your own text instead"}
+        for u in units:
+            self._grammar_read[u["id"]] = self._wording_key(u["zulu"])
         return {"units": [{"item_id": u["id"], "issues": issues.get(u["id"], []), **({"register": register[u["id"]]} if register.get(u["id"]) else {})} for u in units if issues.get(u["id"]) or register.get(u["id"])],
                 "reviewed": [u["id"] for u in units],
+                **({"unchanged_since_reading": unchanged} if unchanged else {}),
                 "note": "Phrases a model found ungrammatical (grammar) or too fused to say in one breath (fused), with a suggested fix. 'register' lists where your Zulu is SOFTER than the English the speaker said "
                         "(shift: quote = a quotation reported, person = 'you' made impersonal, punch = a blunt sentence dropped or joined, hedge = a softener added) with the English words and a firmer way to write them: "
                         "keep the speaker's force when you fit the window, cut other content first. Apply a fix only where you agree it is better isiZulu and says the same; keep every "
@@ -2766,6 +2786,7 @@ class Workbench:
             "listening_load": self._listening_load(items),
             "text_checks": self._text_checks(items, segments),
             "weight_check": self._weight_check(items, counts, sent_ids),
+            "grammar_stale": self.grammar_stale(items),
             "spoken_form_gaps": self._spoken_form_gaps(items),
             "sentence_timing": self._sentence_timing(items, card),
             "placed_dead_air": self._placed_dead_air(items, card),

@@ -24,6 +24,15 @@ def _workbench(tmp_path, *, judge=None, reviewer=None):
     return wb
 
 
+def _rewrite(wb, zulu, item_id="u1"):
+    path = __import__("pathlib").Path(wb.episode["dir"]) / "submission.json"
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for item in data["items"]:
+        if item["item_id"] == item_id:
+            item["zulu_text"] = zulu
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+
 def test_the_grammar_reader_works_with_the_meaning_judge_switched_off(tmp_path):
     reviewer = _Reviewer()
     wb = _workbench(tmp_path, judge=None, reviewer=reviewer)
@@ -38,7 +47,10 @@ def test_without_any_reviewer_the_tool_says_so_instead_of_failing(tmp_path):
 def test_the_grammar_reader_answers_at_most_the_ceiling_in_a_run(tmp_path):
     reviewer = _Reviewer()
     wb = _workbench(tmp_path, reviewer=reviewer)
-    answers = [wb.grammar_review() for _ in range(GRAMMAR_REVIEW_CEILING + 1)]
+    answers = []
+    for n in range(GRAMMAR_REVIEW_CEILING + 1):          # the wording changes between the calls: identical wording is not read twice
+        _rewrite(wb, f"ikomiti yesigungu ilindele {n}")
+        answers.append(wb.grammar_review())
     assert "units" in answers[GRAMMAR_REVIEW_CEILING - 1] and "error" in answers[GRAMMAR_REVIEW_CEILING]
     assert GRAMMAR_REVIEW_CEILING == 2 and reviewer.calls == GRAMMAR_REVIEW_CEILING
 
@@ -92,3 +104,18 @@ def test_the_register_reader_keeps_only_well_formed_shifts():
     usage = {}
     found = dub_judge.register_issues(Client(), [{"id": "u1", "english": "You ask her, 'What is it?'", "zulu": "Umbuza ukuthi buyini"}], usage)
     assert [i["shift"] for i in found["u1"]] == ["quote"] and usage["prompt_tokens"] == 1
+
+
+def test_wording_already_read_is_not_read_again_and_a_rewritten_unit_is_named_stale(tmp_path):
+    reviewer = _Reviewer()
+    wb = _workbench(tmp_path, reviewer=reviewer)
+    items = [{"item_id": "u1", "zulu_text": "ikomiti yesigungu ilindele"}]
+    assert wb.grammar_stale(items) == []                                          # before the first reading nobody is behind
+    first = wb.grammar_review()
+    assert first["reviewed"] == ["u1"] and reviewer.calls == 1 and wb.grammar_stale(items) == []
+    again = wb.grammar_review()                                                   # same wording: no model call, no count used
+    assert again["units"] == [] and again["unchanged_since_reading"] == ["u1"] and reviewer.calls == 1 and wb.grammar_reviews == 1
+    _rewrite(wb, "ikomiti yesigungu lilindele kakhulu")
+    assert wb.grammar_stale([{"item_id": "u1", "zulu_text": "ikomiti yesigungu lilindele kakhulu"}]) == ["u1"]
+    third = wb.grammar_review()
+    assert third["reviewed"] == ["u1"] and reviewer.calls == 2 and wb.grammar_stale([{"item_id": "u1", "zulu_text": "ikomiti yesigungu lilindele kakhulu"}]) == []
