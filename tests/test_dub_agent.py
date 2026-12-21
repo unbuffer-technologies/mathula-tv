@@ -129,6 +129,9 @@ class StubWorkbench:
     def timeline_fit(self, items):
         return {"sentences": [], "note": "stub"}
 
+    def sentence_plan(self, units):
+        return {"units": [], "note": "stub"}
+
     def preview_turn_padding(self, members, last_free_gap_ms=0):
         return {"mechanism": "none"}
 

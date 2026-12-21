@@ -2049,6 +2049,100 @@ class Workbench:
         except Exception:  # noqa: BLE001 - no reference clip or an unreadable count means no layout for this item, never a failed call
             return None
 
+    SENTENCE_PLAN_UNITS = 12
+    SENTENCE_PLAN_NOTE = ("Each unit laid out the way the render places it, from YOUR weight count of each sentence (no synthesis): a sentence starts where the English phrase it answers begins (at its earliest 0.45 s after the "
+                          "sentence before it ends, and at most 1.4 s after it), so a sentence that ends early leaves a silence over the speaker's talking (dead_air, with the weight to add to that sentence) and one that ends late pushes "
+                          "the next one late (late, with the weight to cut). Settle every sentence here before you measure; the measurement then confirms the unit once.")
+
+    def _speech_seconds_from_weight(self, count: Any, speaker_id: str, start_ms: int, end_ms: int) -> float | None:
+        """The seconds of speech the voice's formula gives for a weight count (_ms_from_weight without its 0.2 s edge padding); None without a count or a reference."""
+        from . import omnivoice_duration as od
+
+        ms = self._ms_from_weight(count, speaker_id, start_ms, end_ms)
+        return None if ms is None else max(0.05, ms / 1000.0 - od.EDGE_PAD_S)
+
+    def sentence_plan(self, units: list[dict[str, Any]]) -> dict[str, Any]:
+        """Free (no TTS): the placed view of a draft before it is spoken.  Each unit is {item_id?, start_ms, end_ms, speaker_id?, sentences: [{text, weight_count}]}; the sentences are laid out as the render places them
+        (block_sync: a sentence starts where the English phrase it answers begins) with lengths from the agent's own weight counts, and the dead air over the English speaker's talking and the late sentences are named
+        with the weight to add or cut.  Shown, never a gate."""
+        if not self._is_omnivoice() or not hasattr(self.tts, "block_targets"):
+            return {"error": "this voice does not place sentences by the English phrases"}
+        if not 1 <= len(units) <= self.SENTENCE_PLAN_UNITS:
+            raise ValueError(f"send between 1 and {self.SENTENCE_PLAN_UNITS} units (you sent {len(units)})")
+        from . import placed_view
+        from . import speech_density as sd
+        from .comma_check import _window
+        from .dub_fit import _group
+
+        refined = self.tts.bank_for(self.pronunciation_root).refined_words()
+        ordered = sorted(self.segments, key=lambda s: int(s["start_ms"]))
+        rows: list[dict[str, Any]] = []
+        for unit in units:
+            start, end = int(unit["start_ms"]), int(unit["end_ms"])
+            if end <= start:
+                raise ValueError("end_ms must be greater than start_ms")
+            covering = next((s for s in ordered if int(s["start_ms"]) <= start < int(s["end_ms"])), None)
+            speaker = str(unit.get("speaker_id") or (covering or {}).get("speaker_id") or "SPEAKER_00")
+            sentences = [dict(s) for s in unit.get("sentences") or []]
+            label = str(unit.get("item_id") or f"{start}-{end}")
+            if not 1 <= len(sentences) <= 30:
+                raise ValueError("send between 1 and 30 sentences per unit")
+            texts = [str(s.get("text") or "") for s in sentences]
+            lengths = [self._speech_seconds_from_weight(s.get("weight_count"), speaker, start, end) for s in sentences]
+            if any(x is None for x in lengths):
+                rows.append({"unit": label, "available": False, "note": "every sentence needs a weight_count (your own count of that sentence's weight); the plan is worked from your counts"})
+                continue
+            group = _group(item_id=label, speaker_id=speaker, start_ms=start, end_ms=end, source_text="")
+            targets, room = self.tts.block_targets(group, texts, self.pronunciation_root) if len(texts) > 1 else ([], 0.0)
+            floor = float(getattr(self.tts, "anchor_blocks", 0) or 450) / 1000.0
+            cap, natural_gap = 1.4, 0.28
+            placed: list[tuple[float, float]] = []
+            changes: list[float] = []
+            late: list[dict[str, Any]] = []
+            clock = 0.0
+            for k, length in enumerate(lengths):
+                if k == 0:
+                    at = 0.0
+                else:
+                    target = targets[k - 1] if k - 1 < len(targets) else None
+                    natural = clock + natural_gap
+                    if target is None or float(target) < 0:
+                        at = natural
+                    else:
+                        at = max(clock + floor, min(float(target), clock + cap))
+                        if at - float(target) > 0.3:
+                            late.append({"sentence": k + 1, "starts_late_s": round(at - float(target), 2), "cut_weight_from_sentence": k,
+                                         "about": max(1, int(round((at - float(target)) / (lengths[k - 1] / float(sentences[k - 1]["weight_count"])))))})
+                    changes.append(at - natural)
+                placed.append((at, at + length))
+                clock = at + length
+            english = _window(refined, start, end)
+            found = placed_view.view([{"span": k, "start_s": a, "end_s": b} for k, (a, b) in enumerate(placed)], texts, changes, targets, english, end / 1000.0, sd.text_syllables(" ".join(texts)))
+            row: dict[str, Any] = {"unit": label, "unit_speech_ends_s": round(placed[-1][1], 2), "unit_room_s": round(room, 2) if room else None}
+            if room and placed[-1][1] > room + 0.2:
+                row["over_the_window_s"] = round(placed[-1][1] - room, 2)
+            if found:
+                dead = []
+                for entry in found.get("dead_air") or []:
+                    n = entry["after_sentence"]
+                    item = dict(entry)
+                    item.pop("syllables_to_add_to_sentence", None)
+                    if isinstance(n, int) and 1 <= n <= len(lengths):
+                        per_weight = lengths[n - 1] / float(sentences[n - 1]["weight_count"])
+                        item["weight_to_add_to_sentence"] = {"n": n, "about": max(1, int(round(float(entry["over_speech_s"]) / per_weight)))}
+                    else:                      # the last sentence against the window's end
+                        per_weight = lengths[-1] / float(sentences[-1]["weight_count"])
+                        item["weight_to_add_to_sentence"] = {"n": len(lengths), "about": max(1, int(round(float(entry["over_speech_s"]) / per_weight)))}
+                    dead.append(item)
+                row["sentences"] = found["sentences"]
+                row["dead_air_total_s"] = found["dead_air_total_s"]
+                if dead:
+                    row["dead_air"] = dead
+            if late:
+                row["late"] = late
+            rows.append(row)
+        return {"units": rows, "note": self.SENTENCE_PLAN_NOTE}
+
     def timeline_fit(self, items: list[dict[str, Any]]) -> dict[str, Any]:
         """Free: a draft laid out on the timeline the way a person would watch it, sentence by sentence.  Each item is one source segment and the Zulu you would say for it.
         A sentence starts where its source starts, or after the previous one ends (plus the least gap) when that one ran long; the lateness it carries is what every later sentence

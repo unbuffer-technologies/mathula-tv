@@ -93,7 +93,7 @@ You work through tools and decide your own method. You are scored on three thing
    Phrase plan. phrase_plan (free, no arguments: every source segment) cuts the English of each window into the phrase blocks the speaker says: the seconds he takes over each, the pause he keeps after it and the
    syllables the voice speaks in that time (syllables_low to syllables_high). Read it BEFORE you write: one isiZulu sentence to a block (two short blocks may share one), with the syllables of its block, so that
    the silence between two of your sentences falls where he also pauses and no sentence leaves him talking over silence or pushes the next one late. Fill a block with what the English says there, never with an
-   address word or a repeated phrase. It does not replace the budget or your measurements; it says where in the unit the syllables belong.
+   address word or a repeated phrase. It does not replace the budget or your measurements; it says where in the unit the syllables belong. THEN settle each sentence with sentence_plan (free, no synthesis, as many calls as you need): send the unit's sentences with your own weight count of each, and it lays them out as the render places them, names every silence over the speaker's talking with the weight to add to the sentence before it, and every sentence that starts late with the weight to cut. A unit whose sentences each land on their English phrase there needs one measurement, not a round of them; fixing the sentences afterwards costs a synthesis each time.
    Dead air inside a unit. The renderer places each sentence of a unit where the English phrase it answers begins, so a Zulu sentence shorter than that English phrase leaves silence after it while the speaker is
    still talking, and the unit's total can still match its window. A measurement says placed_dead_air_s (0.0: none) and, when there is some, placed_sentences: each sentence as placed, the silence after it, how much of that
    is over the speaker's talking (over_speech_s) and what he says there (english_says); submit_dub lists the units in placed_dead_air. Say more in THAT sentence, the syllables named, in words that carry what the
@@ -630,6 +630,13 @@ TOOL_SPECS = [
           "a capital locative (EJohannesburg). detail=\"words\" adds every word's tags for the units you name. Or send loose candidate sentences (at most 12) to read before you put them in a unit. It is evidence, not a gate: "
           "NO PARSE is a flag, not proof. Read each sentence back into English and compare it with the unit's English.",
           {"item_ids": {"type": "array", "items": {"type": "string"}}, "sentences": {"type": "array", "items": {"type": "string"}}, "detail": {"type": "string", "enum": ["alerts", "words"]}}, []),
+    _tool("sentence_plan", "Free (no TTS, no measurement): the placed view of a draft BEFORE it is spoken. One entry per unit: {item_id, start_ms, end_ms, speaker_id, sentences: [{text, weight_count}]} with YOUR OWN weight count of each "
+          "sentence (the length formula in your instructions). The sentences are laid out as the render places them (each starts where the English phrase it answers begins) with lengths from your counts, and you get, per "
+          "sentence, where it starts and ends, the silence after it, how much of that silence is over the English speaker's talking (dead_air, with the weight to add to that sentence) and which sentences start late "
+          "(late, with the weight to cut from the sentence before). Use it to settle every sentence of a unit, in as many free calls as you like, before you measure; then measure the unit once to confirm.",
+          {"units": {"type": "array", "items": {"type": "object", "properties": {"item_id": {"type": "string"}, "start_ms": {"type": "integer"}, "end_ms": {"type": "integer"}, "speaker_id": {"type": "string"},
+                                                                                "sentences": {"type": "array", "items": {"type": "object", "properties": {"text": {"type": "string"}, "weight_count": {"type": "number"}}, "required": ["text", "weight_count"]}}},
+                                                  "required": ["start_ms", "end_ms", "sentences"]}}}, ["units"]),
     _tool("timeline_fit", "Free (no TTS, no measurement): lay a draft out on the timeline sentence by sentence, as a person watching the speaker would. Give one item per source segment, "
           "{segment_id, text, weight_count}, or per unit of your own, {start_ms, end_ms, text, weight_count} (optionally speaker_id and item_id), in any order. weight_count is YOUR OWN count of the text's weight (the length formula in your instructions): "
           "the layout is worked from your count, not from an estimate of ours, and an item without one is not laid out; the answer says whether your count is within 1% of the true weight of the text and, if not, which way and roughly how far (weight_check), never the weight itself. Each sentence starts where its source starts, or after the previous one ends when that one ran long, so lateness is inherited by every later "
@@ -1331,6 +1338,7 @@ def build_dispatch(
         "check_text": workbench.check_text,
         **({"check_texts": workbench.check_texts} if hasattr(workbench, "check_texts") else {}),
         **({"timeline_fit": workbench.timeline_fit} if hasattr(workbench, "timeline_fit") else {}),
+        **({"sentence_plan": workbench.sentence_plan} if hasattr(workbench, "sentence_plan") else {}),
         **({"phrase_plan": workbench.phrase_plan} if hasattr(workbench, "phrase_plan") else {}),
         **({"grammar_review": workbench.grammar_review} if hasattr(workbench, "grammar_review") else {}),
         **({"tag_text": workbench.tag_text} if hasattr(workbench, "tag_text") else {}),
