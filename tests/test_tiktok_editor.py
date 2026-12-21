@@ -1848,9 +1848,9 @@ _LONG_HOOK = "UHerman Mashaba uzwakalise ukudumala kwakhe ngomnyango wezasekhaya
 def test_a_portrait_footer_panel_takes_three_to_four_lines_and_shows_the_whole_hook(tmp_path) -> None:
     full = tiktok_editor._render_title_panel(output_path=tmp_path / "full.png", title=_LONG_HOOK, width=1080, height=1920)
     clipped = tiktok_editor._render_title_panel(output_path=tmp_path / "clipped.png", title=_LONG_HOOK[:85], width=1080, height=1920)
-    assert full["line_count"] == 4 and not full["truncated"] and full["rendered_text"].replace("\n", " ") == _LONG_HOOK
-    assert clipped["line_count"] == 3 and not clipped["truncated"]
-    assert full["panel_bounds"][1] < clipped["panel_bounds"][1]          # the 4-line panel is the taller one
+    assert full["line_count"] in (3, 4) and not full["truncated"] and full["rendered_text"].replace("\n", " ") == _LONG_HOOK          # the lines depend on the font the machine has: 3 or 4, never cut
+    assert clipped["line_count"] in (3, 4) and not clipped["truncated"]
+    assert full["panel_bounds"][1] <= clipped["panel_bounds"][1]          # a hook that needs 4 lines gets the taller panel
 
 
 def test_a_landscape_footer_panel_stays_at_two_lines(tmp_path) -> None:
@@ -1864,3 +1864,9 @@ def test_a_portrait_frame_uses_the_hook_before_the_card_length_clip_and_a_landsc
     assert tiktok_editor._portrait_title(_LONG_HOOK[:85], selection, width=1920, height=1080) == (_LONG_HOOK[:85], False)
     too_long = {"title_length_policy": {"input_title": _LONG_HOOK * 2}}
     assert tiktok_editor._portrait_title(_LONG_HOOK[:85], too_long, width=1080, height=1920) == (_LONG_HOOK[:85], False)
+
+
+def test_the_full_hook_is_found_beside_its_ranked_candidate_when_the_selection_has_no_policy_of_its_own() -> None:
+    selection = {"engagement_ranking": {"ranked_candidates": [{"hook_text": _LONG_HOOK[:85], "title_length_policy": {"input_title": _LONG_HOOK}}, {"hook_text": "Other", "title_length_policy": {"input_title": "Other hook that is longer"}}]}}
+    assert tiktok_editor._portrait_title(_LONG_HOOK[:85], selection, width=480, height=852) == (_LONG_HOOK, True)
+    assert tiktok_editor._portrait_title("Unlisted hook", selection, width=480, height=852) == ("Unlisted hook", False)

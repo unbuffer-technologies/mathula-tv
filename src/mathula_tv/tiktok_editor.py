@@ -4108,7 +4108,7 @@ def _render_title_panel(
     text_left = left + accent_width + round(width * 0.022)
     text_right = right - round(width * 0.022)
     maximum_text_width = text_right - text_left
-    minimum_font_size = max(28, round(height * 0.032)) if height <= width else max(16, round(height * 0.026))          # a portrait frame is narrow (a 480x852 source is common): its minimum follows the frame, not a fixed 28 px, so 3 to 4 lines hold the hook
+    minimum_font_size = max(28, round(height * 0.032)) if height <= width else max(14, round(height * 0.020))          # a portrait frame is narrow (a 480x852 source is common): its minimum follows the frame, not a fixed 28 px, so 3 to 4 lines hold the hook
     maximum_font_size = max(minimum_font_size, round(height * 0.078))
     vertical_padding = round(height * 0.026)
     # landscape: a panel of 2 lines.  portrait (taller than wide): 3 lines in a panel a little taller, and 4 lines in a taller one when the hook does not fit in 3
@@ -4263,6 +4263,12 @@ def _portrait_title(title: str, selection: Mapping[str, Any], *, width: int, hei
     if height <= width:
         return title, False
     policy = selection.get("title_length_policy") if isinstance(selection, Mapping) else None
+    if not isinstance(policy, Mapping) and isinstance(selection, Mapping):          # the selection keeps the policy of each hook beside that hook (engagement_ranking): the one whose hook is the title
+        ranking = selection.get("engagement_ranking")
+        for candidate in (ranking.get("ranked_candidates") or []) if isinstance(ranking, Mapping) else []:
+            if isinstance(candidate, Mapping) and " ".join(str(candidate.get("hook_text") or "").split()) == " ".join(title.split()) and isinstance(candidate.get("title_length_policy"), Mapping):
+                policy = candidate["title_length_policy"]
+                break
     full = caption_without_hashtags(str((policy or {}).get("input_title") or "")) if isinstance(policy, Mapping) else ""
     if full and len(title) < len(full) <= _TITLE_CARD_MAX_CHARACTERS_PORTRAIT:
         return full, True
