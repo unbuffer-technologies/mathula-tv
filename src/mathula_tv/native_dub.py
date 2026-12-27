@@ -470,7 +470,8 @@ CONFIRMED_TRANSLATION_PITFALLS: tuple[str, ...] = (
     "English-borrowed isiZulu month name (\"Novemba\", \"Mashi\", \"Disemba\") -- NEVER the old "
     "traditional calendar name (\"Lwezi\", \"Ndasa\", \"Zibandlela\"), which most real isiZulu speakers "
     "today do not recognize. A month with no day (\"the November elections\") stays \"ngoNovemba\" or "
-    "\"kuNovemba\" with no digits.",
+    "\"kuNovemba\" with no digits. A day named WITHOUT its month (\"on the 31st\") is ONE word, \"ngomhlaka-31\" -- "
+    "never \"ngomhla ka-31\" or \"mhla zingama-31\", which the dub's voice splits or drags.",
 )
 DEFAULT_ROLLING_SYLLABLE_BATCH_SIZE = 8
 DEFAULT_ZULU_CONTENT_SYLLABLES_PER_SECOND = 5.3

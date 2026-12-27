@@ -29,3 +29,14 @@ def test_the_words_of_the_settled_terms_count_as_the_dubs_words():
     fixed, fixes = hs.correct("Isikhulumi sabezindaba", ["Sawubona"], terms)
     assert fixed == "Isikhulumo sabezindaba" and fixes[0]["dub"] == "Isikhulumo"       # the settled term's word is the dub's word, and the near miss is written as it is
     assert hs.vocabulary(["Sawubona baba"], terms) >= {"sawubona", "baba", "isikhulumo", "sabezindaba"}
+
+
+def test_a_title_word_nothing_writes_and_the_analyser_cannot_read_is_named_and_so_is_a_foreign_letter():
+    written = {"isancike", "wayo", "kuzokwenzekani"}
+    title = "I-MK isancike kumsubukeli wayo: 'okungamiswanga' NSFAS akathoko倫ile, kuzokwenzekani?"
+    found = hs.unseen_words(title, ["Sawubona"], written.__contains__, reads=lambda words: {"okungamiswanga"} & set(words))
+    assert found == ["akathoko倫ile", "kumsubukeli"]          # the long form the analyser reads is left alone, as are the acronym and the hyphenated name
+
+
+def test_a_word_the_dub_says_is_never_a_title_fault():
+    assert hs.unseen_words("umsubukeli", ["Umsubukeli wethu"], lambda w: False) == []

@@ -7,8 +7,9 @@ different words, and must never be turned into each other).  Every correction is
 from __future__ import annotations
 
 import re
+import unicodedata
 from difflib import SequenceMatcher
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 MIN_LETTERS = 6          # shorter words are too easy to confuse with another word
 MIN_RATIO = 0.88         # "isithangazi" / "isithangami" is 0.91
@@ -38,6 +39,28 @@ def _near(word: str, known: set[str]) -> tuple[str, float] | None:
         if ratio >= MIN_RATIO and (best is None or ratio > best[1]):
             best = (candidate, ratio)
     return best
+
+
+def unseen_words(hook_text: str, dub_texts: Iterable[str], attested: Callable[[str], bool], reads: Callable[[list[str]], set[str]] = lambda words: set(),
+                 settled_terms: Sequence[Mapping[str, Any]] = ()) -> list[str]:
+    """Words of the hook that look made up or broken: neither the dub says them nor real text writes them (``attested``: attestation's rule) and ZulMorph cannot read them (``reads``: the
+    words it has a reading for; a long verb form is often new to the corpora and still well formed), and any word holding a letter of another script (a title had a Chinese character inside
+    a word).  Names and code-switched words (a hyphen, or a capital inside: i-MK, NSFAS, eGoli) and words under four letters are left alone.  A report for a person; nothing is changed."""
+    known = vocabulary(dub_texts, settled_terms)
+    foreign: list[str] = []
+    unwritten: list[str] = []
+    for token in re.findall(r"[^\s\d.,;:!?\"“”()\[\]…—–]+", str(hook_text or "")):
+        token = token.strip("'’‘-")
+        if any(c.isalpha() and not unicodedata.name(c, "").startswith("LATIN") for c in token):
+            foreign.append(token)
+            continue
+        word = token.lower()
+        if not re.fullmatch(r"[a-z][a-z'’]{3,}", word) or any(c.isupper() for c in token[1:]) or word in known or token in unwritten:
+            continue
+        if not attested(word):
+            unwritten.append(token)
+    readable = reads([w.lower() for w in unwritten]) if unwritten else set()
+    return foreign + [w for w in unwritten if w.lower() not in readable]
 
 
 def correct(hook_text: str, dub_texts: Iterable[str], settled_terms: Sequence[Mapping[str, Any]] = ()) -> tuple[str, list[dict[str, Any]]]:

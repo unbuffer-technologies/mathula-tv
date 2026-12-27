@@ -55,3 +55,11 @@ def test_a_finish_keeps_the_whole_video_by_default_and_the_saved_hook_unless_a_n
     calls.clear()
     module.finish(SimpleNamespace(work_dir=tmp_path), job_id="job-1", run_id="prod-1", opening_cut=True, new_hook=True, console=FakeConsole(), provider=object(), progress=lambda m: None)
     assert calls["publication"]["apply_opening_cut"] is True and calls["publication"]["force"] is True
+
+
+def test_every_finish_records_the_run_it_shipped_and_its_title_words(tmp_path):
+    import json
+
+    module.record_finish(tmp_path / "output", "prod-1-w", ["kumsubukeli"])
+    assert json.loads((tmp_path / "output" / module.LAST_FINISH).read_text(encoding="utf-8")) == {"run": "prod-1-w", "title_words": ["kumsubukeli"]}
+    assert module.title_words_not_seen(tmp_path, "Isihloko", ["Sawubona"]) == []          # no text resources installed: nothing is claimed

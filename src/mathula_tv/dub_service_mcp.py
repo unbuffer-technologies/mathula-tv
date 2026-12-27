@@ -226,8 +226,8 @@ class Pipeline:
             below = stage("agent", agent, ok_codes=(0, AGENT_BELOW_BAR)) == AGENT_BELOW_BAR
             kept = self.root / "working" / "jobs" / job / "output" / "repaired_run.txt"
             agent_repair = str(self.env.get("MATHULA_SERVICE_REPAIR") or "") == "1"
-            if not agent_repair:          # the grammar fixes go into the wording BEFORE the finish: the second reader reads the units side by side, and the finish is made once (dub_grammar_fix)
-                stage("repair", [py, "-u", "-m", "mathula_tv.dub_grammar_fix", "--job", job, "--run", run])
+            if not agent_repair:          # the language is repaired on the text BEFORE the finish, so nothing is voiced twice (language_repair: agreement, meaning, cut sentences, repeats; two rounds at most)
+                stage("repair", [py, "-u", "-m", "mathula_tv.language_repair", "--job", job, "--run", run])
                 if kept.is_file():
                     run = kept.read_text(encoding="utf-8").strip() or run                  # the run the finish makes: the agent's, or its copy with the fixes in
             stage("finish", [py, "-u", "-m", "mathula_tv.dub_finish", "--job", job, "--run", run])
@@ -242,6 +242,12 @@ class Pipeline:
             stage("audio", [shutil.which("ffmpeg") or "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(master), "-vn", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", str(audio)])
         except _Failed as failure:
             return {"ok": False, "stage": failure.stage, "exit_code": failure.code, "log_tail": failure.tail, "resume": "call dub_video again with the same video: finished stages are skipped"}
+        title_words: list[str] = []
+        try:          # the reword step may have finished another run (dub_reword): what is read from here on is what was shipped
+            shipped = json.loads((out / "last_finish.json").read_text(encoding="utf-8"))
+            run, title_words = str(shipped.get("run") or run), [str(w) for w in shipped.get("title_words") or []]
+        except (OSError, ValueError):
+            pass
         doubts = self._meaning_read(folder, out, job, run, say)
         listen: list[str] = []
         try:
@@ -251,9 +257,16 @@ class Pipeline:
             listen = draw_defects.lines(found)
         except Exception:                                                            # noqa: BLE001 - a listen list is a help
             pass
+        language: dict[str, Any] = {}
+        try:          # what the repair could not mend, and where the restored English is not what was heard: for a person
+            made = json.loads((out / "language_repair.json").read_text(encoding="utf-8"))
+            left = [f"{unit}: {f['kind']}: {f['where']} - {f['what']}" for unit, found in (made.get("left") or {}).items() for f in found]
+            language = {**({"language_faults_left": left} if left else {}), **({"restoration_changed_a_word": made["restoration_changed_a_word"]} if made.get("restoration_changed_a_word") else {})}
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
         tiktok = {p.name.split("_zu_")[0].replace("tiktok_", ""): str(p) for p in sorted(out.glob("tiktok_*_zu_*")) if p.suffix == ".txt"}
         return {"ok": True, "audio": str(audio), "video_nohook": str(master), "video_final": str(out / f"final_dubbed_{job}.mp4"), "job_id": job, "run_id": run,
-                **({"below_the_bar": True} if below else {}), "tiktok_files": tiktok, "places_to_listen": listen, **({"meaning_notes": doubts} if doubts else {})}
+                **({"below_the_bar": True} if below else {}), "tiktok_files": tiktok, "places_to_listen": listen, **({"meaning_notes": doubts} if doubts else {}), **({"title_words_to_check": title_words} if title_words else {}), **language}
 
     def _meaning_read(self, folder: Path, out: Path, job: str, run: str, say: Callable[[str, float, str], None]) -> list[str]:
         """The shipped wording read once against the English (meaning_read), report only: what it doubts, for a person to weigh.  It changes nothing, and a reading that fails leaves the dub as it is."""
@@ -298,7 +311,7 @@ def build_server() -> Any:
         raise RuntimeError("the mcp package is not installed: pip install -e .[agent]")
     server = MCPServer("mathula-dub", instructions=(
         "Dub a video into isiZulu with ONE call: dub_video(video). Everything (download, transcription, restoration, the agent that reasons, estimates, generates and fits the time, the finish) happens behind "
-        "the call; it takes 40-90 minutes and reports progress. Answer the user with the 'audio' path it returns (and the places_to_listen and meaning_notes if any: meaning_notes are a model's doubts about what the Zulu says, to weigh, not verdicts). Call dub_status(video) to see where a video is."))
+        "the call; it takes 40-90 minutes and reports progress. Answer the user with the 'audio' path it returns (and the places_to_listen and meaning_notes if any: meaning_notes are a model's doubts about what the Zulu says, to weigh, not verdicts; title_words_to_check are words in the video's title that look made up or broken: tell the user; language_faults_left are faults the repair could not mend; restoration_changed_a_word is where the English the dub was written from is not what was heard: tell the user to listen there). Call dub_status(video) to see where a video is."))
     pipeline = Pipeline()
 
     @server.tool()

@@ -31,6 +31,7 @@ Rules:
 - Do not set two words that sound alike side by side, the voice trips on them ("ugesi namanzi", not "amanzi nogesi").
 - Name or point to people before a word that depends on them ("usukhulumile nabo?" comes before "abakaxhunywa").
 - A wording that does not fill its time gets back something the speaker said, or a connecting word. Punctuation is never used to stretch it.
+- A day named without its month is one word, "ngomhlaka-31" (on the 31st): the voice splits "ngomhla ka-31" and drags "mhla zingama-31".
 - A direct "you" stays direct. A question stays a question; a yes/no question opens with "Ingabe".
 - Use punctuation as the sense needs it: a comma where a speaker breathes, a full stop between separate statements.
 - The sentence follows the one before it and leads into the one after it; do not repeat their content and do not take over what they or the other speaker say.
@@ -82,7 +83,9 @@ def propose(client: Any, user: str, usage: dict[str, int]) -> list[str]:
         found = json.loads(content[content.find("{"):content.rfind("}") + 1])
     except ValueError:
         return []
-    return [" ".join(str(c).split()) for c in found.get("candidates") or [] if str(c).strip()]
+    from .language_repair import one_word_dates
+
+    return [one_word_dates(" ".join(str(c).split())) for c in found.get("candidates") or [] if str(c).strip()]
 
 
 def check(client: Any, sheet: Mapping[str, Any], english: list[str], n: int, old: str, text: str, usage: dict[str, int]) -> dict[str, Any]:

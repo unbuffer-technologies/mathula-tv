@@ -219,6 +219,29 @@ def interjections_over(console: Any, job_id: str, run_id: str, track: Path, fold
         return track
 
 
+LAST_FINISH = "last_finish.json"          # beside the shipped files: which run they are, and the title words to check
+
+
+def title_words_not_seen(work_dir: Path, hook: str, dub_texts: Any) -> list[str]:
+    """The footer title's words that neither the dub says nor real text writes (hook_spelling.unseen_words): the title is written by a separate call that no other check reads.  Report only; empty
+    when the text resources are not installed."""
+    try:
+        from . import attestation, hook_spelling, zulu_stems
+
+        resources = attestation.load(Path(work_dir))
+        if resources is None:
+            return []
+        return hook_spelling.unseen_words(hook, [str(t) for t in dub_texts], resources.attested, reads=lambda words: {w for w, found in zulu_stems.analyse(words).items() if found})
+    except Exception:  # noqa: BLE001 - a second look, never a reason a finish fails
+        return []
+
+
+def record_finish(output: Path, run_id: str, title_words: list[str]) -> None:
+    """What the output folder now holds, written by every finish: a later step may finish another run (dub_reword), and whoever reads the wording afterwards must read that one."""
+    output.mkdir(parents=True, exist_ok=True)
+    (output / LAST_FINISH).write_text(json.dumps({"run": run_id, "title_words": title_words}, ensure_ascii=False), encoding="utf-8")
+
+
 def finish(settings: Any, *, job_id: str, run_id: str, clip_id: str | None = None, opening_cut: bool = False, new_hook: bool = False,
            progress: Callable[[str], None] = print, console: Any = None, provider: Any = None) -> dict[str, Any]:
     from . import native_dub as nd
@@ -265,8 +288,12 @@ def finish(settings: Any, *, job_id: str, run_id: str, clip_id: str | None = Non
                                                     apply_opening_cut=opening_cut, progress=progress)
     handoff = publish_handoff(work_dir, job_id=job_id, run_id=run_id, clip_id=clip_id)
     selection = json.loads(paths.publication_selection.read_text(encoding="utf-8")).get("selection") or {}
+    strange = title_words_not_seen(work_dir, str(selection.get("hook_text") or ""), translations.values())
+    if strange:
+        progress("[finish] title words that neither the dub nor real text has: " + ", ".join(strange))
+    record_finish(Path(work_dir) / "jobs" / job_id / "output", run_id, strange)
     result = {"run": run_id, "job": job_id, "seam_flags": seams, "acronym_flags": [r for r in acronyms if r.get("notes")], "draw_defects": defects, "opening_cut": bool(opening_cut), "loudness": mastering, "hook": selection.get("hook_text"), "hook_spelling_fixes": selection.get("hook_spelling_fixes") or [],
-              "master": str(master), "publication_video": str(publication["output"]["path"]), "handoff": handoff}
+              "hook_words_not_in_real_text": strange, "master": str(master), "publication_video": str(publication["output"]["path"]), "handoff": handoff}
     progress(f"[finish] done: {handoff.get('final_video')}")
     return result
 

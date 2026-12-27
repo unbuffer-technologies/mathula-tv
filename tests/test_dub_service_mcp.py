@@ -10,7 +10,7 @@ def _fake(root: Path, calls: list, fail_at: str | None = None):
         calls.append(list(argv))
         joined = " ".join(map(str, argv))
         stage = ("submit" if " submit " in joined else "upload" if "-c" in argv else "transcribe" if " transcribe " in joined else "pass1" if "native-translate" in joined else "agent" if "dub_production" in joined
-                 else "finish" if "dub_finish" in joined else "repair" if ("dub_hole_repair" in joined or "dub_grammar_fix" in joined) else "reword" if "dub_reword" in joined else "audio")
+                 else "finish" if "dub_finish" in joined else "repair" if ("dub_hole_repair" in joined or "language_repair" in joined) else "reword" if "dub_reword" in joined else "audio")
         job_root = root / "working" / "jobs" / JOB
         if stage == "submit":
             Path(log).write_text("x\n" + JOB + "\n")
@@ -87,14 +87,14 @@ def test_the_grammar_repair_is_automatic_and_the_agent_repair_of_holes_only_when
     calls: list = []
     pipe = svc.Pipeline(tmp_path, runner=_fake(tmp_path, calls), python="py", env={})
     assert pipe.dub("https://youtu.be/abc")["ok"]
-    assert any("mathula_tv.dub_grammar_fix" in c for c in calls) and not any("mathula_tv.dub_hole_repair" in c for c in calls)
-    assert [i for i, c in enumerate(calls) if "mathula_tv.dub_grammar_fix" in c][0] < [i for i, c in enumerate(calls) if "mathula_tv.dub_finish" in c][0] < [i for i, c in enumerate(calls) if "mathula_tv.dub_reword" in c][0]          # the fixes go in before the one finish
+    assert any("mathula_tv.language_repair" in c for c in calls) and not any("mathula_tv.dub_hole_repair" in c for c in calls)
+    assert [i for i, c in enumerate(calls) if "mathula_tv.language_repair" in c][0] < [i for i, c in enumerate(calls) if "mathula_tv.dub_finish" in c][0] < [i for i, c in enumerate(calls) if "mathula_tv.dub_reword" in c][0]          # the fixes go in before the one finish
     assert pipe.status("https://youtu.be/abc")["next_stage"] is None
     asked: list = []
     pipe2 = svc.Pipeline(tmp_path / "second", runner=_fake(tmp_path / "second", asked), python="py", env={"MATHULA_SERVICE_REPAIR": "1"})
     (tmp_path / "second").mkdir()
     assert pipe2.dub("https://youtu.be/abc")["ok"]
-    assert any("mathula_tv.dub_hole_repair" in c for c in asked) and not any("mathula_tv.dub_grammar_fix" in c for c in asked)
+    assert any("mathula_tv.dub_hole_repair" in c for c in asked) and not any("mathula_tv.language_repair" in c for c in asked)
 
 
 def test_the_shipped_wording_is_read_for_meaning_and_its_doubts_answered_with_the_dub(tmp_path: Path) -> None:
@@ -114,3 +114,41 @@ def test_the_shipped_wording_is_read_for_meaning_and_its_doubts_answered_with_th
     assert answer["ok"] and answer["meaning_notes"] == ["u1 (0:04): distortion: x"]
     order = [next((c for c in ("mathula_tv.dub_reword", "mathula_tv.meaning_read") if c in call), None) for call in calls]
     assert order.index("mathula_tv.dub_reword") < order.index("mathula_tv.meaning_read")          # what is read is what was shipped
+
+
+def test_what_is_read_after_the_dub_is_the_run_the_last_finish_shipped(tmp_path: Path) -> None:
+    import json
+
+    calls: list = []
+    base = _fake(tmp_path, calls)
+
+    def runner(argv, log, env, beat=None):
+        code = base(argv, log, env, beat)
+        out = tmp_path / "working" / "jobs" / JOB / "output"
+        if "mathula_tv.dub_reword" in argv:          # the reword step finished a new run of its own
+            (out / "last_finish.json").write_text(json.dumps({"run": "svc-new-w", "title_words": ["kumsubukeli"]}))
+        if "mathula_tv.meaning_read" in argv:
+            (out / "meaning_read.json").write_text(json.dumps({"run": argv[argv.index("--run") + 1], "notes": ["n"]}))
+        return code
+
+    answer = svc.Pipeline(tmp_path, runner=runner, python="py", env={}).dub("https://www.youtube.com/watch?v=abc")
+    assert answer["ok"] and answer["run_id"] == "svc-new-w" and answer["title_words_to_check"] == ["kumsubukeli"] and answer["meaning_notes"] == ["n"]
+    assert next(c for c in calls if "mathula_tv.meaning_read" in c)[-1] == "svc-new-w"
+
+
+def test_what_the_language_repair_could_not_mend_is_answered_with_the_dub(tmp_path: Path) -> None:
+    import json
+
+    calls: list = []
+    base = _fake(tmp_path, calls)
+
+    def runner(argv, log, env, beat=None):
+        code = base(argv, log, env, beat)
+        if "mathula_tv.language_repair" in argv:
+            out = tmp_path / "working" / "jobs" / JOB / "output"
+            out.mkdir(parents=True, exist_ok=True)
+            (out / "language_repair.json").write_text(json.dumps({"left": {"u1": [{"kind": "meaning", "where": "s", "what": "w"}]}, "restoration_changed_a_word": ["heard x"]}))
+        return code
+
+    answer = svc.Pipeline(tmp_path, runner=runner, python="py", env={}).dub("https://www.youtube.com/watch?v=abc")
+    assert answer["language_faults_left"] == ["u1: meaning: s - w"] and answer["restoration_changed_a_word"] == ["heard x"]
