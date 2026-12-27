@@ -77,7 +77,8 @@ def test_the_service_places_the_blocks_of_a_unit_by_default() -> None:
 
     env = dub_service_mcp.STANDING_ENV
     assert env["OMNIVOICE_ANCHOR_BLOCKS"] == "450" and env["OMNIVOICE_ANCHOR_RUN_ON_BELOW_MS"] == "300" and env["OMNIVOICE_CLAUSE_PAUSES"] == "0/740"
-    assert env["OMNIVOICE_SPAN_SENTENCES"] == "fill"
+    assert env["OMNIVOICE_SPAN_SENTENCES"] == "1" and env["OMNIVOICE_NATURAL_PACE"] == "1"          # one sentence to a generation, each asked for its natural length (2026-12-27)
+    assert "MATHULA_FIT_LOOP" not in env
 
 
 def test_open_clip_gives_the_agent_each_speakers_reference_pace_to_work_lengths_out_with() -> None:

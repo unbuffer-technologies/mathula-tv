@@ -49,6 +49,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import jsonschema
 
+from . import settled_words
 from .atomic_io import atomic_write_json, read_json
 from .azure_stt import AzureFastTranscriptionBackend, normalize as normalize_stt_response
 from .azure_tts import (
@@ -4554,6 +4555,8 @@ def _measure_temporal_candidate(
     if getattr(tts, "name_draws", False) is True:
         # The voice drew the unit's names several times and kept the clearest take (the take the render keeps): a different audio from the single take, so it is cached apart from it.
         digest_inputs["draws"] = "final"
+    if getattr(getattr(tts, "client", None), "estimator", False) is True:
+        digest_inputs["voice"] = f"{digest_inputs['voice']}|estimated"          # a computed stand-in is never taken for the voice's audio
     if getattr(tts, "close_word_holes", False) is True:
         digest_inputs["holes"] = "closed"          # a hole inside a word is cut to a closure: a shorter audio than the one measured before it was
     digest = _hash_payload(digest_inputs)[:12]
@@ -11070,6 +11073,10 @@ def _normalize_zulu_glossary(value: Any) -> dict[str, Any]:
     return fix_glossary(glossary)[0]            # "Fighters" is never rendered "maFighter": see english_prefix
 
 
+def _glossary_english(segments: Sequence[Mapping[str, Any]]) -> str:
+    return " ".join(str(item.get("restored_text") or item.get("source_text") or "") for item in segments)
+
+
 def _glossary_text_sha(segments: Sequence[Mapping[str, Any]]) -> str:
     """What the glossary is decided from: the restored English of each segment. A change to anything else in the pass-1 file (a speaker relabelled, a timing)
     leaves the terminology as it was, and must not cost a new call."""
@@ -11126,6 +11133,10 @@ def _ensure_zulu_glossary(
             glossary = _normalize_zulu_glossary(cached.get("zulu_terminology_glossary"))
             usage = cached.get("usage") if isinstance(cached.get("usage"), Mapping) else {}
             _emit_progress(progress, "[native glossary] Reusing cached Zulu terminology glossary")
+            with_settled = settled_words.apply(glossary, _glossary_english(segments))
+            if with_settled != glossary:
+                glossary = _normalize_zulu_glossary(with_settled)
+                _write_zulu_glossary(paths=paths, pass1_sha256=pass1_sha256, glossary=glossary, usage=usage, text_sha256=text_sha256)
             return glossary, {
                 "input_tokens": int(usage.get("input_tokens") or 0),
                 "output_tokens": int(usage.get("output_tokens") or 0),
@@ -11151,7 +11162,7 @@ def _ensure_zulu_glossary(
         schema=_ZULU_GLOSSARY_SCHEMA,
         max_output_tokens=min(3600, int(getattr(provider.config, "max_output_tokens", 8192))),
     )
-    glossary = _normalize_zulu_glossary(response.data.get("zulu_terminology_glossary"))
+    glossary = _normalize_zulu_glossary(settled_words.apply(_normalize_zulu_glossary(response.data.get("zulu_terminology_glossary")), _glossary_english(segments)))          # words settled in earlier videos win
     usage = {
         "input_tokens": int(response.input_tokens),
         "output_tokens": int(response.output_tokens),

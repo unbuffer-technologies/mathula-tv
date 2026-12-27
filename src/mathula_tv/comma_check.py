@@ -63,14 +63,27 @@ MIN_STRETCH_HOLD_S = 0.4     # a word runs longer than that by at least this muc
 COPY_HELD_PAUSES = False      # the speaker's held pauses (0.8 s or more) are NOT copied into the dub: a thinking pause or a stall inside a clause was heard as the dub breaking (job fa2398a8 0:54 and 2:35, user 2026-12-04); the render's own join keeps the speaker's pause between sentences, a comma and a full stop do the rest
 
 
+def english_syllables(text: str) -> int:
+    """A rough syllable count of ENGLISH words, for how long the speaker's own saying of a word should take (not a pace rule of the voice)."""
+    total = 0
+    for word in re.findall(r"[A-Za-z']+", str(text or "")):
+        if word.isupper() and len(word) <= 5:
+            total += len(word) + word.count("W") * 2
+            continue
+        low = word.lower()
+        groups = len(re.findall(r"[aeiouy]+", low))
+        if low.endswith("e") and groups > 1 and not low.endswith(("le", "ne", "se", "me")):
+            groups -= 1
+        total += max(groups, 1)
+    return total
+
+
 def stretch_hold(word: Mapping[str, Any]) -> float:
     """How long the speaker HELD on a word beyond saying it: the word's timed length minus a generous time for its syllables, 0.0 when under MIN_STRETCH_HOLD_S.  The recogniser
     times a drawn-out "and" or a word that is followed by a silence as one long word, with no gap after it (job 105f8a7b: "and" 9.02-10.42 s, then "so" at 10.42; 26 words of 0.8 s or more
     against 4 gaps of 0.8 s), so a check that only looks for silence between words never sees the speaker stall.  The excess over the time the syllables need is the hold."""
-    from .omnivoice_tts import syllables
-
     length = float(word["end"]) - float(word["start"])
-    need = SECONDS_A_SYLLABLE * max(1, syllables(str(word.get("text") or ""))) + WORD_EDGES_S
+    need = SECONDS_A_SYLLABLE * max(1, english_syllables(str(word.get("text") or ""))) + WORD_EDGES_S
     excess = length - need
     return excess if excess >= MIN_STRETCH_HOLD_S else 0.0
 

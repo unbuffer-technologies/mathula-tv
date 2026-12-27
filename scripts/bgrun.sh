@@ -19,6 +19,12 @@ NAME="${1:?usage: bgrun.sh NAME COMMAND...}"; shift
 if grep -q '^running' "$DIR/$NAME.state" 2>/dev/null && kill -0 "$(awk '{print $2}' "$DIR/$NAME.state")" 2>/dev/null; then
   echo "already running: $NAME ($(cat "$DIR/$NAME.state"))" >&2; exit 3
 fi
+# nothing starts on a nearly full disk (the listener, 2026-12-27: "at least 3GB before we run anything"; a run filled it to 0 and died half-way)
+MIN_FREE_GB="${BGRUN_MIN_FREE_GB:-3}"
+FREE_KB="$(df -Pk "$DIR" | awk 'NR==2 {print $4}')"
+if [ "$FREE_KB" -lt $((MIN_FREE_GB * 1024 * 1024)) ]; then
+  echo "not started: $NAME needs $MIN_FREE_GB GB free, the disk has $((FREE_KB / 1024 / 1024)) GB" >&2; exit 4
+fi
 rm -f "$DIR/$NAME.log" "$DIR/$NAME.state"
 cd "$ROOT"
 setsid nohup bash -c '

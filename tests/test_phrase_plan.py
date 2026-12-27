@@ -14,14 +14,14 @@ OPENING = _words(("Mr.", 0.08, 0.24), ("Mayor,", 0.24, 0.44), ("thank", 0.44, 0.
                  ("being", 10.12, 10.4), ("left", 10.4, 10.68), ("for", 11.24, 11.4), ("so", 11.4, 11.6), ("long", 11.6, 12.04), ("for", 12.04, 12.2), ("that", 12.2, 12.36), ("amount", 12.36, 12.64), ("to", 12.64, 12.72), ("accumulate?", 12.72, 13.1))
 
 
-def test_the_english_is_cut_where_the_speaker_pauses_and_each_block_asks_for_the_syllables_of_its_time():
+def test_the_english_is_cut_where_the_speaker_pauses_and_each_block_asks_for_the_weight_of_its_time():
     found = pp.blocks(OPENING, 6.0, window_end_s=13.18)
     assert [b["n"] for b in found] == list(range(1, len(found) + 1))
     assert found[0]["english"].startswith("Mr. Mayor, thank you") and found[0]["english"].endswith("Affairs.")          # "Mr. Mayor ... time." is under 1.6 s: joined to the next phrase
     assert found[0]["his_pauses_inside"][0]["after"].endswith("your time.") and found[0]["his_pauses_inside"][0]["silence_s"] == 0.26
     queued = next(b for b in found if b["english"].endswith("outside."))
     assert queued["pause_after_s"] == 0.42          # he stops before "You have disconnected."
-    assert queued["syllables_about"] == round(queued["speaks_s"] * 6.0) and queued["syllables_low"] < queued["syllables_about"] < queued["syllables_high"]
+    assert queued["weight_about"] == round(queued["speaks_s"] * 6.0) and queued["weight_low"] < queued["weight_about"] < queued["weight_high"]
     middle = found[-2]
     assert middle["english"].startswith("You have disconnected.") and middle["english"].endswith("being left") and middle["his_pauses_inside"][0]["silence_s"] == 0.34          # his 0.34 s after "disconnected." is where a sentence of yours may end
     last = found[-1]

@@ -1,0 +1,17 @@
+{
+  "note": "Words settled in earlier videos: the glossary of a new clip takes them over the model's own choice (src/mathula_tv/settled_words.py).  'by' says where each came from: only a word chosen by the listener is certain.",
+  "words": [
+    {"english": ["ambassador"], "zulu": "inxusa", "kind": "role", "by": "chosen by the listener by ear, 2026-12-23"},
+    {"english": ["consulate", "Nigerian consulate"], "zulu": "ihhovisi lenxusa", "kind": "organisation", "by": "used in the published video, job 65015389"},
+    {"english": ["Consul General"], "zulu": "inxusa elikhulu", "kind": "role", "by": "used in the published video, job d2aa206e"}
+  ],
+  "keep_in_english": [
+    {"english": "DIRCO", "by": "the listener: acronyms are said in English"},
+    {"english": "Rand Water", "by": "an organisation's name"},
+    {"english": "City Power", "by": "an organisation's name"}
+  ],
+  "never": [
+    {"stem": "konsulethi", "instead": "ihhovisi lenxusa", "why": "no real isiZulu text we hold writes it"},
+    {"stem": "khisilidi", "instead": "inxusa elikhulu", "why": "an invented word (job d2aa206e)"}
+  ]
+}

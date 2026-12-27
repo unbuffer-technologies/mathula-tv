@@ -33,13 +33,16 @@ except ImportError:           # pragma: no cover
     Context = MCPServer = None  # type: ignore[assignment,misc]
 
 ROOT = Path(__file__).resolve().parents[2]
-STAGES = ("submit", "upload", "transcribe", "pass1", "agent", "finish", "repair", "reword", "audio")
-STANDING_ENV = {"OMNIVOICE_SPAN_SENTENCES": "fill", "MATHULA_DRAWS_PER_DAY": "300", "MATHULA_REMASTER_ENGLISH": "1", "GEMINI_THINKING": "medium", "MATHULA_ROLE_HOLDERS": "1",
+STAGES = ("submit", "upload", "transcribe", "pass1", "agent", "repair", "finish", "reword", "audio")
+# several sentences to a generation ("fill"): one rhythm across them.  One sentence to a generation with its own fitting loop (MATHULA_FIT_LOOP) was tried on 2026-12-23/24 and lost by ear: every sentence
+# its own speed, "producing a lower quality" (user, 2026-12-24).
+STANDING_ENV = {"OMNIVOICE_SPAN_SENTENCES": "1", "OMNIVOICE_NATURAL_PACE": "1", "OMNIVOICE_NO_FOLLOW_AFTER": ".?!", "OMNIVOICE_MIX_REACH_S": "0.10", "OMNIVOICE_ONE_BACKGROUND": "1", "MATHULA_DRAWS_PER_DAY": "300", "MATHULA_REMASTER_ENGLISH": "1", "GEMINI_THINKING": "medium", "MATHULA_ROLE_HOLDERS": "1",
                 # placement (job 66b33a83, 801d7c80): the blocks of a unit go where the English phrases begin (block_sync: no join shorter than 450 ms; a sentence whose English phrase follows less than 300 ms of silence follows the one before at once),
                 # the least silence after a full stop is 740 ms and after a comma the voice's own.  The agent measures with them (placed_measure) and dub_production writes them to voice.json, so the finish places the unit as the agent measured it.
                 "OMNIVOICE_ANCHOR_BLOCKS": "450", "OMNIVOICE_ANCHOR_RUN_ON_BELOW_MS": "300", "OMNIVOICE_CLAUSE_PAUSES": "0/740"}
 AGENT_BELOW_BAR = 2             # dub_production's exit code for "finished below the bar": the run still has a submission, not a failure
 HEARTBEAT_S = 30
+MIN_FREE_TO_START_GB = 3.0      # no stage starts with less than this free (the listener, 2026-12-27)
 _JOB_ID = re.compile(r"^[0-9a-f]{8,32}$")
 _UPLOAD = ("import sys\nfrom mathula_tv.config import load_settings\nfrom mathula_tv.orchestrator import Orchestrator\napp = Orchestrator(load_settings())\njob = app.jobs.load(sys.argv[1])\n"
            "if 'upload' not in job.completed_stages:\n    app.upload(job)\nprint('state', app.jobs.load(sys.argv[1]).state)\n")
@@ -68,6 +71,8 @@ def load_env(root: Path = ROOT) -> dict[str, str]:
                 k, v = line.split("=", 1)
                 env[k.strip().removeprefix("export ").strip()] = v.strip().strip("'\"")
     env.update(os.environ)
+    if env.get("MATHULA_FIT_LOOP") == "1" and env.get("GEMINI_THINKING") == STANDING_ENV["GEMINI_THINKING"]:          # fitting by reasons: more thought per turn, fewer turns
+        env["GEMINI_THINKING"] = "high"
     return env
 
 
@@ -134,17 +139,45 @@ class Pipeline:
         return {"video": video, "key": video_key(video), "job_id": job, "run_id": (folder / "run").read_text().strip() if (folder / "run").is_file() else None,
                 "stages_done": [s for s in STAGES if stages[s]], "next_stage": current, "log_tail": self._tail(log, 8)}
 
+    def _voice_copies(self, folder: Path) -> int:
+        """The copies of the voice this video's length needs (omnivoice_tts.copies_for); one while its length is not known."""
+        from .omnivoice_tts import copies_for
+
+        try:
+            job = (folder / "job").read_text().strip()
+            seconds = float(json.loads((self.root / "working" / "jobs" / job / "job.json").read_text(encoding="utf-8")).get("source_duration") or 0.0)
+        except (OSError, ValueError):
+            return 1
+        return copies_for(seconds) if seconds else 1
+
     # -- the dub ----------------------------------------------------------------------------------
     def dub(self, video: str, run_id: str | None = None, *, fresh: bool = True, progress: Callable[[str, float, str], None] | None = None) -> dict[str, Any]:
+        """``_dub`` with the voice kept warm from its first second to its last (voice_keepalive)."""
+        from .voice_keepalive import KeepVoiceWarm
+
+        folder = self.folder(video)
+        with KeepVoiceWarm(self.env, lambda: self._voice_copies(folder)):
+            return self._dub(video, run_id, fresh=fresh, progress=progress)
+
+    def _dub(self, video: str, run_id: str | None = None, *, fresh: bool = True, progress: Callable[[str, float, str], None] | None = None) -> dict[str, Any]:
         """Every stage not yet done, then the answer.  A failed stage ends the call with ``{"ok": False, "stage", "log_tail"}``; the next call resumes there."""
         folder = self.folder(video)
         say = progress or (lambda stage, fraction, message: None)
         py = self.python
         cli = [py, "-m", "mathula_tv.cli"]
 
+        def room(name: str) -> None:
+            """Nothing starts on a nearly full disk (the listener, 2026-12-27: at least 3 GB before anything runs)."""
+            from .housekeeping import free_gb
+
+            free = free_gb(self.root)
+            if free < MIN_FREE_TO_START_GB:
+                raise _Failed(name, 4, f"not started: the disk has {free:.1f} GB free, {MIN_FREE_TO_START_GB:.0f} GB is needed")
+
         def stage(name: str, argv: Sequence[str], *, ok_codes: tuple[int, ...] = (0,)) -> int | None:
             if self.done(folder, name):
                 return None
+            room(name)
             index = STAGES.index(name)
             say(name, index / len(STAGES), f"{name}: started")
             log = folder / f"{name}.log"
@@ -158,6 +191,7 @@ class Pipeline:
         try:
             job = self.job_id(video, folder)
             if job is None:                                                          # submit: the link or file becomes a job
+                room("submit")
                 log = folder / "submit.log"
                 code = self.runner(cli + ["submit", str(video).strip()], log, self.env, None)
                 last = self._tail(log, 1).strip()
@@ -176,6 +210,10 @@ class Pipeline:
             if (job_root / "native_dub" / "pass1_restored_transcript.json").is_file():
                 (folder / "pass1.ok").write_text("0")
             stage("pass1", cli + ["native-translate", job, "--pass", "1", "--live-operation"])
+            from . import restored_numbers
+
+            for line in restored_numbers.check(job_root, fix=True):          # a figure the recogniser heard is not restoration's to change (job 4b7fdb87: 2026 became 2024)
+                print(f"[numbers] {line}", file=sys.stderr, flush=True)
             if not (folder / "run").is_file():
                 (folder / "run").write_text(run_id or "svc-" + time.strftime("%m%d-%H%M"))
             run = (folder / "run").read_text().strip()
@@ -186,12 +224,15 @@ class Pipeline:
             elif fresh:
                 agent.append("--fresh")
             below = stage("agent", agent, ok_codes=(0, AGENT_BELOW_BAR)) == AGENT_BELOW_BAR
-            stage("finish", [py, "-u", "-m", "mathula_tv.dub_finish", "--job", job, "--run", run])
-            if str(self.env.get("MATHULA_SERVICE_REPAIR") or "") == "1":          # the agent repair of holes is off unless asked for (job 132740c8: 6 minutes, no better audio, and it cut a clause): the holes are read and the text edited by hand
-                stage("repair", [py, "-u", "-m", "mathula_tv.dub_hole_repair", "--job", job, "--run", run])          # one agent repair of the units that end short with the English still speaking, run over a join, or have a grammar finding the agent agrees with; the better of the two renders stays
-            else:          # the grammar repairs are automatic: the second reader's grammar fixes put in, the dub finished again, kept unless it is worse (dub_grammar_fix)
-                stage("repair", [py, "-u", "-m", "mathula_tv.dub_grammar_fix", "--job", job, "--run", run])
             kept = self.root / "working" / "jobs" / job / "output" / "repaired_run.txt"
+            agent_repair = str(self.env.get("MATHULA_SERVICE_REPAIR") or "") == "1"
+            if not agent_repair:          # the grammar fixes go into the wording BEFORE the finish: the second reader reads the units side by side, and the finish is made once (dub_grammar_fix)
+                stage("repair", [py, "-u", "-m", "mathula_tv.dub_grammar_fix", "--job", job, "--run", run])
+                if kept.is_file():
+                    run = kept.read_text(encoding="utf-8").strip() or run                  # the run the finish makes: the agent's, or its copy with the fixes in
+            stage("finish", [py, "-u", "-m", "mathula_tv.dub_finish", "--job", job, "--run", run])
+            if agent_repair:          # the agent repair of holes is off unless asked for (job 132740c8: 6 minutes, no better audio, and it cut a clause): the holes are read and the text edited by hand
+                stage("repair", [py, "-u", "-m", "mathula_tv.dub_hole_repair", "--job", job, "--run", run])          # one agent repair of the units that end short with the English still speaking, run over a join, or have a grammar finding the agent agrees with; the better of the two renders stays
             if kept.is_file():
                 run = kept.read_text(encoding="utf-8").strip() or run                      # the run whose audio is in the output now: the next stage continues from it
             stage("reword", [py, "-u", "-m", "mathula_tv.dub_reword", "--job", job, "--run", run])          # one agent repair of the units still left with a swallowed syllable, then the finish again; nothing when none is
@@ -201,6 +242,7 @@ class Pipeline:
             stage("audio", [shutil.which("ffmpeg") or "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(master), "-vn", "-ac", "2", "-ar", "48000", "-c:a", "pcm_s16le", str(audio)])
         except _Failed as failure:
             return {"ok": False, "stage": failure.stage, "exit_code": failure.code, "log_tail": failure.tail, "resume": "call dub_video again with the same video: finished stages are skipped"}
+        doubts = self._meaning_read(folder, out, job, run, say)
         listen: list[str] = []
         try:
             from . import draw_defects
@@ -211,7 +253,22 @@ class Pipeline:
             pass
         tiktok = {p.name.split("_zu_")[0].replace("tiktok_", ""): str(p) for p in sorted(out.glob("tiktok_*_zu_*")) if p.suffix == ".txt"}
         return {"ok": True, "audio": str(audio), "video_nohook": str(master), "video_final": str(out / f"final_dubbed_{job}.mp4"), "job_id": job, "run_id": run,
-                **({"below_the_bar": True} if below else {}), "tiktok_files": tiktok, "places_to_listen": listen}
+                **({"below_the_bar": True} if below else {}), "tiktok_files": tiktok, "places_to_listen": listen, **({"meaning_notes": doubts} if doubts else {})}
+
+    def _meaning_read(self, folder: Path, out: Path, job: str, run: str, say: Callable[[str, float, str], None]) -> list[str]:
+        """The shipped wording read once against the English (meaning_read), report only: what it doubts, for a person to weigh.  It changes nothing, and a reading that fails leaves the dub as it is."""
+        from . import meaning_read
+
+        report = out / meaning_read.REPORT
+        try:
+            made = json.loads(report.read_text(encoding="utf-8")) if report.is_file() else {}
+            if made.get("run") != run:
+                say("meaning", 1.0, "meaning: read against the English")
+                self.runner([self.python, "-u", "-m", "mathula_tv.meaning_read", "--job", job, "--run", run], folder / "meaning.log", self.env, None)
+                made = json.loads(report.read_text(encoding="utf-8"))
+            return [str(line) for line in made.get("notes") or []] if made.get("run") == run else []
+        except Exception:                                                            # noqa: BLE001 - a second opinion, never a reason a dub fails
+            return []
 
 
 class _Failed(Exception):
@@ -241,7 +298,7 @@ def build_server() -> Any:
         raise RuntimeError("the mcp package is not installed: pip install -e .[agent]")
     server = MCPServer("mathula-dub", instructions=(
         "Dub a video into isiZulu with ONE call: dub_video(video). Everything (download, transcription, restoration, the agent that reasons, estimates, generates and fits the time, the finish) happens behind "
-        "the call; it takes 40-90 minutes and reports progress. Answer the user with the 'audio' path it returns (and the places_to_listen if any). Call dub_status(video) to see where a video is."))
+        "the call; it takes 40-90 minutes and reports progress. Answer the user with the 'audio' path it returns (and the places_to_listen and meaning_notes if any: meaning_notes are a model's doubts about what the Zulu says, to weigh, not verdicts). Call dub_status(video) to see where a video is."))
     pipeline = Pipeline()
 
     @server.tool()

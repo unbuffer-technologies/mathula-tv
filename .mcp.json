@@ -1,8 +1,11 @@
 {
   "mcpServers": {
-    "mathula-dub-workbench": {
-      "command": ".venv/Scripts/python.exe",
-      "args": ["-m", "mathula_tv.dub_workbench_mcp"]
+    "mathula-dub": {
+      "command": "ssh",
+      "args": [
+        "mathula",
+        "cd ~/mathula-tv && PYTHONPATH=src .venv/bin/python -m mathula_tv.dub_service_mcp"
+      ]
     }
   }
 }

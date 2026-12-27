@@ -80,7 +80,7 @@ def test_keys_are_stable_and_the_environment_carries_the_standing_settings(tmp_p
     assert svc.video_key(JOB) == JOB[:8] and svc.video_key("https://youtu.be/x") == svc.video_key(" https://youtu.be/x ")
     (tmp_path / ".env").write_text("GEMINI_API_KEY=abc\nexport OTHER='v'\n# c\n")
     env = svc.load_env(tmp_path)
-    assert env["GEMINI_API_KEY"] == "abc" and env["OTHER"] == "v" and env["OMNIVOICE_SPAN_SENTENCES"] == "fill"
+    assert env["GEMINI_API_KEY"] == "abc" and env["OTHER"] == "v" and env["OMNIVOICE_SPAN_SENTENCES"] == "1" and env["OMNIVOICE_NATURAL_PACE"] == "1"
 
 
 def test_the_grammar_repair_is_automatic_and_the_agent_repair_of_holes_only_when_asked_for(tmp_path: Path) -> None:
@@ -88,10 +88,29 @@ def test_the_grammar_repair_is_automatic_and_the_agent_repair_of_holes_only_when
     pipe = svc.Pipeline(tmp_path, runner=_fake(tmp_path, calls), python="py", env={})
     assert pipe.dub("https://youtu.be/abc")["ok"]
     assert any("mathula_tv.dub_grammar_fix" in c for c in calls) and not any("mathula_tv.dub_hole_repair" in c for c in calls)
-    assert [i for i, c in enumerate(calls) if "mathula_tv.dub_finish" in c][0] < [i for i, c in enumerate(calls) if "mathula_tv.dub_grammar_fix" in c][0] < [i for i, c in enumerate(calls) if "mathula_tv.dub_reword" in c][0]
+    assert [i for i, c in enumerate(calls) if "mathula_tv.dub_grammar_fix" in c][0] < [i for i, c in enumerate(calls) if "mathula_tv.dub_finish" in c][0] < [i for i, c in enumerate(calls) if "mathula_tv.dub_reword" in c][0]          # the fixes go in before the one finish
     assert pipe.status("https://youtu.be/abc")["next_stage"] is None
     asked: list = []
     pipe2 = svc.Pipeline(tmp_path / "second", runner=_fake(tmp_path / "second", asked), python="py", env={"MATHULA_SERVICE_REPAIR": "1"})
     (tmp_path / "second").mkdir()
     assert pipe2.dub("https://youtu.be/abc")["ok"]
     assert any("mathula_tv.dub_hole_repair" in c for c in asked) and not any("mathula_tv.dub_grammar_fix" in c for c in asked)
+
+
+def test_the_shipped_wording_is_read_for_meaning_and_its_doubts_answered_with_the_dub(tmp_path: Path) -> None:
+    import json
+
+    calls: list = []
+    base = _fake(tmp_path, calls)
+
+    def runner(argv, log, env, beat=None):
+        code = base(argv, log, env, beat)
+        if "mathula_tv.meaning_read" in argv:
+            out = tmp_path / "working" / "jobs" / JOB / "output"
+            (out / "meaning_read.json").write_text(json.dumps({"run": argv[argv.index("--run") + 1], "notes": ["u1 (0:04): distortion: x"]}))
+        return code
+
+    answer = svc.Pipeline(tmp_path, runner=runner, python="py", env={}).dub("https://www.youtube.com/watch?v=abc")
+    assert answer["ok"] and answer["meaning_notes"] == ["u1 (0:04): distortion: x"]
+    order = [next((c for c in ("mathula_tv.dub_reword", "mathula_tv.meaning_read") if c in call), None) for call in calls]
+    assert order.index("mathula_tv.dub_reword") < order.index("mathula_tv.meaning_read")          # what is read is what was shipped

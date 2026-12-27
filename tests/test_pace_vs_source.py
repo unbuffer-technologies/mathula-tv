@@ -17,7 +17,7 @@ def test_english_pace_counts_words_and_pauses():
     pace = sd.english_pace(words, 9.9, 40.0)
     assert 2.0 < pace["words_per_s"] < 2.5
     assert pace["pause_share_pct"] >= 8
-    assert pace["talking_syllables_per_s"] > pace["syllables_per_s"]
+    assert pace["talking_weight_per_s"] > pace["weight_per_s"]
 
 
 def test_a_window_with_few_words_has_no_pace_and_dub_pace_ignores_markers():

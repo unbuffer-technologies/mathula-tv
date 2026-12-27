@@ -37,12 +37,6 @@ speech-sdk = ["azure-cognitiveservices-speech>=1.40,<2"]
 # correctly on this platform. native_dub.py imports both lazily so the rest of the
 # pipeline is unaffected when this extra isn't installed.
 zulu-morphology = ["foma-with-lib>=1.0", "zulmorph>=1.0.5"]
-# Standalone crawler (scripts/sync_madlanga_case.py, migrated from the sibling
-# commission-ai project 2026-08-29) that builds working/case_state/master_case_state.json
-# -- a compact "Story Memory" of the Madlanga Commission hearings, injected into
-# native_dub.py's translation/QA context via master_case_context.py. Not imported by
-# the core package; only needed to actually run the crawler.
-case-sync = ["tqdm>=4.60", "pypdf>=4.0"]
 # Language-independent phone recognition + articulatory-feature-weighted phonetic
 # distance (see phoneme_recognizer.py): compares the ORIGINAL English source
 # pronunciation of a name against synthesized Zulu TTS candidates in a shared

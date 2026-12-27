@@ -275,3 +275,13 @@ def test_a_join_with_less_silence_than_the_cut_needs_is_cut_as_far_as_its_silenc
     audio[int(2.30 * RATE):int(2.33 * RATE)] = 0.05          # a sound in the middle: 0.25 s of silence before it, 0.4 s after
     new, _, changes = block_sync.retime(audio, RATE, words, [block_sync.RUN_ON], 8.0, floor_s=0.45)
     assert -0.49 < changes[0] < 0.0 and len(new) == len(audio) + round(changes[0] * RATE)
+
+
+def test_a_new_sentence_waits_for_its_onset_however_long_and_a_join_inside_a_sentence_does_not():
+    audio, words = _unit((0.0, 2.0), (2.5, 4.0))
+    words[0]["text"] = "yena."
+    new, moved, _ = block_sync.retime(audio, RATE, words, [5.0], 9.0, floor_s=0.45)
+    assert moved[1]["start_s"] == pytest.approx(5.0, abs=0.01)          # 3.0 s of silence: the sentence is its own, placed where his begins
+    words[0]["text"] = "yena,"
+    _, moved, _ = block_sync.retime(audio, RATE, words, [5.0], 9.0, floor_s=0.45)
+    assert moved[1]["start_s"] == pytest.approx(2.0 + block_sync.MAX_GAP_S, abs=0.01)

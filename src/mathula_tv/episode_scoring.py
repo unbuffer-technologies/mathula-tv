@@ -478,13 +478,20 @@ def annotate_collisions(groups: list[dict[str, Any]], speed_policy: str) -> None
             )
 
 
-def _turn_rollup(groups: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def turn_window_ms(members: Sequence[Mapping[str, Any]]) -> int:
+    """The time a turn's units have to speak in when each unit is placed at its own window (the OmniVoice voice): the sum of their own windows.  The silences BETWEEN the units are the speaker's own pauses (Pass 1 cuts a segment where the speaker stops), not speech the
+    dub is to fill: counting them made a clip whose speaker pauses between sentences "end early" by the length of all its pauses (job ed0da7dc: dub speech 31.5 s against 24.6 s of English, a shortfall of
+    10.4 s that no wording could close, and the agent spent about 21 minutes and 59 turns trying)."""
+    return sum(max(0, int(m["end_ms"]) - int(m["start_ms"])) for m in members)
+
+
+def _turn_rollup(groups: Sequence[Mapping[str, Any]], *, placed_units: bool = False) -> list[dict[str, Any]]:
     by_turn: dict[str, list[Mapping[str, Any]]] = {}
     for group in groups:
         by_turn.setdefault(str(group.get("turn_id") or group["group_id"]), []).append(group)
     rollup = []
     for turn_id, members in by_turn.items():
-        window = max(m["end_ms"] for m in members) - min(m["start_ms"] for m in members)
+        window = turn_window_ms(members) if placed_units else max(m["end_ms"] for m in members) - min(m["start_ms"] for m in members)          # the Azure renderer makes a turn one audio and widens its gaps; the OmniVoice voice places each unit at its own window
         measured = sum(m["measured_ms"] for m in members)
         shortfall = max(0, window - measured) if any(m["shortfall_ms"] for m in members) else 0
         ordered = sorted(members, key=lambda m: m["start_ms"])
@@ -545,6 +552,7 @@ def score_items(
     timing_plan: Mapping[str, Any] | None = None,
     speed_policy: str = "pipeline",
     source_explains: Callable[[str, str], bool] | None = None,
+    placed_units: bool = False,
 ) -> dict[str, Any]:
     """Score normalized items -- the approach-agnostic core.  ``source_explains(token, source_text)``: see find_fabricated_entities.
 
@@ -584,7 +592,7 @@ def score_items(
         name: sorted(g["group_id"] for g in groups if g["gates"][name]["failed"]) for name in GATE_NAMES
     }
     window_total = sum(g["window_ms"] for g in groups)
-    turns = _turn_rollup(groups)
+    turns = _turn_rollup(groups, placed_units=placed_units)
     turn_window_total = sum(t["window_ms"] for t in turns)
     padded_total = sum(t["padding"]["padded_ms"] for t in turns)
     residual_total = sum(t["padding"]["residual_ms"] for t in turns)

@@ -27,11 +27,21 @@ def source_english(job_root: Path) -> dict[str, str]:
     return {}
 
 
-def inspect(items: Sequence[Mapping[str, Any]], english: Mapping[str, str], client: Any) -> dict[str, Any]:
+def job_glossary(native: Path) -> dict[str, Any]:
+    """The names and terms of the job (its ``native_dub`` folder), for the reader; empty when there are none."""
+    try:
+        data = json.loads((Path(native) / "zulu_terminology_glossary.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    found = data.get("zulu_terminology_glossary", data) if isinstance(data, dict) else {}
+    return found if isinstance(found, dict) else {}
+
+
+def inspect(items: Sequence[Mapping[str, Any]], english: Mapping[str, str], client: Any, glossary: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The reviewer's findings for each unit: {units: [{item_id, issues}], counts}."""
     from .dub_judge import grammar_issues
 
-    units = [{"id": str(i.get("item_id")), "english": " ".join(english.get(str(x), "") for x in i.get("source_segment_ids") or []), "zulu": str(i.get("zulu_text") or "")} for i in items]
+    units = [{"id": str(i.get("item_id")), "english": " ".join(english.get(str(x), "") for x in i.get("source_segment_ids") or []), "zulu": str(i.get("zulu_text") or ""), **({"glossary": glossary} if glossary else {})} for i in items]
     usage: dict[str, int] = {}
     found = grammar_issues(client, units, usage, chunk=1)
     rows = [{"item_id": u["id"], "issues": found.get(u["id"], [])} for u in units]
@@ -55,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     work = Path(settings.work_dir)
     run_dir = ExperienceStore(work).repeat_dir(args.run, args.job[:8], 1)
     items = json.loads((run_dir / "submission.json").read_text(encoding="utf-8"))["items"]
-    report = inspect(items, source_english(work / "jobs" / args.job), new_chat_client(native_client_config()))
+    report = inspect(items, source_english(work / "jobs" / args.job), new_chat_client(native_client_config()), job_glossary(work / "jobs" / args.job / "native_dub"))
     (run_dir / "grammar_inspect.json").write_text(json.dumps(report, ensure_ascii=False, indent=1), encoding="utf-8")
     for row in report["units"]:
         print(f"{row['item_id']}: {len(row['issues'])} issues")

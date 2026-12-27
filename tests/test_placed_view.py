@@ -7,26 +7,26 @@ def _english(*spans: tuple[float, float]) -> list[dict]:
     return [{"text": f"w{i}", "start": a, "end": b} for i, (a, b) in enumerate(spans)]
 
 
-def test_a_silence_between_sentences_over_the_speaker_talking_is_dead_air_with_the_syllables_to_add():
+def test_a_silence_between_sentences_over_the_speaker_talking_is_dead_air_with_the_weight_to_add():
     # the Zulu first sentence ends at 2.0 s, the second begins at 3.4 s (the English phrase that it answers): 1.4 s of silence while the speaker is saying words all the way through
     words = [{"span": 0, "start_s": 0.0, "end_s": 2.0}, {"span": 1, "start_s": 3.4, "end_s": 5.0}]
     english = _english((10.0, 10.5), (10.6, 11.2), (11.3, 11.9), (12.0, 12.6), (12.7, 13.3), (13.4, 14.0), (14.1, 14.7), (14.8, 15.0))
-    found = placed_view.view(words, ["Sentence one.", "Sentence two."], [1.4], [3.4], english, 15.0, unit_syllables=36)
+    found = placed_view.view(words, ["Sentence one.", "Sentence two."], [1.4], [3.4], english, 15.0, unit_weight=80)
     assert found is not None
     assert len(found["sentences"]) == 2
     assert found["sentences"][0]["silence_after_s"] == 1.4
     assert found["sentences"][0]["over_speech_s"] > 1.2
     assert found["sentences"][0]["english_says"]
     assert found["dead_air"][0]["after_sentence"] == 1
-    assert found["dead_air"][0]["syllables_to_add_to_sentence"]["n"] == 1
-    assert found["dead_air"][0]["syllables_to_add_to_sentence"]["about"] >= 5
+    assert found["dead_air"][0]["weight_to_add_to_sentence"]["n"] == 1
+    assert found["dead_air"][0]["weight_to_add_to_sentence"]["about"] >= 5
     assert found["dead_air_total_s"] > 1.2
 
 
 def test_a_silence_where_the_speaker_is_quiet_too_is_not_dead_air():
     words = [{"span": 0, "start_s": 0.0, "end_s": 2.0}, {"span": 1, "start_s": 3.4, "end_s": 5.0}]
     english = _english((10.0, 11.9), (13.5, 15.0))          # the English speaker stops from 11.9 s to 13.5 s: the Zulu stops with him
-    found = placed_view.view(words, ["a.", "b."], [1.4], [3.4], english, 15.0, unit_syllables=30)
+    found = placed_view.view(words, ["a.", "b."], [1.4], [3.4], english, 15.0, unit_weight=66)
     assert found is not None
     assert not found.get("dead_air")
     assert found["dead_air_total_s"] == 0.0
@@ -35,7 +35,7 @@ def test_a_silence_where_the_speaker_is_quiet_too_is_not_dead_air():
 def test_the_tail_of_a_unit_that_ends_early_over_speech_is_reported_to_the_windows_end():
     words = [{"span": 0, "start_s": 0.0, "end_s": 2.0}, {"span": 1, "start_s": 2.5, "end_s": 4.0}]
     english = _english((10.0, 10.9), (11.0, 11.9), (12.0, 12.9), (13.0, 13.9), (14.0, 14.9), (15.0, 15.9))
-    found = placed_view.view(words, ["a.", "b."], [0.0], [None], english, 16.0, unit_syllables=24)
+    found = placed_view.view(words, ["a.", "b."], [0.0], [None], english, 16.0, unit_weight=53)
     assert found is not None
     last = found["sentences"][-1]
     assert last["silence_to_window_end_s"] > 1.5

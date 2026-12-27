@@ -173,3 +173,39 @@ def level_phrases(audio: np.ndarray, rate: int) -> tuple[np.ndarray, list[dict[s
     gain_db[: phrases[0]["a"] * frame] = gains[0]
     gain_db[phrases[-1]["b"] * frame:] = gains[-1]
     return (audio * (10.0 ** (gain_db / 20.0))).astype(np.float32), changed
+
+# -- sags: the voice falling away inside a phrase ------------------------------------------------------------------------------------------------------------------------------------
+
+SAG_WINDOW_S = 1.2          # the voice's level is read over this long, pauses left out
+SAG_TRIGGER_DB = 2.5        # this far under the dub's usual speech level is a sag (job 52bd1eba 2:42 "the volume is low": the last seconds 6-9 dB under, with no pause for level_phrases to act at)
+SAG_MAX_GAIN_DB = 9.0
+SAG_EASE_S = 0.5            # the gain comes and goes over this long
+
+
+def lift_sags(audio: np.ndarray, rate: int) -> tuple[np.ndarray, float]:
+    """(the dub with every stretch where the voice sags under its usual level raised to it, seconds raised).  Upward only, so nothing that is loud enough changes; the gain is eased in and out."""
+    audio = np.asarray(audio, dtype=np.float32)
+    db = _frames_db(audio, rate)
+    if len(db) < 100:
+        return audio, 0.0
+    voiced = (db >= _local_speech_level(db) - PHRASE_QUIET_DB) & (db > -60.0)
+    if voiced.sum() < 100:
+        return audio, 0.0
+    usual = float(np.percentile(db[voiced], 75))
+    half, least = int(SAG_WINDOW_S / PHRASE_FRAME_S / 2), int(0.25 / PHRASE_FRAME_S)
+    lift = np.zeros(len(db))
+    for i in range(len(db)):
+        a, b = max(0, i - half), min(len(db), i + half)
+        part = db[a:b][voiced[a:b]]
+        if len(part) >= least:
+            short = usual - float(np.percentile(part, 75))
+            lift[i] = min(short, SAG_MAX_GAIN_DB) if short > SAG_TRIGGER_DB else 0.0
+    if not lift.any():
+        return audio, 0.0
+    kernel = np.hanning(int(SAG_EASE_S / PHRASE_FRAME_S))
+    lift = np.convolve(lift, kernel / kernel.sum(), mode="same")
+    frame = max(1, int(PHRASE_FRAME_S * rate))
+    out = audio * np.float32(10.0) ** (np.interp(np.arange(len(audio)) / frame, np.arange(len(lift)), lift).astype(np.float32) / 20.0)
+    over = np.abs(out) > 0.9          # a raised peak is rounded off under full scale, never clipped
+    out[over] = np.sign(out[over]) * (0.9 + 0.08 * np.tanh((np.abs(out[over]) - 0.9) / 0.08))
+    return out.astype(np.float32), round(float((lift >= 1.5).sum()) * PHRASE_FRAME_S, 2)

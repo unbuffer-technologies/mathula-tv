@@ -113,16 +113,30 @@ def prepare_agent_inputs(settings: Any, job_id: str, *, progress: Any = print) -
     ledger, _ = _load_existing_context_ledger(job_root=job_root, pass1=pass1, segments=segments, progress=progress)
     if ledger is None:
         raise FileNotFoundError("the context ledger is missing; Pass 1 should have written it")
+    import time as _time
+    from concurrent.futures import ThreadPoolExecutor
+
+    began = _time.time()
+
+    def lap(label: str) -> None:
+        progress(f"[prepare] {label}: {_time.time() - began:.0f} s into the preparation")
+
+    pool = ThreadPoolExecutor(max_workers=1)
+    voices_future = pool.submit(reference_voice_assignments, job_root, job_id, segments, progress=progress)          # the voices come from the speakers' own audio: nothing below waits for them until the personas
     glossary, _ = _ensure_zulu_glossary(job_root=job_root, provider=provider, pass1=pass1, segments=segments,
                                         context_ledger=ledger, progress=progress)
+    lap("glossary")
     # Pronunciation is the dictionary's sounds through the rules (job_pronunciations): the web research here only finds the sounds of names. It is not
     # checked by speaking and listening, and no respelling is guessed from the voice (no tts, no speech-to-text, no model for self-supervised guesses).
     _ensure_native_pronunciation_research(
         job_root=job_root, context_ledger=ledger, glossary=glossary, progress=progress, tts=None,
         stt_backend=None, skip_round_trip_verification=True, grok_provider=None,
         pass1_corrections=pass1.get("corrections") or ())
+    lap("pronunciation research")
     # No speaker-seriousness classification: it was built for hearing testimony (a witness's every fact may matter) and a news dub edits for the story and the time.
-    voices =reference_voice_assignments(job_root, job_id, segments, progress=progress)
+    voices = voices_future.result()
+    pool.shutdown(wait=False)
+    lap("voices")
     try:        # words the English transcript got wrong, checked against YouTube's captions of the same moment (see source_suspects): no recogniser runs here
         from .source_suspects import run as check_source
 
@@ -147,6 +161,7 @@ def prepare_agent_inputs(settings: Any, job_id: str, *, progress: Any = print) -
         ensure_sheet(job_root, progress=progress)
     except Exception as exc:
         progress(f"[prepare] delivery sheet skipped: {type(exc).__name__}: {str(exc)[:200]}")
+    lap("source checks and delivery sheet")
     try:        # speakers who share a voice differ by pitch: take each speaker's from the sheet where the voice resolution has none (see voice_personas)
         import shutil
 
@@ -167,6 +182,64 @@ def prepare_agent_inputs(settings: Any, job_id: str, *, progress: Any = print) -
     free_memory(progress)
     return {"job_id": job_id, "segments": len(segments), "voice_resolution": str(voices),
             "glossary": paths.zulu_glossary.is_file(), "pronunciation_research": paths.pronunciation_research.is_file()}
+
+
+_WARMING: dict[str, Any] = {}          # the thread that wakes the voice while the preparation runs (start_warm_voice), joined where the agent's backend is built (wait_warm_voice)
+
+
+def _source_seconds(settings: Any, job_id: str) -> float:
+    """The clip's length in seconds, from its source audio (else from the last segment of Pass 1): what the number of voice copies is worked from (omnivoice_tts.copies_for)."""
+    job_root = Path(settings.work_dir) / "jobs" / job_id
+    try:
+        import soundfile as sf
+
+        for path in sorted((job_root / "input").glob("source_audio.wav")) or sorted(job_root.glob("**/source_audio.wav")):
+            info = sf.info(str(path))
+            return float(info.frames) / float(info.samplerate)
+    except Exception:  # noqa: BLE001 - the segments say it too
+        pass
+    try:
+        from .atomic_io import read_json
+
+        segments = read_json(job_root / "native_dub" / "pass1_restored_transcript.json").get("segments") or []
+        return max([int(s.get("end_ms") or 0) for s in segments] or [0]) / 1000.0
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def start_warm_voice(settings: Any, job_id: str) -> None:
+    """Begin waking the voice now, before the preparation: the copies take a minute or more to load, and the preparation (glossary, research, the source checks) does not need them, so the two overlap
+    (job b710f23c: the wait came after the preparation, in front of the agent's first measurement).  The thread is joined by wait_warm_voice; nothing starts when the voice is not OmniVoice."""
+    if _WARMING.get("thread") is not None or not (os.environ.get("OMNIVOICE_URL") or "").strip():
+        return
+    seconds = _source_seconds(settings, job_id)
+    if seconds <= 0:
+        return
+
+    def work() -> None:
+        try:
+            from .omnivoice_tts import warm_voice
+
+            warm_voice(seconds)
+        except Exception as exc:  # noqa: BLE001 - warming is an optimisation, never a reason a run cannot start
+            print(f"[voice] warm-up skipped: {type(exc).__name__}")
+
+    import threading
+
+    thread = threading.Thread(target=work, name="warm-voice")
+    _WARMING["thread"] = thread
+    thread.start()
+
+
+def wait_warm_voice(source_seconds: float) -> None:
+    """The voice is awake before the agent's first measurement: wait for the early start (start_warm_voice), or wake it now when there was none."""
+    thread = _WARMING.get("thread")
+    if thread is not None:
+        thread.join()
+        return
+    from .omnivoice_tts import warm_voice
+
+    warm_voice(source_seconds)
 
 
 def primary_voice(voice_resolution: Path, default: str = "zu-ZA-ThembaNeural") -> str:
@@ -294,7 +367,11 @@ def run_production(
     if english_remaster.enabled():          # after the names are settled and the corrections are in the frozen transcript: the finished thought the agent translates from (see english_remaster)
         from .dub_agent import native_client_config, new_agent_client
 
+        import time as _t
+
+        _began = _t.time()
         english_remaster.ensure(store.clip_dir(clip_id) / "native_dub", lambda: new_agent_client(native_client_config()), print)
+        print(f"[prepare] english remaster: {_t.time() - _began:.0f} s")
     playbook = load_playbook(store, playbook_version) if playbook_version else current_playbook(store)
 
     from . import warm_start as ws
@@ -328,9 +405,7 @@ def run_production(
     except Exception as exc:        # noqa: BLE001 - never stops a run
         print(f"[stems] analyser check failed: {type(exc).__name__}")
     try:        # the copies of the voice this clip's length needs, running before the first measurement (a copy takes a minute or more to load; nothing is lost by waiting for it)
-        from .omnivoice_tts import warm_voice
-
-        warm_voice(float(frozen.get("duration_s") or 0.0))
+        wait_warm_voice(float(frozen.get("duration_s") or 0.0))
     except Exception as exc:        # noqa: BLE001 - warming is an optimisation, never a reason a run cannot start
         print(f"[voice] warm-up skipped: {type(exc).__name__}")
     judge = UnitJudge(new_chat_client(client.config)) if judge_meaning and hasattr(client, "config") else None
@@ -357,17 +432,26 @@ def run_production(
             who, _, share = pair.partition("=")
             if who.strip() and share.strip().replace(".", "", 1).isdigit():
                 speaker_pace[who.strip()] = float(share)
-        if not speaker_pace and start is None and (os.environ.get("OMNIVOICE_PACE_DECIDE") or "1").strip().lower() not in {"0", "off", "false", "no"} and ws.current_voice_provider() == "omnivoice" and hasattr(client, "_headers"):
+        if not speaker_pace and start is None and (os.environ.get("OMNIVOICE_PACE_DECIDE") or "0").strip().lower() not in {"0", "off", "false", "no"} and ws.current_voice_provider() == "omnivoice" and hasattr(client, "_headers"):
             try:          # no percentage was set for the job: Gemini listens to each speaker's fastest stretch at each percentage and picks one (pace_decision.py); a decision the job already has is reused
                 from . import pace_decision
 
+                import time as _t
+
+                _began = _t.time()
                 speaker_pace = pace_decision.load_decision(Path(settings.work_dir) / "jobs" / job_id) or pace_decision.decide_for_job(settings, job_id, client, create_tts_backend(settings))
+                print(f"[pace] decision took {_t.time() - _began:.0f} s")
             except Exception as exc:        # noqa: BLE001 - the voice's own pace stays, the run goes on
                 print(f"[pace] not decided: {type(exc).__name__}: {str(exc)[:160]}")
         give_pace_to_voice(workbench, speaker_pace)          # the agent measures with the percentage it will be finished with (job b7da2ead: Gemini's +15% reached voice.json only, so the agent's lengths were the voice's own and the finished units came out up to 2.3 s off them)
+        tagged: list[str] = []
+        if ws.current_voice_provider() == "omnivoice":
+            tagged = english_words(Path(settings.work_dir) / "jobs" / job_id, client)
+            give_tags_to_voice(workbench, tagged)
         clause = re.fullmatch(r"\s*(\d{1,4})\s*/\s*(\d{1,4})\s*", os.environ.get("OMNIVOICE_CLAUSE_PAUSES") or "")          # "0/740": the least silence after a comma (0 = the voice's own) / a sentence (omnivoice_tts clause_pause_markers)
         anchor_floor = (os.environ.get("OMNIVOICE_ANCHOR_BLOCKS") or "").strip()          # "450": the blocks of a unit are placed where the English phrases begin, no join shorter than 450 ms (block_sync)
-        if (per_span or splice_off or spread_units or spread_all or speaker_pace or clause or anchor_floor.isdigit()) and ws.current_voice_provider() == "omnivoice":
+        no_follow = (os.environ.get("OMNIVOICE_NO_FOLLOW_AFTER") or "").strip()          # ".?!": nothing is spoken after a sentence that ends with one of these
+        if (per_span or splice_off or spread_units or spread_all or speaker_pace or clause or no_follow or anchor_floor.isdigit() or tagged) and ws.current_voice_provider() == "omnivoice":
             voice_file = store.repeat_dir(run_id, clip_id, 1).parent / "voice.json"
             voice_file.parent.mkdir(parents=True, exist_ok=True)
             setting: dict[str, Any] = {}
@@ -375,10 +459,14 @@ def run_production(
                 setting["span_sentences"] = "fill" if per_span == "fill" else int(per_span)
             if splice_off:
                 setting["splice"] = False
+            if no_follow:
+                setting["no_follow_after"] = no_follow
             if spread_units or spread_all:
                 setting["spread_slack"] = True if spread_all else spread_units
             if speaker_pace:
                 setting["pace_percent_speakers"] = speaker_pace
+            if tagged:
+                setting["tagged_words"] = tagged
             if anchor_floor.isdigit() and 100 <= int(anchor_floor) <= 1000:
                 setting["anchor_blocks"] = {"floor_ms": int(anchor_floor)}
                 run_on = (os.environ.get("OMNIVOICE_ANCHOR_RUN_ON_BELOW_MS") or "").strip()          # "300": a sentence whose English phrase follows a silence shorter than this follows the one before at once
@@ -491,6 +579,39 @@ def _headline(run_dir: Path) -> dict[str, Any]:
     return {k: headline[k] for k in keep if k in headline}
 
 
+def english_words(job_dir: Path, client: Any) -> list[str]:
+    """This clip's words to be said the English way (spoken_english.classify), asked once per job and kept in native_dub/spoken_english.json; [] when the question could not be asked (the run goes on)."""
+    from . import spoken_english
+
+    kept = job_dir / "native_dub" / "spoken_english.json"
+    try:
+        if kept.is_file():
+            return [str(w) for w in json.loads(kept.read_text(encoding="utf-8")).get("words") or []]
+        if not hasattr(client, "_headers"):
+            return []
+        from .pace_decision import make_asker
+
+        words = json.loads((job_dir / "analysis" / "transcript_en_raw.json").read_text(encoding="utf-8")).get("words") or []
+        found = spoken_english.classify(" ".join(str(w.get("text") or "") for w in words), make_asker(client, max_tokens=8192))
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        kept.write_text(json.dumps({"words": found}, ensure_ascii=False), encoding="utf-8")
+        print(f"[voice] said the English way in this clip: {', '.join(found) or 'nothing'}")
+        return found
+    except Exception as exc:        # noqa: BLE001 - the words stay as the voice reads them
+        print(f"[voice] the English words were not listed: {type(exc).__name__}: {str(exc)[:120]}")
+        return []
+
+
+def give_tags_to_voice(workbench: Any, words: list[str]) -> None:
+    """The clip's English words go to the voice the agent measures with (the studio and the finish read them from the run's voice.json)."""
+    if not words:
+        return
+    os.environ["OMNIVOICE_TAGGED_WORDS"] = ",".join(words)
+    built = getattr(workbench, "_tts", None)
+    if built is not None and isinstance(getattr(built, "tagged_words", None), dict):
+        built.tagged_words.update({w.casefold(): "en" for w in words})
+
+
 def give_pace_to_voice(workbench: Any, speaker_pace: Mapping[str, float]) -> None:
     """The percentage a job's speakers are spoken at (set by hand or decided by Gemini) goes to the voice the agent measures with: into the environment the voice is built from, and into the voice itself when
     it exists already.  The studio and the finish read it from the run's voice.json; without this the agent's measurements were made at the voice's own pace."""
@@ -549,6 +670,8 @@ def main(argv: list[str] | None = None) -> int:
         folder = ExperienceStore(settings.work_dir).repeat_dir(args.run_id, args.clip or args.job[:8], 1)
         print(f"pause requested: {request_pause(folder)}  (the run stops at the end of its current turn; resume with --resume)")
         return 0
+    if not args.prepare_only:
+        start_warm_voice(settings, args.job)          # the voice wakes while the preparation runs
     prepared = prepare_agent_inputs(settings, args.job)
     if args.prepare_only:
         print(json.dumps(prepared, indent=2))

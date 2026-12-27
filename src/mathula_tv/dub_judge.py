@@ -20,12 +20,15 @@ import hashlib
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
+from . import zulu_evidence
 from .delivery import strip_pauses
 
 CHUNK = 10
+GRAMMAR_PARALLEL = 6          # readings of the grammar reader asked at once (one unit each)
 ISSUE_KINDS = ("omission", "addition", "distortion", "unclear")
 
 BACK_TRANSLATE_PROMPT = """\
@@ -48,6 +51,11 @@ Score meaning_preserved:
   0 = wrong or unrelated meaning
 List each problem in issues as {"kind":"omission|addition|distortion|unclear","detail":"<=20 words"}.
 Spoken delivery may legitimately drop filler ("um", repeated words); do not count that. Be strict about facts.
+This is news editing: courtesy closers (thanks, agreement, respect), connectives, discourse words and paraphrase are not
+added facts and are not issues. A lesser detail left out while the core meaning holds scores 2, not 1; a new fact scores 1.
+When the speaker plainly says a wrong name and the dub uses the person meant (the rest of the clip shows who), that is correct, not an error.
+A claim made bigger or smaller is a distortion: 'some' become 'all', 'linked to' become 'belonging to', a mere possibility ('may have taken') become a fact ('took'). 'we could link' means 'we were able to link', and 'linked' is right for it.
+Leaving out that someone only believes, thinks or alleges a thing turns it into a fact: a distortion.
 Reply with JSON only: {"items":[{"id":"...","meaning_preserved":0-3,"issues":[...]}]} with one entry per input id.
 """
 
@@ -68,22 +76,32 @@ Reply with JSON only: {"items":[{"id":"...","words":[{"written":"...","english":
 """
 
 GRAMMAR_PROMPT = """\
-You are an editor of isiZulu that will be SPOKEN in a news broadcast by a synthetic voice that reads it with Zulu letter rules. For each item you get the English the Zulu translates ("english")
-and the Zulu text ("zulu"). Find the phrases a Zulu listener would stumble on, and only those:
-- "grammar": ungrammatical or unnatural isiZulu: a wrong or missing concord, a locative or noun that does not belong to anything ("bobabili ekolishi, u-Brigitte Mabandla Justice College" for "both from
-  Brigitte Mabandla Justice College": the college is named twice and nothing says they come from it), a list of names with nothing joining them, a calque of the English that no one would say.
+You are an editor of isiZulu that will be SPOKEN in a news broadcast by a synthetic voice that reads it with Zulu letter rules. Each item is ONE sentence of a dub: "zulu" is the sentence, "english" is what the speaker said
+in the passage it comes from (the sentence carries only part of it), and "glossary", when given, holds the names and terms of this story.
+THE TEST for every complaint: does a listener come away with the speaker's basic message? Nobody hears a broadcast word for word: they take the sense of it and pass that on. Be excellent at that and nothing finer. A different
+word or form, a textbook rule real speakers do not keep, or a small slip a listener passes over without noticing is NOT a fault.
+- "grammar": the listener would come away with a different message (who did what to whom; the thing made where the doer is meant; "itself" where "them" is meant) or would be thrown and lose the thread. Where a concord
+  or a passive decides who did what, check it.
 - "fused": a stretch that is hard to say in one breath and gets rushed: a run of names followed directly by a conjunction or another noun, heavy consonant clusters stacked together
   ("u-Ayanda Nyathi nentatheli ephezulu": two names and "na-" run into one phrase), a long chain of words with no place to breathe, above all a long verb-noun followed by an adverb and an
   adjective in one phrase ("ukungaziphathi kahle okubucayi": the voice takes the chain for one long compound and clips the syllables in its middle, so "kahle" is lost). A comma, a different order,
   splitting the chain into two phrases or a relative clause fixes it.
 An English name kept after a Zulu prefix with a hyphen (i-ANC, ne-Impendle, we-Municipal Systems Act) is deliberate: it is how the voice is told to say the name as the speaker does. Never suggest a
   native spelling for it or removing the hyphen; flag only a wrong prefix before it.
-The reader is a synthetic voice and the audience is general listeners, not an expert Zulu speaker: also flag dense constructions the voice cannot improvise (a long nominalisation with an adverb and an
-  adjective stacked on it, three or more long words in a row) and give a plain rewrite in two simple phrases, even if it costs a few words.
-For each, give "phrase" exactly as it is written in the text (a few words, never the whole sentence), "kind" ("grammar" or "fused"), "problem" (one short sentence) and "fix": the same phrase
-rewritten in natural isiZulu with the same meaning. Every name, number and date must stay exactly as written, and a fix must not add facts or drop any. Report only real problems, at most four per
-item, and nothing for a text that reads well. You are an opinion for the writer, who decides.
+The reader is a synthetic voice and the audience is general listeners, not an expert Zulu speaker: also flag, as "fused", dense constructions the voice cannot improvise and give a plain rewrite in two simple phrases.
+For each, give "phrase" exactly as it is written in the text (a few words, never the whole sentence), "kind" ("grammar" or "fused"), "problem" (one short sentence: for grammar, what the listener would take it to
+mean or why it sounds wrong) and "fix": the same phrase rewritten in natural isiZulu with the same meaning. Every name, number and date must stay exactly as written, and a fix must not add facts or drop any. Report
+only real problems, at most four per item, and nothing for a sentence that reads well. You are an opinion for the writer, who decides.
 Reply with JSON only: {"items":[{"id":"...","issues":[{"phrase":"...","kind":"grammar|fused","problem":"...","fix":"..."}]}]} with one entry per input id.
+"""
+
+GRAMMAR_CONFIRM_PROMPT = """\
+A first reader complained about a phrase in one sentence of an isiZulu news dub and proposed a change. Decide whether the change is needed. Each item gives what the speaker said in the passage (english), the sentence
+(zulu), the phrase, the proposed fix, the complaint and, when known, zulu_in_real_text for the words the fix takes out and puts in.
+First say what a listener takes the phrase AS WRITTEN to mean, then what the fix would mean. Listeners never hear a broadcast word for word: they take the basic message. DROP the complaint when they get the same
+basic message from the phrase as written, even if a textbook would mark it: a preference, another way of saying the same thing, or a slip that passes unnoticed is not a fault. KEEP it only when the listener would
+take a different message from the written phrase, or would be thrown by it and lose the thread. A count says a form exists, never what it means here.
+Reply with JSON only: {"items":[{"id":"...","means_as_written":"...","fix_means":"...","verdict":"keep|drop"}]} with one entry per input id.
 """
 
 REGISTER_PROMPT = """You compare how FORCEFULLY an English speaker says something with how its isiZulu dub says it. For each item you get the English the speaker said ("english") and the Zulu dub ("zulu").
@@ -108,6 +126,17 @@ needs a dub_quote that the source does not support. Retelling, reordering and dr
 Then score meaning_preserved 0-3 as before (3 = nothing material lost). If you cannot quote a real problem, score 2 or 3.
 Reply with JSON only: {"items":[{"id":"...","meaning_preserved":0-3,"issues":[...]}]}
 """
+
+
+HEARD_PROMPT = """You are a listener of an isiZulu news broadcast. Each item is one sentence (dub) and nothing else. Say in plain English what you take from it, as its words have it: who did what to whom and for whose
+benefit. Do not guess what the speaker must have meant; where the words make no sense or could be taken two ways, say so.
+Reply with JSON only: {"items":[{"id":"...","listener_takes":"..."}]} with one entry per input id."""
+
+MESSAGE_PROMPT = """You check whether a listener of a news dub got the talking point. Each item gives source (what the speaker said), sometimes talking_point (what it gets across) and listener_takes: what someone who heard
+only the isiZulu took from it. Nobody hears a broadcast word for word: a dropped detail, another word or another order is fine when the point comes through. Who does what to whom, and for whose benefit, is the point.
+meaning_preserved: 3 = the listener got it; 2 = they got it, but something the point depends on is missing; 1 = they took a different point or could not follow; 0 = nothing came through.
+Give issues only for what changes the point, each {"kind":"omission|distortion|addition","detail":"<=20 words"}.
+Reply with JSON only: {"items":[{"id":"...","meaning_preserved":0-3,"issues":[...]}]} with one entry per input id."""
 
 
 def _norm(text: str) -> str:
@@ -136,30 +165,101 @@ def _parse_items(text: str) -> dict[str, dict[str, Any]]:
     return {str(i["id"]): i for i in items or [] if isinstance(i, dict) and "id" in i}
 
 
+def _call_all(client: Any, system: str, payload: Sequence[Mapping[str, Any]], usage: dict[str, int]) -> dict[str, dict[str, Any]]:
+    """``_call``, and the items the reply left out are asked again in halves: an unreadable batch is not a clean bill."""
+    found = _call(client, system, payload, usage)
+    missing = [item for item in payload if str(item["id"]) not in found]
+    if missing and len(payload) > 1:
+        half = max(1, len(missing) // 2)
+        for part in (missing[:half], missing[half:]):
+            if part:
+                found.update(_call_all(client, system, part, usage))
+    return found
+
+
+def _with_real_text(system: str, payload: Sequence[Mapping[str, Any]]) -> tuple[str, Sequence[Mapping[str, Any]]]:
+    """The grammar reader is shown what real isiZulu says of the words it is reading (zulu_evidence); with no resources nothing changes."""
+    evidence = zulu_evidence.shared() if system == GRAMMAR_PROMPT else None
+    if evidence is None:
+        return system, payload
+    try:
+        given = [{**item, **({zulu_evidence.KEY: found} if (found := evidence.of([item.get("zulu", "")])) else {})} for item in payload]
+    except Exception:          # noqa: BLE001 - a reading without counts beats no reading
+        return system, payload
+    return (system + "\n" + zulu_evidence.NOTE, given) if any(zulu_evidence.KEY in item for item in given) else (system, payload)
+
+
+def _counts_for_fix(phrase: str, fix: str) -> dict[str, Any]:
+    """What real isiZulu says of the words a fix takes out and puts in, so that the writer sees both before applying it."""
+    evidence = zulu_evidence.shared()
+    if evidence is None:
+        return {}
+    before, after = zulu_evidence.words_of(phrase), zulu_evidence.words_of(fix)
+    try:
+        found = evidence.of([phrase, fix])
+    except Exception:          # noqa: BLE001
+        return {}
+    changed = {w: {k: v for k, v in found[w].items() if k != "example"} for w in found if (w in before) != (w in after)}
+    return {zulu_evidence.KEY: changed} if changed else {}
+
+
 def _call(client: Any, system: str, payload: Sequence[Mapping[str, Any]], usage: dict[str, int]) -> dict[str, dict[str, Any]]:
+    system, payload = _with_real_text(system, payload)
     response = client.complete(
         [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(list(payload), ensure_ascii=False)}],
-        json_mode=True, max_output_tokens=8000)
+        json_mode=True, max_output_tokens=32000)          # the model's thinking counts against this: at 8000 a batch of ten came back empty
     for key in ("prompt_tokens", "completion_tokens"):
         usage[key] = usage.get(key, 0) + int((response.get("usage") or {}).get(key) or 0)
     message = (response.get("choices") or [{}])[0].get("message") or {}
     return _parse_items(message.get("content") or "")
 
 
-def grammar_issues(client: Any, items: Sequence[Mapping[str, str]], usage: dict[str, int], *, chunk: int = CHUNK) -> dict[str, list[dict[str, str]]]:
-    """The phrases a model finds hard to say or ungrammatical in each (english, zulu) item: {id: [{phrase, kind, problem, fix}]}.  Text only."""
-    found: dict[str, list[dict[str, str]]] = {}
-    for start in range(0, len(items), chunk):
-        part = [{"id": str(item["id"]), "english": str(item.get("english") or ""), "zulu": strip_pauses(str(item.get("zulu") or "")),
-                 } for item in items[start:start + chunk]]
-        answers = _call(client, GRAMMAR_PROMPT, part, usage)
-        for item in part:
-            issues = []
-            for issue in (answers.get(item["id"]) or {}).get("issues") or []:
-                if isinstance(issue, dict) and str(issue.get("phrase") or "").strip() and str(issue.get("fix") or "").strip():
-                    kind = "fused" if str(issue.get("kind") or "").strip().lower() == "fused" else "grammar"
-                    issues.append({"phrase": str(issue["phrase"]).strip()[:120], "kind": kind, "problem": str(issue.get("problem") or "").strip()[:200], "fix": str(issue["fix"]).strip()[:200]})
-            found[item["id"]] = issues[:4]
+def _sentences_of(text: str) -> list[str]:
+    return [s.strip() for s in re.split(r"(?<=[.?!])\s+", strip_pauses(str(text or ""))) if s.strip()]
+
+
+def grammar_issues(client: Any, items: Sequence[Mapping[str, Any]], usage: dict[str, int], *, chunk: int = CHUNK) -> dict[str, list[dict[str, str]]]:
+    """The phrases a model finds hard to say or ungrammatical in each (english, zulu[, glossary]) item: {id: [{phrase, kind, problem, fix}]}.  Text only.
+
+    Each SENTENCE is read by itself (read as one long unit, a clip's passive without its doer was missed three times of three), and a "grammar" complaint is looked at again with the counts of what its fix
+    changes: it stays only when a listener would take the written phrase to mean something else or would hear a mistake.  (``chunk`` is no longer used: the sentences are the calls.)"""
+    jobs: list[tuple[str, dict[str, str]]] = []
+    for item in items:
+        glossary = item.get("glossary")
+        extra = {"glossary": json.dumps(glossary, ensure_ascii=False)[:4000]} if glossary else {}
+        for sentence in _sentences_of(item.get("zulu")):
+            jobs.append((str(item["id"]), {"id": str(item["id"]), "english": str(item.get("english") or ""), "zulu": sentence, **extra}))
+
+    def read(job: tuple[str, dict[str, str]]) -> tuple[list[dict[str, str]], dict[str, int]]:
+        spent: dict[str, int] = {}
+        payload = job[1]
+        answers = _call(client, GRAMMAR_PROMPT, [payload], spent)
+        if payload["id"] not in answers:          # a reply that cannot be read is not a clean bill: asked once more, and said when it stays unread
+            answers = _call(client, GRAMMAR_PROMPT, [payload], spent)
+            if payload["id"] not in answers:
+                spent["sentences_unread"] = spent.get("sentences_unread", 0) + 1
+        issues: list[dict[str, str]] = []
+        for issue in (answers.get(payload["id"]) or {}).get("issues") or []:
+            if isinstance(issue, dict) and str(issue.get("phrase") or "").strip() and str(issue.get("fix") or "").strip():
+                kind = "fused" if str(issue.get("kind") or "").strip().lower() == "fused" else "grammar"
+                phrase, fix = str(issue["phrase"]).strip()[:120], str(issue["fix"]).strip()[:200]
+                issues.append({"phrase": phrase, "kind": kind, "problem": str(issue.get("problem") or "").strip()[:200], "fix": fix, **_counts_for_fix(phrase, fix)})
+        issues = issues[:4]
+        asked = [{**payload, "id": str(n), "phrase": i["phrase"], "fix": i["fix"], "complaint": i["problem"], **({zulu_evidence.KEY: i[zulu_evidence.KEY]} if zulu_evidence.KEY in i else {})}
+                 for n, i in enumerate(issues) if i["kind"] == "grammar"]
+        if asked:
+            verdicts = _call(client, GRAMMAR_CONFIRM_PROMPT, asked, spent)          # no answer for an item keeps it: silence is not a verdict
+            dropped = {key for key, v in verdicts.items() if str(v.get("verdict") or "").strip().lower() == "drop"}
+            issues = [i for n, i in enumerate(issues) if i["kind"] != "grammar" or str(n) not in dropped]
+        return issues, spent
+
+    found: dict[str, list[dict[str, str]]] = {str(item["id"]): [] for item in items}
+    if jobs:          # the readings are independent, so they are asked side by side
+        with ThreadPoolExecutor(max_workers=max(1, min(GRAMMAR_PARALLEL, len(jobs)))) as pool:
+            for (key, _), (issues, spent) in zip(jobs, pool.map(read, jobs)):
+                found[key] += issues
+                for name, value in spent.items():
+                    usage[name] = usage.get(name, 0) + value
     return found
 
 
@@ -221,8 +321,8 @@ def judge_units(client: Any, units: Sequence[Mapping[str, str]], *, chunk: int =
     units = [{**u, "dub": strip_pauses(u["dub"])} for u in units]       # ~pause800 is a direction to the voice, not part of the meaning
     for start in range(0, len(units), chunk):
         part = units[start:start + chunk]
-        back = _call(client, BACK_TRANSLATE_PROMPT, [{"id": u["id"], "zulu": u["dub"]} for u in part], usage)
-        compared = _call(client, COMPARE_PROMPT, [
+        back = _call_all(client, BACK_TRANSLATE_PROMPT, [{"id": u["id"], "zulu": u["dub"]} for u in part], usage)
+        compared = _call_all(client, COMPARE_PROMPT, [
             {"id": u["id"], "source": u["source"], "dub": u["dub"], "back": (back.get(u["id"]) or {}).get("english", "")}
             for u in part], usage)
         doubtful = [u for u in part if (compared.get(u["id"]) or {}).get("meaning_preserved") in (0, 1)]
@@ -282,14 +382,31 @@ class UnitJudge:
     def _key(unit: Mapping[str, str]) -> str:
         return hashlib.sha1(f"{unit['source']}\x00{unit['dub']}".encode("utf-8")).hexdigest()
 
+    def message(self, units: Sequence[Mapping[str, str]]) -> list[dict[str, Any]]:
+        """Whether a listener gets the talking point of each (id, source, dub[, talking_point]) unit: verdicts shaped as ``judge``'s.  The isiZulu is heard first WITHOUT the English (read beside it, the model filled in
+        what was meant and passed a sentence that turned who was protected around), and what was heard is then compared."""
+        cache = self.__dict__.setdefault("_message", {})
+        keyed = {str(u["id"]): hashlib.sha1(f"{u.get('source')}\x00{u.get('dub')}".encode("utf-8")).hexdigest() for u in units}
+        fresh = [u for u in units if keyed[str(u["id"])] not in cache]
+        size = max(self.chunk, 60)          # a clip's sentences in one call, not ten at a time one after the other
+        for start in range(0, len(fresh), size):
+            part = fresh[start:start + size]
+            heard = _call_all(self.client, HEARD_PROMPT, [{"id": u["id"], "dub": u["dub"]} for u in part], self.usage)
+            found = _call_all(self.client, MESSAGE_PROMPT, [{**{k: v for k, v in u.items() if k != "dub"}, "listener_takes": str(heard[str(u["id"])].get("listener_takes") or "")} for u in part if str(u["id"]) in heard], self.usage)
+            for u in part:
+                if str(u["id"]) in found:          # an item with no verdict is left unread, which the caller says, never counted as passed
+                    cache[keyed[str(u["id"])]] = {**found[str(u["id"])], "listener_takes": heard[str(u["id"])].get("listener_takes")}
+        return [{**cache[keyed[str(u["id"])]], "id": str(u["id"])} for u in units if keyed[str(u["id"])] in cache]
+
     def grammar(self, units: Sequence[Mapping[str, str]]) -> dict[str, list[dict[str, str]]]:
         """The phrases to polish in each (id, english, zulu) unit: one model call per ten new units, and a unit keeps its answer until its text changes (a sampled model would otherwise move the target)."""
         cache = self.__dict__.setdefault("_grammar", {})
         keyed = {str(u["id"]): hashlib.sha1(f"{u.get('english')}\x00{u.get('zulu')}".encode("utf-8")).hexdigest() for u in units}
         fresh = [u for u in units if keyed[str(u["id"])] not in cache]
         if fresh:
-            for key, issues in zip([keyed[str(u["id"])] for u in fresh], [grammar_issues(self.client, [u], self.usage, chunk=1).get(str(u["id"]), []) for u in fresh]):
-                cache[key] = issues
+            read = grammar_issues(self.client, fresh, self.usage, chunk=1)          # one reading per unit, asked side by side
+            for u in fresh:
+                cache[keyed[str(u["id"])]] = read.get(str(u["id"]), [])
         return {str(u["id"]): cache.get(keyed[str(u["id"])], []) for u in units}
 
     def register(self, units: Sequence[Mapping[str, str]]) -> dict[str, list[dict[str, str]]]:

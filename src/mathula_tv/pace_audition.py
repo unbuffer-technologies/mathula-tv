@@ -56,9 +56,9 @@ def fastest_region(words: Sequence[Mapping[str, Any]], turns: Sequence[tuple[flo
 
 def choose_span(spans: Sequence[str], fraction: float) -> int:
     """Which of a unit's Zulu sentences covers the place ``fraction`` (0 to 1) of the way through the unit's window, by where each sentence falls in the unit's syllables."""
-    from .speech_density import pace_syllables
+    from . import omnivoice_duration as od
 
-    weights = [max(pace_syllables(s), 1) for s in spans]
+    weights = [max(od.weight(s), 1) for s in spans]
     total = sum(weights)
     if not weights:
         raise ValueError("a unit with no sentences")

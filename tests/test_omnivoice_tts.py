@@ -215,8 +215,8 @@ def test_every_request_to_the_voice_carries_64_steps_unless_the_caller_sets_its_
     assert sent[0]["generation"] == {"num_step": 64}                                                         # the first measurement is made as the final audio will be
     assert sent[1]["generation"] == {"num_step": 64, "position_temperature": 1.0}                            # a run's own setting is added to it
     assert sent[2]["generation"] == {"num_step": 16}                                                         # and may replace it
-    environment = ot.OmniVoiceTTSBackend.from_environment({"OMNIVOICE_URL": "https://voice.example", "OMNIVOICE_NUM_STEP": "32"})
-    assert environment.client.default_generation == {"num_step": 32}
+    environment = ot.OmniVoiceTTSBackend.from_environment({"OMNIVOICE_URL": "https://voice.example", "OMNIVOICE_NUM_STEP": "48"})
+    assert environment.client.default_generation == {"num_step": 48}
 
 
 def test_a_clip_gets_one_copy_of_the_voice_for_each_cluster_of_speech_between_one_and_four():
@@ -238,3 +238,68 @@ def test_warming_wakes_the_voice_once_and_reports_the_copies_that_answered_and_d
     monkeypatch.setattr(dub_agent, "post_with_retry", lambda url, headers, body, **kw: (_ for _ in ()).throw(RuntimeError("down")))
     assert client.warm(2) == []                                                                       # a service that does not answer is not a reason to stop the job
     assert ot.warm_voice(600, environ={}) is None                                                     # not the OmniVoice voice: nothing to warm
+
+
+def test_warming_goes_on_without_a_copy_that_never_answers(monkeypatch, tmp_path):
+    """Three of four copies answer: the job goes on after a quiet spell, not after the whole patience (job 65015389, 2026-12-23)."""
+    import itertools
+    import threading
+    import time
+    from types import SimpleNamespace
+
+    from mathula_tv import config, dub_agent
+    from mathula_tv import omnivoice_scale as sc
+    from mathula_tv import omnivoice_tts as ot
+
+    number, lock, never = itertools.count(), threading.Lock(), threading.Event()
+
+    def post(url, headers, body, **kw):
+        with lock:
+            mine = next(number)
+        if mine == 3:
+            never.wait(10)
+        return {"instance": f"copy-{mine % 4}"}
+
+    monkeypatch.setattr(dub_agent, "post_with_retry", post)
+    monkeypatch.setattr(ot.OmniVoiceClient, "_id_token", lambda self, *a: "t")
+    monkeypatch.setattr(ot, "WARM_QUIET_S", 0.3)
+    monkeypatch.setattr(sc, "acquire", lambda *a, **k: 4)          # nothing is scaled and nothing released: no cloud in a test
+    monkeypatch.setattr(sc, "release_if_stale", lambda *a, **k: False)
+    monkeypatch.setattr(config, "load_settings", lambda: SimpleNamespace(work_dir=tmp_path))
+    monkeypatch.setattr(ot, "release_voice", lambda: None)
+    monkeypatch.setattr(ot, "copies_for", lambda seconds: 4)
+    started = time.time()
+    answered = ot.warm_voice(80, environ={"OMNIVOICE_URL": "https://voice.example"}, patience_s=8.0)
+    never.set()
+    assert answered == ["copy-0", "copy-1", "copy-2"] and time.time() - started < 4
+
+def test_an_acronym_said_as_a_word_is_drawn_in_english_and_never_copied_from_the_speaker():
+    from mathula_tv import omnivoice_tts as ot
+
+    assert ot.spoken_acronyms_in("uxhumane ne-Dirco namhlanje, i-EFF ne-Saps.") == ["Dirco", "Saps"]          # EFF is spelled letter by letter: left as it is
+    backend = ot.OmniVoiceTTSBackend.__new__(ot.OmniVoiceTTSBackend)
+    backend.name_language, backend.name_languages, backend.name_language_default = False, {}, "zu"
+    spoken = ("Mashaba", b"wav", 0.5)
+    own = {"names": ["dirco", "mashaba"], "snippets": [spoken, ("Dirco", b"wav", 0.4)], "reps": 3, "seconds": 2.7, "pool": [spoken, ("Dirco", b"wav", 0.4)], "pool_names": ["dirco", "mashaba"]}
+    primer = backend._with_acronyms(own, "uMashaba uxhumane ne-Dirco.")
+    assert primer["snippets"] == [spoken, ("Dirco", None, 0.0)] and ot.has_tagged(primer) and not ot.tagged_only(primer)
+    alone = ot.narrow_primer(primer, {"dirco"})
+    reference = object()
+    assert ot.tagged_only(alone) and backend.name_language_of(alone) == "en" and backend._name_ref(None, reference, alone) is reference
+    backend.name_languages = {"dirco": "zu"}
+    assert backend.name_language_of(alone) == "zu"          # the job's own tag wins
+    assert backend._with_acronyms(None, "Akukho lutho lapha.") is None
+
+def test_background_noise_costs_a_clip_and_a_noisy_one_is_named():
+    from mathula_tv import omnivoice_tts as ot
+
+    bank = ot.ReferenceBank.__new__(ot.ReferenceBank)
+    clip = {"speaker": "A", "start": 1.0, "end": 9.0, "wps": 3.0, "confidence": 0.9, "gaps": 0, "text": "A whole sentence."}
+    other = {**clip, "start": 20.0, "end": 28.0}
+    levels = {1.0: 16.0, 20.0: 31.0}
+    bank._pace, bank._candidates, bank.external = {}, [clip, other], []
+    bank._quality = lambda c: {"snr_db": levels[c["start"]], "fluency": 1.0}
+    assert bank._score(other) - bank._score(clip) == pytest.approx(ot.NOISE_WEIGHT * (ot.NOISE_CLEAN_DB - 16.0))          # alike but for the noise
+    assert "16 dB" in bank.noise_note(1.0) and bank.noise_note(20.0) is None and bank.noise_note(99.0) is None
+    bank._quality = lambda c: None          # nothing to measure with: no cost, no warning
+    assert bank._noise_cost(clip) == 0.0 and bank.noise_note(1.0) is None

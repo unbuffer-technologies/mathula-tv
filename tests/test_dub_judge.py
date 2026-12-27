@@ -1,3 +1,4 @@
+from types import SimpleNamespace
 import json
 
 from mathula_tv.dub_judge import UnitJudge, foreign_words, judge_run, judge_units, summarise, units_from_scorecard
@@ -190,7 +191,7 @@ def test_an_addition_the_reader_finds_is_shown_to_the_agent_once_per_text_withou
     first = [c["item_id"] for c in meaning["claims"]]
     assert len(first) == CLAIMS_PER_SUBMIT and "lost" not in first and "plain" not in first      # a bounded list; loss units are not repeated
     assert meaning["claims"][0]["kinds"] == ["addition"] and meaning["claims"][0]["reads_back_as"]
-    assert meaning["claims"][0]["syllables_now"] == 0 and "syllable_budget_about" not in meaning["claims"][0]   # no window known
+    assert meaning["claims"][0]["weight_now"] <= 1 and "weight_budget_about" not in meaning["claims"][0]   # no window known
     second = [c["item_id"] for c in wb._judge_meaning(card(), tmp_path)["claims"]]
     assert len(second) == 3 and not set(first) & set(second)                                      # each unit once per text: the rest, not the same six
     assert wb._judge_meaning(card(), tmp_path)["claims"] == []
@@ -214,9 +215,9 @@ def test_a_claim_says_how_long_the_unit_is_and_what_its_window_takes_so_cutting_
     wb.voices = {"A": {"selected_voice": "zu-ZA-ThembaNeural"}}
     card = {"headline": {}, "groups": [{"group_id": "u0", "source_text": "c", "spoken_text": "Amanzi ~pause300 acwebile"}]}
     claim = wb._judge_meaning(card, tmp_path, [{"item_id": "u0", "source_segment_ids": ["s1"]}])["claims"][0]
-    assert claim["syllables_now"] == 7 and claim["syllable_budget_about"] == 20            # Amanzi acwebile: 7 syllables; 5 s less a 0.5 s breath at 3.9 a second is 17.55, to the nearest 5; markers are not counted
+    assert claim["weight_now"] == 14 and claim["weight_budget_about"] == 65            # Amanzi acwebile: 14 letters and a space, 14.2; (5 s less a 0.5 s breath) x 14.6, to the nearest 5; markers are not counted
     wb.claims_shown.clear()
-    assert "syllable_budget_about" not in wb._judge_meaning(card, tmp_path)["claims"][0]  # a unit with no known segments gets no window
+    assert "weight_budget_about" not in wb._judge_meaning(card, tmp_path)["claims"][0]  # a unit with no known segments gets no window
 
 
 def test_a_flag_with_quotes_that_are_not_in_the_text_is_downgraded_to_a_doubt():
@@ -308,3 +309,18 @@ def test_a_submit_result_carries_the_text_of_the_units_it_flags_so_the_agent_nee
     shown = Workbench._with_texts(entries, items)
     assert shown[0]["zulu_text"].endswith("…") and len(shown[0]["zulu_text"]) == UNIT_TEXT_CHARS + 1
     assert shown[1]["zulu_text"] == "Ithi 1" and "zulu_text" not in shown[UNIT_TEXTS_SHOWN]            # bounded: the rest are read with get_submission
+
+
+def test_a_batch_the_model_left_out_is_asked_again():
+    from mathula_tv import dub_judge
+
+    asked = []
+
+    def complete(messages, **kwargs):
+        items = json.loads(messages[1]["content"])
+        asked.append(len(items))
+        answer = [] if len(items) > 2 else [{"id": i["id"], "english": "x"} for i in items]
+        return {"choices": [{"message": {"content": json.dumps({"items": answer})}}]}
+
+    found = dub_judge._call_all(SimpleNamespace(complete=complete), "p", [{"id": str(n)} for n in range(4)], {})
+    assert sorted(found) == ["0", "1", "2", "3"] and asked == [4, 2, 2]

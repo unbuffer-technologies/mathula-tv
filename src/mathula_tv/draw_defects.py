@@ -210,32 +210,6 @@ def slow_draws(seconds_by_draw: Mapping[Any, float], ratio: float = SLOW_DRAW_RA
                   key=lambda d: -d["times_fastest"])
 
 
-def english_syllables(text: str) -> int:
-    from .omnivoice_tts import syllables
-
-    return syllables(text)
-
-
-def rushed_stretches(zulu_words: Sequence[Mapping[str, Any]], english_words: Sequence[Mapping[str, Any]], unit_s: float, *, offset_s: float = 0.0, step_s: float = RUSH_STEP_S,
-                     ratio: float = RUSH_RATIO) -> list[dict[str, Any]]:
-    """Where the Zulu says its syllables much faster than the speaker said theirs over the SAME stretch of the unit: in each ``step_s`` stretch, the Zulu's syllables a second (words by their start) over the English's
-    (the speaker's own words in the source, times from the unit's start).  A unit can end on time and still rush its opening if the translation packs long words there (job 105f8a7b, second speaker u6: the
-    first 10 s ran 5.9-6.7 syllables a second against her 4.2, the listener heard rushed tongue twisters, and the next 10 s were close to her pace).  The Zulu/English ratio is the cross-language yardstick
-    (African Next Voices Zulu 3.9 syllables a second against the English interviews' 3.7); 1.3 is well above it.  [{"kind": "rushed_stretch", "at_s", "zulu_per_s", "english_per_s", "times_english"}]."""
-    out: list[dict[str, Any]] = []
-    at = 0.0
-    while at < unit_s - 1.0:
-        end = min(at + step_s, unit_s)
-        length = end - at
-        z = sum(zulu_syllables(str(w.get("text") or "")) for w in zulu_words if w.get("start_s") is not None and at <= float(w["start_s"]) < end)
-        en_text = " ".join(str(w.get("text") or "") for w in english_words if at <= float(w["start_s"]) < end)
-        e = english_syllables(en_text)
-        if e >= RUSH_MIN_ENGLISH_SYLLABLES and length >= 2.0 and z / length >= ratio * e / length:
-            out.append({"kind": "rushed_stretch", "at_s": round(at + offset_s, 1), "seconds": round(length, 1), "zulu_per_s": round(z / length, 2), "english_per_s": round(e / length, 2), "times_english": round(z / e, 2)})
-        at = end
-    return out
-
-
 OVERLAP_MIN_S = 0.05          # two units sounding together for less than this is a join, not a collision
 
 

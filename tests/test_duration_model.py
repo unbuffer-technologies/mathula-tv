@@ -119,8 +119,8 @@ def test_the_agent_has_the_tool_and_is_told_to_use_it_before_it_measures():
     from mathula_tv import dub_agent
 
     names = {t["function"]["name"] for t in dub_agent.TOOL_SPECS}
-    assert "estimate_fit" not in names          # the agent works the length out itself from the formula and the reference pace (open_clip: length_formula)
-    assert "WORK THE LENGTH OUT YOURSELF" in dub_agent.SYSTEM_PROMPT and "seconds_per_weight" in dub_agent.SYSTEM_PROMPT
+    assert "estimate_fit" not in names          # lengths are computed for the agent from its text (open_clip: length_formula)
+    assert "YOU DO NOT COUNT OR CALCULATE ANYTHING" in dub_agent.SYSTEM_PROMPT and "seconds_per_weight" not in dub_agent.SYSTEM_PROMPT
     dispatch = dub_agent.build_dispatch(SimpleNamespace(**{n: (lambda *a, **k: None) for n in ("open_clip", "recall_lessons", "measure_tts", "measure_tts_batch", "check_text",
                                                                                                    "preview_turn_padding", "submit_dub", "get_submission", "estimate_fit")}),
                                          clip_id="clipa", run_id="r", tts_budget=5)

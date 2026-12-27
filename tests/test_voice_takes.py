@@ -130,3 +130,36 @@ def test_a_hard_stop_at_the_end_of_a_word_becomes_a_decay_into_what_follows():
     steady = np.full(rate, 0.2, dtype="float32")
     assert vt.soften_stop(steady, rate)[1] is None          # no stop, no change
 
+
+
+def test_weak_bursts_in_a_long_pause_are_one_stray_sound_even_close_to_the_next_word():
+    import numpy as np
+    from mathula_tv import voice_takes as vt
+
+    rate = 24000
+    rng = np.random.default_rng(12)
+    noise = lambda s, level: rng.normal(0, level, int(s * rate)).astype(np.float32)
+    speech, quiet, weak = (lambda s: noise(s, 0.08)), (lambda s: noise(s, 0.0001)), (lambda s: noise(s, 0.012))          # weak: about 16 dB under the speech
+    bursts = [weak(0.14), quiet(0.03), weak(0.06), quiet(0.05), weak(0.12), quiet(0.01), weak(0.03)]                      # job 65015389 0:37: the tail of the reference, in pieces
+    audio = np.concatenate([speech(2.0), quiet(0.5), *bursts, quiet(0.09), speech(2.0)])
+    words = [(0.0, 2.0), (3.03, 5.03)]
+    found = vt.find_stray_sounds(audio, rate, words)
+    assert len(found) == 1 and abs(found[0][0] / rate - 2.5) < 0.03 and abs(found[0][1] / rate - 2.94) < 0.03
+    loud = np.concatenate([speech(2.0), quiet(0.5), speech(0.14), quiet(0.03), speech(0.06), quiet(0.05), speech(0.12), quiet(0.01), speech(0.03), quiet(0.09), speech(2.0)])
+    assert vt.find_stray_sounds(loud, rate, words) == []                                                                   # as loud as speech beside a word: part of the word
+    assert vt.find_stray_sounds(audio, rate, [(0.0, 2.0), (2.55, 5.03)]) == []                                            # the pause is short: nothing is judged this way
+
+def test_a_loud_sound_stranded_well_inside_a_pause_of_a_second_is_a_stray():
+    import numpy as np
+    from mathula_tv import voice_takes as vt
+
+    rate = 24000
+    rng = np.random.default_rng(5)
+    noise = lambda s, level: rng.normal(0, level, int(s * rate)).astype(np.float32)
+    speech, quiet, weak = (lambda s: noise(s, 0.08)), (lambda s: noise(s, 0.0001)), (lambda s: noise(s, 0.012))
+    stray = [speech(0.28), quiet(0.05), weak(0.04), quiet(0.11), weak(0.18)]          # job d2aa206e 1:13
+    audio = np.concatenate([speech(2.0), quiet(0.6), *stray, quiet(0.13), speech(2.0)])
+    found = vt.find_stray_sounds(audio, rate, [(0.0, 2.0), (3.39, 5.39)])
+    assert len(found) == 1 and abs(found[0][0] / rate - 2.6) < 0.03 and abs(found[0][1] / rate - 3.26) < 0.03
+    near = np.concatenate([speech(2.0), quiet(1.0), speech(0.28), quiet(0.1), speech(2.0)])
+    assert vt.find_stray_sounds(near, rate, [(0.0, 2.0), (3.38, 5.38)]) == []          # it stands next to the following word: it may be that word's own beginning

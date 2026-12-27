@@ -167,7 +167,7 @@ def with_dead_air_targets(workbench: Any, result: Mapping[str, Any]) -> dict[str
         early = int(g.get("shortfall_ms") or 0) - int(g.get("tail_pad_ms") or 0)
         if early >= DEAD_AIR_TARGET_MS and str(g.get("group_id")) in texts:
             entry: dict[str, Any] = {"item_id": str(g["group_id"]), "flags": ["dead_air"], "ends_early_ms": early, "zulu_text": texts[str(g["group_id"])]}
-            hint = Workbench._fit_hint(g.get("window_ms"), g.get("measured_ms"), sd.text_syllables(texts[str(g["group_id"])]))
+            hint = Workbench._fit_hint(g.get("window_ms"), g.get("measured_ms"), sd.text_weight(texts[str(g["group_id"])]))
             if hint:
                 entry["to_fit"] = hint
             rows.append(entry)

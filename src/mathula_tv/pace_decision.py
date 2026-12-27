@@ -169,7 +169,8 @@ def decide_speaker(*, english_audio: Any, english_rate: int, draw: Callable[[int
     return chosen
 
 
-MAX_WINDOW_S = 30.0          # the turn the listener hears: a longer one is not drawn four times for one speaker
+MAX_WINDOW_S = 30.0          # the most the listener hears: of a longer turn, the sentences around the fastest stretch (part_of)
+PART_S = 16.0          # that part before it is grown to whole sentences
 MIN_SPEECH_S = 8.0           # a speaker with less English than this has no pace worth hearing
 
 
@@ -178,8 +179,24 @@ def _segments(job_root: Path) -> list[dict[str, Any]]:
     return [s for s in data.get("segments") or [] if s.get("speaker_id") and str(s.get("restored_text") or "").strip()]
 
 
+def part_of(segment: Mapping[str, Any], words: Sequence[Mapping[str, Any]], mid: float) -> dict[str, Any] | None:
+    """The sentences of a long turn around the second ``mid``, as a segment of its own, at most MAX_WINDOW_S long; None when no word is there."""
+    start, end = int(segment["start_ms"]) / 1000.0, int(segment["end_ms"]) / 1000.0
+    inside = [w for w in words if start - 0.05 <= w["start"] and w["end"] <= end + 0.05]
+    near = [i for i, w in enumerate(inside) if mid - PART_S / 2.0 <= w["start"] and w["end"] <= mid + PART_S / 2.0]
+    if not near:
+        return None
+    first, last = near[0], near[-1]
+    closes = lambda w: str(w["text"]).rstrip().endswith((".", "?", "!"))          # noqa: E731
+    while first > 0 and not closes(inside[first - 1]) and inside[last]["end"] - inside[first - 1]["start"] <= MAX_WINDOW_S:
+        first -= 1
+    while last < len(inside) - 1 and not closes(inside[last]) and inside[last + 1]["end"] - inside[first]["start"] <= MAX_WINDOW_S:
+        last += 1
+    return {**segment, "start_ms": int(inside[first]["start"] * 1000), "end_ms": int(inside[last]["end"] * 1000), "restored_text": " ".join(str(w["text"]) for w in inside[first:last + 1])}
+
+
 def spot_for(job_root: Path | str, speaker: str, segments: Sequence[Mapping[str, Any]]) -> dict[str, Any] | None:
-    """The speaker's fastest 4 s of English and the segment that holds it ({region, segment}), or None: too little speech, or the holding turn is longer than MAX_WINDOW_S."""
+    """The speaker's fastest 4 s of English and the segment that holds it ({region, segment}; of a turn longer than MAX_WINDOW_S, the part around the stretch), or None: too little speech."""
     from . import pace_audition as pa
     from . import speaker_pacing as sp
 
@@ -197,7 +214,9 @@ def spot_for(job_root: Path | str, speaker: str, segments: Sequence[Mapping[str,
         return None
     segment = holding[0]
     if (int(segment["end_ms"]) - int(segment["start_ms"])) / 1000.0 > MAX_WINDOW_S:
-        return None
+        segment = part_of(segment, words, mid)
+        if segment is None:
+            return None
     return {"region": region, "segment": segment}
 
 
@@ -228,7 +247,7 @@ def decide_for_job(settings: Any, job_id: str, client: Any, backend: Any, *, ask
         try:
             spot = spot_for(job_root, speaker, segments)
             if spot is None:
-                entry["skipped"] = "too little English, or the turn that holds the fastest stretch is longer than %d s" % MAX_WINDOW_S
+                entry["skipped"] = "too little English"
                 continue
             segment = spot["segment"]
             start_ms, end_ms = int(segment["start_ms"]), int(segment["end_ms"])
@@ -244,7 +263,6 @@ def decide_for_job(settings: Any, job_id: str, client: Any, backend: Any, *, ask
             spans, gaps = list(spans), list(gaps)
 
             def draw(percent: int, take: int, group: dict[str, Any] = group, spans: list[str] = spans, gaps: list[int] = gaps, speaker: str = speaker) -> tuple[Any, int]:
-                backend.client.pace_ceiling = 0.0
                 backend.speaker_pace = {speaker: float(percent)}
                 audio, rate, _answer, _report, _r = backend.speak(group, spans, gaps, corpus, retakes={i: take for i in range(len(spans))}, takes_out=[], all_takes=True, raw_out=[])
                 return audio, int(rate)

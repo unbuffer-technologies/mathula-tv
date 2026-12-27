@@ -195,3 +195,28 @@ What these numbers can and cannot say:
 - **Priming copies what the speaker did, mumble included.** The speaker's own "1994" lasts 0.66 s and the aligner finds almost none of its letters (confidence 0.04); three copies in front of the reference taught "ninity ninity four". A name whose letters the aligner cannot hear in the source (mean confidence under 0.10) is now not primed and goes through the dictionary's respelling. On the real run this also takes in "five", "six", "sixty seven" and two other sayings (0.06-0.08); the clear ones score 0.2-0.8. [ours]
 - **One primer for every name of a span gave each fewer and worse copies**, and the 9 s cap dropped names beyond it. Each name is now primed alone, with all three copies, and the sentence is spoken once for each. [ours]
 - Not in the repository or the paper, and so not found by reading them: how hyphens and spaces in our own spellings reach the tokenizer, and what a primer made of a mumbled saying does. Both needed listening.
+
+## 14. Measured on our own generations (2026-12-24)
+
+Job 3f34bfbf (NewsCentral), one reference clip, generations read back from the voice cache (audio, word and letter times). Code read at k2-fsa/OmniVoice `e3c7218` (our service's requirement is not pinned).
+
+**The length [code + measured].** `weight(text) x reference audio tokens / weight(reference text)`; under 2 s it is lifted; our copy of `weight` agrees with theirs on 627 of 627 texts. Reference silences over 200 ms are cut before the pace is taken. After generating, silences over 500 ms and the edges are trimmed, but only below -50 dBFS: with a noisy reference this rarely acts.
+
+**Inside the fixed length [measured].**
+
+| What | Time |
+|---|---|
+| Before the first word | about 0.66 s (audible, not silence; 0.46-0.72 with other endings of the clip) |
+| After the last word | about 0.26 s |
+| Pause after a word / a comma / a full stop | 0.09 / 0.27 / 0.36 s |
+| Words | share what is left by their letters |
+
+A comma adds only about 0.06 s to the length but takes about 0.3 s of it, so heavily punctuated sentences are said squeezed. Second-to-last vowels are held longer (110 against 88 ms).
+
+**Estimate [measured, held out].** The rule above (`voice_estimator`) is 0.12 s from the voice for a sentence (typical miss, 143 generations not used to set it); the formula x 0.93 is 0.28 s; the voice differs from itself by 0.13 s. Against the finished video (49 sentences, with a 0.96 allowance for the best-take picking, tuned on that video): 0.18 s typical, 92% within 0.5 s, none over 1 s; the earlier 16-step voiced checks had 71% within 0.5 s.
+
+**The reference clip [measured].** The dub copies its pace in letters a second (English 3.7 syllables a second in the clip came out as 5.2 in Zulu, which spends fewer letters a syllable) and its background noise. Ending the clip's text with a comma, or the clip mid-sentence, shortened the wait before the first word (small test, a lead only).
+
+**Tried and not the cause.** Cutting a quiet first word ("So") from clip and text did not shorten the wait; it had vanished only when audio and text did not match. Cutting the clip's abrupt last split second did not help.
+
+**Decisions.** No pace slowing and no tone filter (ear). The writer's checks and layouts are computed, not voiced (`MATHULA_VOICE_ESTIMATE=0` voices them again). The clear-opening rule exists but is off.

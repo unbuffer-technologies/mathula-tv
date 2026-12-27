@@ -5,17 +5,16 @@ def read(text: str) -> str:
     return with_default_organisation_initialisms(PronunciationDictionary("v1", language="zu-ZA", job_id="x")).apply(text).tts_text
 
 
-def test_a_comma_grouped_amount_is_one_quantity_not_a_digit_then_spelt_zeros():
-    out = read("bekhokhelwa u-4,500 kuphela ngenyanga")
-    assert "zeeroh" not in out and "4," not in out
-    assert out == "bekhokhelwa izinkulungwane ezine namakhulu amahlanu zamaRandi kuphela ngenyanga"       # native: the u- copula is part of the figure
-
-
-def test_a_rand_amount_is_read_as_native_isizulu_numerals():
-    assert read("emholweni ka-R4,500") == "emholweni ka-izinkulungwane ezine namakhulu amahlanu zamaRandi"
-    assert read("ukhokhelwa u-R19,500 ngenyanga") == "ukhokhelwa izinkulungwane eziyishumi nesishiyagalolunye namakhulu amahlanu zamaRandi ngenyanga"
-    assert read("R4 500") == "izinkulungwane ezine namakhulu amahlanu zamaRandi"
-    assert read("bakhokhelwa u-4,000") == "bakhokhelwa izinkulungwane ezine zamaRandi"
+def test_money_is_said_in_english():          # the user, 2026-12-23: "the zulu model pronounce english money well, so this should be default behavior"
+    assert read("bekhokhelwa u-4,500 kuphela ngenyanga") == "bekhokhelwa u-four thousand fayiv hundred kuphela ngenyanga"
+    assert read("emholweni ka-R4,500") == "emholweni ka-four thousand fayiv hundred rand"
+    assert read("ukhokhelwa u-R19,500 ngenyanga") == "ukhokhelwa u-naynteen thousand fayiv hundred rand ngenyanga"
+    assert read("bakhokhelwa u-4,000") == "bakhokhelwa u-four thousand"
+    assert read("ngu-R2000") == "ngu-tuu thousand rand"
+    assert read("u-R150,000 ngenyanga") == "u-one hundred and fifty thousand rand ngenyanga"
+    assert read("imali engaphezu kuka-R8 million") == "imali engaphezu kuka-eight million rand"
+    assert read("imali engu-R450") == "imali engu-four-hundred-and-fifty rand"
+    assert read("umgwaqo u-R21") == "umgwaqo u-R21"                                                                       # a road, not money
 
 
 def test_native_numerals_follow_the_class_concords():
@@ -30,13 +29,11 @@ def test_native_numerals_follow_the_class_concords():
     assert _native_amount_words(150, 0) == "izinkulungwane eziyikhulu namashumi amahlanu"            # six figures are native too (the listener, 2026-11-14); above 999,999 there is no form yet
 
 
-def test_a_grouped_number_that_is_not_money_is_native_too_and_a_count_keeps_its_concord():
+def test_a_grouped_number_that_is_not_money_is_native_and_a_count_keeps_its_concord():
     assert read("ka-4,500") == "ka-izinkulungwane ezine namakhulu amahlanu"                       # no unit noun: the number alone
     assert read("kwafika abantu abangu-4,500") == "kwafika abantu abayizinkulungwane ezine namakhulu amahlanu"
     assert read("izinto ezingu-12 000") == "izinto eziyizinkulungwane eziyishumi nambili"
-    assert read("amaRandi ayi-10 000") == "amaRandi ayizinkulungwane eziyishumi"                  # was "10 thousand" (code-switched)
-    assert "zamaRandi" not in read("kwafika abantu abangu-4,500")                                 # a head count is not rand
-    assert read("u-R150,000 ngenyanga") == "izinkulungwane eziyikhulu namashumi amahlanu zamaRandi ngenyanga"      # six figures: native, as the listener asked
+    assert "rand" not in read("kwafika abantu abangu-4,500")                                      # a head count is not rand
 
 
 def test_a_plain_three_digit_quantity_is_native_but_an_identifier_stays_digit_by_digit():
@@ -56,12 +53,10 @@ def test_dates_are_still_code_switched_while_numbers_around_them_are_native():
 
 
 def test_a_rand_amount_written_without_a_group_mark_is_said_as_rand_not_as_the_letter_r():
-    assert read("imali engu-R2000 ngesaka") == "imali eyizinkulungwane ezimbili zamaRandi ngesaka"          # job 91448aa3: it was said "R two thousand"
-    assert read("ngu-R2000") == "izinkulungwane ezimbili zamaRandi"
-    assert read("khokha R2000 ngalinye") == "khokha izinkulungwane ezimbili zamaRandi ngalinye"
-    assert read("u-R150000 ngenyanga") == "izinkulungwane eziyikhulu namashumi amahlanu zamaRandi ngenyanga"
-    assert read("ngo-2000") == read("ngo-2000").replace("zamaRandi", "")                                   # no R: a year or a count, not money
-    assert "zamaRandi" not in read("abantu abangu-2000") and "zamaRandi" not in read("Idokethi 2015")
+    assert read("imali engu-R2000 ngesaka") == "imali engu-tuu thousand rand ngesaka"          # job 91448aa3: it was said "R two thousand"
+    assert read("khokha R2000 ngalinye") == "khokha tuu thousand rand ngalinye"
+    assert read("u-R150000 ngenyanga") == "u-one hundred and fifty thousand rand ngenyanga"
+    assert "rand" not in read("ngo-2000") and "rand" not in read("abantu abangu-2000") and "rand" not in read("Idokethi 2015")
 
 
 def test_other_numbers_keep_their_existing_readings():
@@ -69,9 +64,8 @@ def test_other_numbers_keep_their_existing_readings():
     assert "thousand" not in read("1,234,567")                              # millions are left alone
 
 
-def test_the_agent_can_ask_for_the_shorter_english_reading_of_a_figure_with_the_marker():
-    assert read("bekhokhelwa u-4,500 kuphela") == "bekhokhelwa izinkulungwane ezine namakhulu amahlanu zamaRandi kuphela"        # default: native
-    assert read("bekhokhelwa u-4,500~en kuphela") == "bekhokhelwa u-four thousand fayiv hundred kuphela"                          # asked for
+def test_the_agent_can_ask_for_the_shorter_english_reading_of_a_count_with_the_marker():
+    assert read("bekhokhelwa u-4,500~en kuphela") == "bekhokhelwa u-four thousand fayiv hundred kuphela"
     assert read("bekhokhelwa u-R19,500~en ngenyanga") == "bekhokhelwa u-naynteen thousand fayiv hundred rand ngenyanga"
     assert read("abantu abangu-4,500~en bafika") == "abantu abangu-four thousand fayiv hundred bafika"
     assert read("bafika abantu 500~en") == "bafika abantu fayiv hundred" and read("bafika abantu 150~en") == "bafika abantu wan hundred and fifty"
@@ -89,7 +83,7 @@ def test_the_marker_is_never_spoken_and_never_breaks_the_digits_check():
 def test_the_agent_is_told_it_may_use_the_marker_for_figures_that_do_not_fit():
     from mathula_tv.dub_agent import SYSTEM_PROMPT
 
-    assert "~en" in SYSTEM_PROMPT and "native is the default" in SYSTEM_PROMPT
+    assert "~en" in SYSTEM_PROMPT and "Money is ALWAYS said in English" in SYSTEM_PROMPT
 
 
 def test_vocabulary_is_chosen_for_the_widest_understanding():
@@ -226,15 +220,14 @@ def test_a_tens_word_spelled_by_ear_applies_to_every_figure_in_that_ten_and_is_l
     assert ear.apply("ku-79%, ngo-2006").tts_text.startswith("ku-seventi-nayn")
 
 
-def test_six_figure_amounts_are_read_natively_because_money_is_where_the_viewer_listens_hardest():
+def test_six_figure_counts_are_read_natively_and_six_figure_money_in_english():
     assert _native_amount_words(100, 0) == "izinkulungwane eziyikhulu"
     assert _native_amount_words(300, 0) == "izinkulungwane ezingamakhulu amathathu"
     assert _native_amount_words(250, 0) == "izinkulungwane ezingamakhulu amabili namashumi amahlanu"
     assert _native_amount_words(105, 500) == "izinkulungwane eziyikhulu nesihlanu namakhulu amahlanu"
     assert _native_amount_words(1000, 0) is None and _native_amount_words(0, 500) is None
-    assert read("uMatlala akhokha u-300,000 komunye umuntu") == "uMatlala akhokha izinkulungwane ezingamakhulu amathathu zamaRandi komunye umuntu"        # the listener's choice, job 33294c3d
-    assert read("yena kwakufanele athole u-100,000 kuphela") == "yena kwakufanele athole izinkulungwane eziyikhulu zamaRandi kuphela"                      # "athole" is a money verb too
-    assert read("u-300,000~en") == "u-three hundred thousand"                                                                                           # ~en still asks for the short English reading
+    assert read("uMatlala akhokha u-300,000 komunye umuntu") == "uMatlala akhokha u-three hundred thousand komunye umuntu"        # money is English (2026-12-23), replacing the 2026-11-14 choice
+    assert read("yena kwakufanele athole u-100,000 kuphela") == "yena kwakufanele athole u-one hundred thousand kuphela"           # "athole" is a money verb too
 
 
 def test_a_month_named_on_its_own_or_with_a_year_is_said_in_english_as_it_is_with_a_day():
@@ -265,9 +258,20 @@ def test_the_omnivoice_path_says_a_percentage_a_rand_amount_a_full_date_and_a_ph
 
 def test_the_standard_readings_have_a_switch_and_the_azure_path_is_unchanged(monkeypatch):
     monkeypatch.setenv("MATHULA_STANDARD_READINGS", "off")
-    assert read_plain("bekhokhelwa u-R4,500 ngenyanga") == "bekhokhelwa izinkulungwane ezine namakhulu amahlanu zamaRandi ngenyanga"
+    assert read_plain("bekhokhelwa u-R4,500 ngenyanga") == "bekhokhelwa u-four thousand five hundred rand ngenyanga"          # money is English with the switch off too
     monkeypatch.setenv("MATHULA_STANDARD_READINGS", "rand")
     assert read_plain("bekhokhelwa u-R4,500 ngenyanga") == "bekhokhelwa u-four thousand five hundred rand ngenyanga"
     assert read_plain("ngomhla ka-19 Agasti 2026") == "mhla ziyishumi nesishiyagalolunye kuAgasti twenty-twenty-six"          # a class not listed keeps its old reading
     monkeypatch.delenv("MATHULA_STANDARD_READINGS", raising=False)
-    assert read("bekhokhelwa u-R4,500 ngenyanga") == "bekhokhelwa izinkulungwane ezine namakhulu amahlanu zamaRandi ngenyanga"          # the Azure path (no plain mode)
+    assert read("bekhokhelwa u-R4,500 ngenyanga") == "bekhokhelwa u-four thousand fayiv hundred rand ngenyanga"          # the Azure path (no plain mode)
+
+
+def test_money_written_in_isizulu_words_is_a_gate_when_the_english_says_money():
+    from mathula_tv.dub_workbench import money_said_in_zulu
+
+    english = "the embassy owes over R8 million"
+    assert money_said_in_zulu("likweleta izigidi ezingaphezu kwezingu-8 zamarandi", english) == ["izigidi", "zamarandi"]
+    assert money_said_in_zulu("imali ebalelwa ezigidini ezingu-7", english) == ["ezigidini"]
+    assert money_said_in_zulu("izigidigidi eziyi-14 zamarandi", "R14 billion") == ["izigidigidi", "zamarandi"]
+    assert money_said_in_zulu("imali engaphezu kuka-R8 million", english) == []
+    assert money_said_in_zulu("izigidi zabantu", "millions of people marched") == []          # not money

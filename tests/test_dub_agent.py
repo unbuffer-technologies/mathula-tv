@@ -586,6 +586,17 @@ def _agent_script(*finishes):
     return replies
 
 
+def test_a_long_silence_inside_a_unit_while_the_speaker_talks_is_unmet_and_a_short_one_is_not():
+    from mathula_tv.dub_agent import unmet_targets
+
+    def dead(over):
+        return {"headline": {"residual_dead_air_pct": 0.0}, "placed_dead_air": [{"unit": "unit-00001", "dead_air": [{"after_sentence": 4, "silence_s": 4.3, "over_speech_s": over, "english_says": "are indeed owed"}]}]}
+
+    unmet = unmet_targets(dead(2.8), max_dead_air_pct=2.0)
+    assert len(unmet) == 1 and "unit-00001 after sentence 4" in unmet[0] and "are indeed owed" in unmet[0]
+    assert unmet_targets(dead(0.7), max_dead_air_pct=2.0) == []          # a breath, or the speaker's own pause, is not
+
+
 def test_unmet_targets_reads_the_harness_score_not_the_agents_claim():
     from mathula_tv.dub_agent import unmet_targets
 
@@ -1205,7 +1216,7 @@ def test_every_key_the_workbench_puts_in_a_submit_result_has_a_route_to_the_agen
             "note": "n", "meaning": {"loss": [{"u": 1}], "claims": [{"u": 2}]}, "timing_lock": {"fitting_segments": 1}, "measured_with": "the take the render keeps", "auto_reverted": "u3 went back", "whole_speech": {"runs": [{"units": ["u1", "u2"]}]}, "speech_breaks": [{"unit": "u1", "breaks": []}], "turn_padding": [{"turn_id": "t", "residual_ms": 500, "units": ["u1"]}],
             "flagged_units": [{"item_id": "u1", "gates": [], "flags": ["x"]}], "listening_load": [{"item_id": "u1"}], "text_checks": [{"item_id": "u1", "ok": True, "problems": [{"flag": "english_leakage"}]}], "spoken_form_gaps": [{"item_id": "u1"}],
             "voice_limit_words": [{"item_id": "u1"}], "held_pauses": [{"item_id": "u1", "points": ["x"]}], "figures_as_spoken": [{"item_id": "u1"}], "decisions_so_far": [{"english": "a"}], "settled_units": ["u2"], "units_overview": ["u1 1ch 0"],
-            "grammar_stale": ["u1"],
+            "grammar_stale": ["u1"], "sentences_cut_at_a_unit_edge": {"units": [{"item_id": "u1"}]}, "phrases_said_often": {"phrases": [{"phrase": "lokho kukodwa"}]},
             "weight_check": {"units": [{"unit": "u1", "your_count": 600.0, "within_1pct": True, "reading": "counted right (within 1%)"}]}, "naturalness": [{"item_id": "u1"}], "speaker_rates_chars_per_s": {"A": 12.0}, "sentence_timing": [{"unit": "u1", "behind_the_mouth": [{"sentence": 2}]}], "placed_dead_air": [{"unit": "u1", "dead_air_total_s": 1.2, "dead_air": [{"after_sentence": 1, "silence_s": 1.4, "over_speech_s": 1.2}]}],
             "speech_density": [{"unit": "u1", "unit_per_s": 5.4, "times_reference": 1.38, "fastest": [{"at_s": 0.0, "to_s": 14.0, "per_s": 6.0, "times_reference": 1.54}]}],
             "left_out_literals": [{"unit": "u1", "left_out": ["24 x1: the English says it 1 time, your Zulu has it 0 times"]}],
@@ -1704,13 +1715,13 @@ def test_the_prompt_puts_the_guest_before_the_reporter_and_anchor():
 
 
 
-def test_dead_air_inside_a_unit_is_an_open_listener_point_with_the_syllables_to_add():
+def test_dead_air_inside_a_unit_is_an_open_listener_point_with_the_weight_to_add():
     from mathula_tv.dub_agent import open_listener_points
 
     result = {"placed_dead_air": [{"unit": "u5", "dead_air_total_s": 1.4, "dead_air": [
-        {"after_sentence": 1, "silence_s": 1.4, "over_speech_s": 1.4, "english_says": "also made available city", "syllables_to_add_to_sentence": {"n": 1, "about": 7}},
+        {"after_sentence": 1, "silence_s": 1.4, "over_speech_s": 1.4, "english_says": "also made available city", "weight_to_add_to_sentence": {"n": 1, "about": 15}},
         {"after_sentence": "last (to the window's end)", "silence_s": 0.7, "over_speech_s": 0.6, "english_says": "full every month."}]}]}
     points = open_listener_points(result)
     assert len(points) == 2
-    assert "u5: 1.4 s of silence after sentence 1" in points[0] and "about 7 syllables" in points[0]
+    assert "u5: 1.4 s of silence after sentence 1" in points[0] and "about 15 points of text weight" in points[0]
     assert "at the end of the unit" in points[1]

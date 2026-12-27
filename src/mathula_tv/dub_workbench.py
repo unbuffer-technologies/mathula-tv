@@ -16,6 +16,7 @@ import json
 import os
 import re
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable
 
@@ -134,43 +135,38 @@ ADD_NOTE = ("first with what the English says (english_left_out, a sentence said
             "(see Closing the window), never with a word glued to the English's own words, and a ~pause the speaker took is the honest filler only inside the unit")
 LEAVE_SHORT_NOTE = ("the unit ends within about half a second of its window: leave it as it is. Adding a word glued to the English's own words to fill it costs the listener an odd or wrong phrase and packs the speech")
 CLOSE_NOTE = ("the unit stops a second or more before the speaker's mouth closes and the viewer sees the lips move over silence: close it, with what the English says first, else with a courteous discourse "
-              "closer a Zulu speaker would say there (thanks, agreement, respect, a connective; see Closing the window), about close_about_syllables long; never a name, figure or claim the English does not give")
+              "closer a Zulu speaker would say there (thanks, agreement, respect, a connective; see Closing the window), about close_about_weight (text weight: a letter 1); never a name, figure or claim the English does not give")
 CLOSE_MIN_MS = 700            # a unit that ends this much before its window (and is not at its budget) is closed with words, not left to the breath
 CLOSE_TOLERANCE_MS = 300      # the mouth closes a little before the window: this much is left to the breath when sizing the closer
-AT_BUDGET_NOTE = ("the unit already has as many syllables as spoken Zulu fills its window with (less the breath): the time left is the pauses between its sentences, not a gap to fill; add nothing")
 
 
 def length_gap(text: str, measured: dict[str, Any]) -> dict[str, Any]:
-    """How the unit stands against its window in SYLLABLES, from this very measurement: its syllables (counted exactly, the writer does not count them reliably), the pace the voice took for them, and, when it runs
-    more than 6% past its window, the syllables to cut at the rate this text measured.  When it is short of the window it is told to add only the room beyond its breath margin (a tenth of the window, 0.3-1.5 s;
-    the render puts that time between the sentences) and only up to the budget of spoken Zulu: a character guide that said 'add 35 characters' read as a target to fill (job 498abe36: the unit measured 1.38 times
-    the pace of spoken Zulu and the end of phrases was swallowed), and prod-74's 'Sanibonani.' (825 of 1120 ms) was told to add 5 characters and became 'Sanibonani ntambama.', which Zulu does not say."""
+    """How the unit stands against its window in TEXT WEIGHT, from this very measurement: its weight (counted exactly, the writer does not count it reliably), the pace the voice took for it, and, when it runs
+    more than 6% past its window, the weight to cut at the rate this text measured.  When it is short of the window it is told to add only the room beyond its breath margin (a tenth of the window, 0.3-1.5 s;
+    the render puts that time between the sentences): a guide that said 'add 35 characters' read as a target to fill, and prod-74's 'Sanibonani.' (825 of 1120 ms) became 'Sanibonani ntambama.', which Zulu does not say."""
     from . import speech_density as sd
 
     chars, spoken, window = spoken_chars(text), int(measured.get("measured_ms") or 0), int(measured.get("window_ms") or 0)
-    syllables = sd.text_syllables(text)
-    if not (chars and syllables and spoken and window):
+    weight = sd.text_weight(text)
+    if not (chars and weight and spoken and window):
         return {}
-    out: dict[str, Any] = {"chars": chars, "syllables": syllables, "syllables_per_s": round(syllables / (spoken / 1000.0), 1), "syllable_budget": sd.reading(syllables, window / 1000.0)}
-    advice = sd.fit_advice(window, spoken, syllables)
+    out: dict[str, Any] = {"chars": chars, "weight": weight, "weight_per_s": round(weight / (spoken / 1000.0), 1)}
+    advice = sd.fit_advice(window, spoken, weight)
     if advice is None:
         return out
     if spoken > window:
         if (spoken - window) / window * 100.0 >= LENGTH_GAP_MIN_PCT:
-            out["cut_about_syllables"] = max(2, int(round(-advice["syllables_to_change"] / 2.0)) * 2)
+            out["cut_about_weight"] = max(5, int(round(-advice["weight_to_change"] / 5.0)) * 5)
         return out
     if window - spoken <= advice["breath_ms"]:
         out["shortfall_ms"] = window - spoken
-        if window - spoken >= CLOSE_MIN_MS and not advice["at_budget"]:          # a second of lips over silence: closed with words (what the English says, else discourse)
-            out["close_about_syllables"] = max(2, int(round((window - spoken - CLOSE_TOLERANCE_MS) / advice["ms_per_syllable"] / 2.0)) * 2)
+        if window - spoken >= CLOSE_MIN_MS:          # a second of lips over silence: closed with words (what the English says, else discourse)
+            out["close_about_weight"] = max(5, int(round((window - spoken - CLOSE_TOLERANCE_MS) / advice["ms_per_weight"] / 5.0)) * 5)
             out["close_note"] = CLOSE_NOTE
         else:
             out["leave_short"] = LEAVE_SHORT_NOTE
-    elif advice["at_budget"] and advice["syllables_to_change"] < 2:
-        out["shortfall_ms"] = window - spoken
-        out["leave_short"] = AT_BUDGET_NOTE
-    elif advice["syllables_to_change"] >= 2:
-        out["add_about_syllables"] = int(round(advice["syllables_to_change"] / 2.0)) * 2
+    elif advice["weight_to_change"] >= 5:
+        out["add_about_weight"] = int(round(advice["weight_to_change"] / 5.0)) * 5
         out["add_note"] = ADD_NOTE
     return out
 
@@ -186,6 +182,59 @@ UNIT_TEXT_CHARS = 360
 CLAIMS_PER_SUBMIT = 6           # units a submit result asks the agent to check against the English, at most
 
 SAVED_READINGS_MEASURED = 24   # saved readings measured for the reminder (the weakest six are shown): the cost is one clip each, once per run
+
+
+_ENGLISH_MONEY = re.compile(r"(?i)\bR\s?\d|\brands?\b|[$\u00a3\u20ac]\s?\d")
+_ZULU_MONEY_WORD = re.compile(r"(?i)\b\w*(?:marandi|zigidi|igidigidi|igidini|sigidi|nkulungwane)\w*")
+
+
+def money_said_in_zulu(zulu_text: str, source_text: str) -> list[str]:
+    """The isiZulu number and unit words an amount of money was written in, when the English says money (the user: money is said in English)."""
+    if not _ENGLISH_MONEY.search(str(source_text or "")):
+        return []
+    return _ZULU_MONEY_WORD.findall(str(zulu_text or ""))
+
+
+CHECK_NUM_STEP = 16          # the voice's refinement steps while the script is written: the length is set before the steps run, so a check does not need the final video's 64 (user, 2026-12-23)
+
+
+def check_voice(backend: Any) -> None:
+    """The voice the script is checked with while it is written: fewer refinement steps and one reading of each sentence.  The finished video is voiced by its own voice (the Studio's), with every step and draw.
+    MATHULA_CHECK_NUM_STEP sets the steps (64 puts the old checks back), MATHULA_MEASURE_ALL_TAKES=1 the three readings."""
+    steps = (os.environ.get("MATHULA_CHECK_NUM_STEP") or str(CHECK_NUM_STEP)).strip()
+    client = getattr(backend, "client", None)
+    if steps.isdigit() and int(steps) > 0 and isinstance(getattr(client, "default_generation", None), dict):
+        client.default_generation = {**client.default_generation, "num_step": int(steps)}
+    if hasattr(backend, "measure_all_takes") and (os.environ.get("MATHULA_MEASURE_ALL_TAKES") or "").strip() != "1":
+        backend.measure_all_takes = False
+    if hasattr(client, "estimator") and (os.environ.get("MATHULA_VOICE_ESTIMATE") or "1").strip() != "0":          # lengths are computed, not voiced (user, 2026-12-24); MATHULA_VOICE_ESTIMATE=0 voices them again
+        client.estimator = True
+
+
+@contextmanager
+def voiced_as_finished(backend: Any):
+    """With natural pace the submit is scored on the real voice, drawn as the finish draws it (every step, every reading): the estimate of a long unit was up to 4.7 s under what the voice then said, and the
+    dub ran 2.7 s past the end of its video with its last words cut off (job 275c69c9, 2026-12-27).  The finish uses the same draws again (voice cache), so this is not paid twice.  Otherwise unchanged."""
+    if not getattr(backend, "natural_pace", False):
+        yield
+        return
+    from .omnivoice_tts import DEFAULT_NUM_STEP
+    from .voice_estimator import real_voice
+
+    client = getattr(backend, "client", None)
+    generation, all_takes = getattr(client, "default_generation", None), getattr(backend, "measure_all_takes", None)
+    if isinstance(generation, dict):
+        client.default_generation = {**generation, "num_step": DEFAULT_NUM_STEP}
+    if all_takes is not None:
+        backend.measure_all_takes = True
+    try:
+        with real_voice(backend):
+            yield
+    finally:
+        if isinstance(generation, dict):
+            client.default_generation = generation
+        if all_takes is not None:
+            backend.measure_all_takes = all_takes
 
 
 class BudgetExhausted(RuntimeError):
@@ -294,6 +343,7 @@ class Workbench:
             self._tts = self._tts_factory()
             if hasattr(self._tts, "placed_measure") and os.environ.get("MATHULA_PLACED_MEASURE", "1") != "0":          # what the agent measures is laid out as the render lays it (omnivoice_tts._place_blocks): its lengths are the ones the units will have
                 self._tts.placed_measure = True
+            check_voice(self._tts)
         return self._tts
 
     def _episode(self) -> dict[str, Any]:
@@ -369,7 +419,7 @@ class Workbench:
                 if any(t is not None for t in targets):
                     audio, moved, changes = block_sync.retime(audio, rate, words, targets, room, floor_s=backend.anchor_blocks / 1000.0)
             english = _window(backend.bank_for(self.pronunciation_root).refined_words(), start, end)
-            found = placed_view.view(moved, spans, changes, targets, english, end / 1000.0, sd.text_syllables(" ".join(spans)))
+            found = placed_view.view(moved, spans, changes, targets, english, end / 1000.0, sd.text_weight(" ".join(spans)))
             if found is not None:
                 found["placed_length_ms"] = int(round(len(audio) / rate * 1000))
             return found
@@ -402,6 +452,12 @@ class Workbench:
         off with MATHULA_ACRONYM_CHECK=0, and a failure of any kind shows nothing."""
         if os.environ.get("MATHULA_ACRONYM_CHECK", "1") == "0" or not audio_path:
             return None
+        manifest = Path(str(audio_path)).with_suffix(".omnivoice.json")
+        try:
+            if json.loads(manifest.read_text(encoding="utf-8")).get("estimated"):
+                return None          # nothing was voiced: there is nothing to listen to
+        except (OSError, ValueError):
+            pass
         try:
             from . import acronym_listen
 
@@ -410,22 +466,42 @@ class Workbench:
             return None
 
     FIT_NOISE_PCT = 1.0          # a unit this close to its window cannot be told from a fit by ear: the same unit's length moves by about 2% between wordings of nearly the same size
-    FIT_NOTE = ("to_window_ms is the window minus the measured length (negative: it runs past the window); syllables_to_change is that gap in syllables at this unit's own measured pace (ms_per_syllable): negative, take about "
-                "that many syllables out, anywhere in the unit's speech; positive, there is room for that many, never more than the budget of spoken Zulu and never into the breath (breath_ms: the time a unit may end before its window; "
-                "the render puts it between the sentences). at_budget means the unit already holds as many syllables as spoken Zulu fills the window with: add nothing; left_after_budget_ms is then the time still silent beyond "
-                "the breath, which is not closed with syllables (see 'Where the voice runs ahead of the window'). The voice's length is not linear in the text at this size, so "
-                "when within_noise is true the unit fits as far as anyone can hear, and a further edit is as likely to move it away from the window as nearer.")
+    FIT_NOTE = ("to_window_ms is the window minus the measured length (negative: it runs past the window); weight_to_change is that gap in text weight at this unit's own measured pace (ms_per_weight): negative, take about "
+                "that much out, anywhere in the unit's speech; positive, there is room for that much beyond the breath (breath_ms: the time a unit may end before its window; the render puts it between the sentences). "
+                "at_budget means the unit ends inside its breath: add nothing, unless close_about_weight says to close a silence with words.  When within_noise is true the unit fits as far as anyone can hear, and a further edit is as likely to move it away from the window as nearer.")
 
     @staticmethod
-    def _fit_hint(window_ms: Any, measured_ms: Any, syllables: Any) -> dict[str, Any] | None:
-        """The gap between a unit's measured length and its window, in syllables at the unit's own measured pace and with its breath kept (speech_density.fit_advice).  Arithmetic from the measurement; the agent chooses where the words change."""
+    def _fit_hint(window_ms: Any, measured_ms: Any, weight: Any) -> dict[str, Any] | None:
+        """The gap between a unit's measured length and its window, in text weight at the unit's own measured pace and with its breath kept (speech_density.fit_advice).  Arithmetic from the measurement; the agent chooses where the words change."""
         from . import speech_density as sd
 
-        advice = sd.fit_advice(window_ms, measured_ms, syllables)
+        advice = sd.fit_advice(window_ms, measured_ms, weight)
         if advice is None:
             return None
         window, gap = float(window_ms), advice["to_window_ms"]
         return {**advice, "within_noise": -Workbench.FIT_NOISE_PCT / 100.0 * window <= gap <= advice["breath_ms"] + Workbench.FIT_NOISE_PCT / 100.0 * window}
+
+    def _voice_rate(self, speaker_id: str, start_ms: int, end_ms: int) -> float | None:
+        """The text weight a second the voice says this speaker's Zulu at here: its reference clip and speed computed (speech_density.voice_pace), and the speaker's percentage; None without a voice."""
+        from . import speech_density as sd
+        from .dub_fit import _group
+
+        if getattr(self.tts, "natural_pace", False):          # the voice speaks at natural Zulu pace whatever its clip's: the newsreaders' pace stands
+            return None
+        try:
+            group = _group(item_id="estimate", speaker_id=str(speaker_id), start_ms=int(start_ms), end_ms=int(end_ms), source_text="")
+            reference = self.tts.reference_for(group, self.pronunciation_root)
+            unit_speed = getattr(self.tts, "unit_speed", None)
+            rate = sd.voice_pace(reference.text, reference.seconds, float(unit_speed(group, self.pronunciation_root)) if unit_speed else 1.0)
+            stretch = getattr(self.tts, "_unit_stretch", None)
+            factor = float(stretch(group)) if stretch else 1.0
+            pinned = getattr(self.tts, "_pace_goal", None)
+            goal = pinned(reference, factor) if pinned else None          # one pace per speaker (one_pace): the draws are held to it, so the budget is at it
+            if goal:
+                return round(float(goal), 1)
+            return round(rate / factor, 1) if rate else None
+        except Exception:  # noqa: BLE001 - no voice, no reference: the newsreaders' pace stands
+            return None
 
     def _english_held_s(self, start_ms: int, end_ms: int) -> float:
         """The seconds inside a window where the English speaker's mouth is shut (mouth_map: silences of the audio of 0.5 s or more, not those at the window's edges).  The dub is not to talk over them, so they are
@@ -442,7 +518,7 @@ class Workbench:
             return 0.0
 
     def _segment_budget(self, segment: dict[str, Any]) -> dict[str, Any]:
-        """The syllable budget of a segment's window (speech_density.budget), for open_clip: the window less the seconds the English speaker is silent in it (``english_silent_s``)."""
+        """The weight budget of a segment's window (speech_density.budget) at the voice's pace, for open_clip: the window less the seconds the English speaker is silent in it (``english_silent_s``)."""
         from . import speech_density as sd
 
         try:
@@ -452,13 +528,13 @@ class Workbench:
         if window <= 0:
             return {}
         held = self._english_held_s(segment["start_ms"], segment["end_ms"])
-        b = sd.budget(max(window - held, 0.0))
-        return {"syllable_budget_about": b["about"], "dense_from_syllables": b["dense_from"], **({"english_silent_s": round(held, 1)} if held else {})}
+        b = sd.budget(max(window - held, 0.0), self._voice_rate(str(segment.get("speaker_id") or "SPEAKER_00"), segment["start_ms"], segment["end_ms"]))
+        return {"weight_budget_about": b["about"], "window_weight_max": b["dense_from"], **({"english_silent_s": round(held, 1)} if held else {})}
 
     PACE_NOTE = ("source_pace is how fast the English speaker talks here (from their own word times); pace_vs_source puts this measurement beside it. A Zulu word carries more than an English word, so Zulu words a "
                  "second run lower at the same pace: the figure to read is words_per_s_ratio. On db2b0f9c unit 3 the ear judged a dub at about 0.8 of the English words a second nearest the English pace; one unit, one "
                  "listener, a starting point. The pauses count: a voice that talks at the speaker's rate but stops often sounds slow. This is information about the pace, not a reason to change one unit: a unit "
-                 "stretched or compressed to fit its window speaks differently from the sentences around it, so the window is fitted by the words (fit_plan: how many syllables to add or take out, and the ladder).")
+                 "stretched or compressed to fit its window speaks differently from the sentences around it, so the window is fitted by the words (fit_plan: how much text weight to add or take out, and the ladder).")
 
     PACE_TARGET_RATIO = 0.8          # Zulu words a second over the English speaker's, where the ear put the dub nearest the speaker's pace (db2b0f9c unit 3: one unit, one listener)
 
@@ -480,24 +556,22 @@ class Workbench:
         if not source or not dub:
             return
         out: dict[str, Any] = {"source": source, "dub": dub, "words_per_s_ratio": round(dub["words_per_s"] / source["words_per_s"], 2) if source["words_per_s"] else None,
-                               "syllables_per_s_ratio": round(dub["syllables_per_s"] / source["syllables_per_s"], 2) if source["syllables_per_s"] else None}
+                               "weight_per_s_ratio": round(dub["weight_per_s"] / source["weight_per_s"], 2) if source["weight_per_s"] else None}
         if not self.__dict__.get("_pace_note_given"):
             self.__dict__["_pace_note_given"] = True                    # said once: every measurement result is re-read on every later turn
             out["note"] = self.PACE_NOTE
         result["pace_vs_source"] = out
 
     def _add_fit_plan(self, text: str, start_ms: int, end_ms: int, result: dict[str, Any]) -> None:
-        """fit_plan on a measurement (fit_plan.plan): whether the speech ends inside its window and, if not, how many syllables to add or take out.  Never a reason a measurement fails."""
+        """fit_plan on a measurement (fit_plan.plan): whether the speech ends inside its window and, if not, how much text weight to add or take out.  Never a reason a measurement fails."""
         try:
             from . import fit_plan as fp
             from . import speech_density as sd
             from .delivery import strip_pauses
-            from .omnivoice_tts import syllables
-
             spoken_s, window_s = float(result.get("measured_ms") or 0) / 1000.0, (int(end_ms) - int(start_ms)) / 1000.0 - self._english_held_s(start_ms, end_ms)
             clean = strip_pauses(text)
             source = self._source_pace(start_ms, end_ms)
-            planned = fp.plan(spoken_s=spoken_s, window_s=window_s, breath_s=sd.breath_margin_s(window_s), words=len(clean.split()), syllables=syllables(clean),
+            planned = fp.plan(spoken_s=spoken_s, window_s=window_s, breath_s=sd.breath_margin_s(window_s), words=len(clean.split()), weight=sd.text_weight(clean),
                               source_words_per_s=(source or {}).get("words_per_s"))
             if planned:
                 result["fit_plan"] = planned
@@ -505,27 +579,26 @@ class Workbench:
             pass
 
     def _segment_pace(self, segment: dict[str, Any]) -> dict[str, Any]:
-        """For open_clip: the syllables a second this unit's voice speaks at on its reference clip (the free estimator reading a probe of Zulu news speech), how many syllables fill the window at that pace and how many
-        seconds of it a unit written to the budget leaves unspoken (speech_density.budget).  Job 498abe36's voice spoke about 5 a second: at the budget of spoken Zulu (3.9) a fifth of the window stayed silent while the
-        speaker talked.  Empty when the voice is not OmniVoice or the estimate cannot be made."""
+        """For open_clip: the text weight a second this unit's voice speaks at on its reference clip, and the weight that fills the window at that pace.  Empty when the voice is not OmniVoice."""
         from . import speech_density as sd
 
         try:
             start, end = int(segment["start_ms"]), int(segment["end_ms"])
             if end <= start:
                 return {}
-            ms = self._omnivoice_ms(sd.PROBE_TEXT, str(segment.get("speaker_id") or "SPEAKER_00"), start, end)
-            if not ms:
+            rate = self._voice_rate(str(segment.get("speaker_id") or "SPEAKER_00"), start, end)
+            if not rate:
                 return {}
-            b = sd.budget(max((end - start) / 1000.0 - self._english_held_s(start, end), 0.0), sd.text_syllables(sd.PROBE_TEXT) / (ms / 1000.0))
+            b = sd.budget(max((end - start) / 1000.0 - self._english_held_s(start, end), 0.0), rate)
         except Exception:  # noqa: BLE001 - a display: never a failed open
             return {}
-        return {"voice_syllables_per_s": b["voice_per_s"], "syllables_to_fill_at_voice_pace": b["fills_at_voice_pace"], "unspoken_at_budget_s": b["unspoken_at_budget_s"]}
+        return {"voice_weight_per_s": rate, "weight_to_fill_at_voice_pace": b["about"]}
 
     def reference_clips(self, speaker_id: str | None = None) -> dict[str, Any]:
         """For open_clip and choose_reference: each speaker's clips the voice can be cloned from (the job's own, and those fetched from other recordings of the speaker), with the pace each gives the Zulu
-        (voice_syllables_per_s), how fluent it is (the voice copies a clip's pauses with its pace), and which one the voice uses now.  Empty when the voice is not OmniVoice."""
+        (voice_weight_per_s), how fluent it is (the voice copies a clip's pauses with its pace), and which one the voice uses now.  Empty when the voice is not OmniVoice."""
         from . import speech_density as sd
+        from . import voice_pace
 
         backend = getattr(self, "tts", None)
         if backend is None or not hasattr(backend, "bank_for") or not hasattr(backend, "unit_reference_start"):
@@ -547,7 +620,7 @@ class Workbench:
                     fluency = round(float(bank._fluency(clip)), 2)
                 except Exception:  # noqa: BLE001 - unmeasured
                     fluency = None
-                rows.append({"clip_start": round(float(clip["start"]), 2), "seconds": round(seconds, 1), "voice_syllables_per_s": sd.voice_pace(str(clip["text"]), seconds), "fluency": fluency,
+                rows.append({"clip_start": round(float(clip["start"]), 2), "seconds": round(seconds, 1), "voice_weight_per_s": sd.voice_pace(str(clip["text"]), seconds, voice_pace.speed_for(bank.clip_pace(clip)) if hasattr(bank, "clip_pace") else 1.0), "fluency": fluency,
                              "says": str(clip["text"])[:70], **({"default": True} if clip is default else {}), **({"from_another_recording": True} if clip.get("external") else {})})
             if rows:
                 out[speaker] = rows
@@ -574,15 +647,15 @@ class Workbench:
         backend.set_unit_reference(self.pronunciation_root, speaker_id, start_ms, end_ms, None if clip_start is None else float(clip_start))
         after = self._segment_pace(probe)
         return {"speaker_id": speaker_id, "from_ms": start_ms, "to_ms": end_ms, "clip_start": clip_start if clip_start is None else round(float(clip_start), 2),
-                "voice_syllables_per_s_before": before.get("voice_syllables_per_s"), "voice_syllables_per_s_now": after.get("voice_syllables_per_s"),
-                "syllables_to_fill_at_voice_pace_now": after.get("syllables_to_fill_at_voice_pace"),
+                "voice_weight_per_s_before": before.get("voice_weight_per_s"), "voice_weight_per_s_now": after.get("voice_weight_per_s"),
+                "weight_to_fill_at_voice_pace_now": after.get("weight_to_fill_at_voice_pace"),
                 "note": "every unit of this speaker whose middle falls in this window is now measured and spoken from this clip; measure again before you rely on an earlier length"}
 
     def _add_fit_hint(self, result: dict[str, Any]) -> None:
-        """to_fit on a measurement that carries its syllables (length_gap puts them there, so this is called again after it)."""
+        """to_fit on a measurement that carries its weight (length_gap puts them there, so this is called again after it)."""
         if result.get("to_fit"):
             return
-        hint = self._fit_hint(result.get("window_ms"), result.get("measured_ms"), result.get("syllables"))
+        hint = self._fit_hint(result.get("window_ms"), result.get("measured_ms"), result.get("weight"))
         if hint:
             if not self.__dict__.get("_fit_note_given"):
                 self.__dict__["_fit_note_given"] = True                    # said once: every measurement result is re-read on every later turn
@@ -653,12 +726,6 @@ class Workbench:
                         result["speech_breaks"]["note"] = self.SPEECH_BREAKS_NOTE
             except Exception:  # noqa: BLE001 - a display: never a failed measurement
                 pass
-        dense = self._dense_sentences_of(audio_path)
-        if dense:
-            result["dense_sentences"] = {"sentences": dense}
-            if not self.__dict__.get("_dense_note_given"):
-                self.__dict__["_dense_note_given"] = True
-                result["dense_sentences"]["note"] = self.DENSE_NOTE
         window_ms = result.get("window_ms")
         english = self._english_speaking(start_ms, int(start_ms) + int(window_ms)) if start_ms is not None and window_ms else None
         density = self._density_check(audio_path, result.get("measured_ms"), english)
@@ -816,13 +883,11 @@ class Workbench:
         if any(s.get("murmur_in_the_english") for s in opened["segments"]):
             opened["murmur_note"] = MURMUR_NOTE
         opened["length_guide"] = (
-            "syllable_budget_about is how many syllables spoken isiZulu fills a segment's window with, less the breath a unit keeps (a tenth of the window, 0.3 to 1.5 s: the render puts that time between "
-            "its sentences, so a unit that ends that much before its window is not short). It is a budget of syllables, not of characters: Zulu words are long and every syllable costs the voice time, and a count of "
-            "characters hides that. dense_from_syllables is the count from which the speech is packed and the voice swallows the ends of phrases (job 498abe36 ran at 1.4 times the budget). Between the two is "
-            "ordinary for news; write for the budget; when the facts do not fit it, leave out the least important (never change one: see News editing) and take the rest of the time as breath. Every measurement and every submit then gives the unit's exact syllables (you do not count "
-            "them reliably), its syllables a second, and cut_about_syllables or add_about_syllables only when the unit is past its window or has room beyond its breath. Padding with additions fails the restatement and fabrication gates. "
-            "voice_syllables_per_s is how fast THIS unit's voice speaks on its reference clip (it copies the clip's pace), syllables_to_fill_at_voice_pace is what fills the window at that pace and unspoken_at_budget_s is "
-            "the seconds a unit written to the budget would leave silent while the speaker talks: when it is more than the breath, see 'Where the voice runs ahead of the window' in your instructions.")
+            "weight_budget_about is the text weight (a letter 1, a space 0.2, a punctuation mark 0.5, a digit 3.5) that fills a segment's window at the pace of its own voice (its reference clip), less the breath a unit "
+            "keeps (a tenth of the window, 0.3 to 1.5 s: the render puts that time between its sentences). window_weight_max fills the whole window: past it the unit runs long. The voice never speaks faster than its "
+            "clip, so more text makes it longer, never faster. Write for the budget; when the facts do not fit it, leave out the least important (never change one: see News editing) and take the rest of the time as "
+            "breath. Every measurement and every submit gives the unit's exact weight (you do not count it reliably), its weight a second, and cut_about_weight or add_about_weight only when the unit is past its window "
+            "or has room beyond its breath. Padding with additions fails the restatement and fabrication gates.")
         if os.environ.get("MATHULA_AGENT_HINTS", "0").strip().lower() in {"1", "on", "true", "yes"}:
             hints = self._pairs_db().hints([(str(s["segment_id"]), str(s["english"] or "")) for s in opened["segments"] if s.get("yours", True)])
             if hints:
@@ -840,7 +905,7 @@ class Workbench:
         if any(len(rows) > 1 for rows in clips.values()):
             opened["reference_clips"] = clips
             opened["reference_clips_note"] = (
-                "Each speaker's voice is cloned from one clip, and copies its pace and pauses. reference_clips lists the clips you can choose from (voice_syllables_per_s is the pace each gives the Zulu; fluency is how steady "
+                "Each speaker's voice is cloned from one clip, and copies its pace and pauses. reference_clips lists the clips you can choose from (voice_weight_per_s is the pace each gives the Zulu; fluency is how steady "
                 "it is, lower means hesitation the voice copies; default is the clip used unless you choose). When one speaker's voice runs much faster than the other's in the same exchange (the host against the guest), "
                 "choose_reference gives that speaker's turn a clip of a pace nearer the other's.")
         self._add_phrasing(opened, clip_id)
@@ -856,7 +921,85 @@ class Workbench:
                                  "speaker_said": c["replacement"] or "(nothing: he broke the sentence off and started again; it is not part of the speech)",
                                  "why": c.get("reason", "")} for c in self.source_corrections],
             }
+        self._add_fit_targets(opened)
         return opened
+
+    def _fit(self):
+        from . import fit_loop
+
+        if getattr(self, "_fit_loop_state", None) is None:
+            self._fit_loop_state = fit_loop.FitLoop(self)
+        return self._fit_loop_state
+
+    def _add_fit_targets(self, opened: dict[str, Any]) -> None:
+        """MATHULA_FIT_LOOP=1: every sentence with the weight its Zulu should have, in place of the weight budgets (two units for one thing was one too many)."""
+        from . import fit_loop
+
+        if not self._is_omnivoice():
+            return
+        if not fit_loop.enabled():
+            self._add_sentence_slots(opened)
+            return
+        try:
+            sentences = self._fit().targets()
+        except Exception as exc:                                      # noqa: BLE001 - the clip still opens, with the budgets it had
+            opened["sentences_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+            return
+        if not sentences:
+            return
+        mine = set(self.scope["segment_ids"]) if self.scope else None
+        opened["sentences"] = [{k: v for k, v in s.items() if k not in ("start_ms", "end_ms")} | {"at_s": [round(s["start_ms"] / 1000, 2), round(s["end_ms"] / 1000, 2)]}
+                               for s in sentences if mine is None or mine & set(s["segment_ids"])]
+        for segment in opened["segments"]:
+            for key in ("weight_budget_about", "window_weight_max", "weight_to_fill_at_voice_pace"):
+                segment.pop(key, None)
+        opened.pop("length_guide", None)
+        try:          # the draft the agent starts from: translated, weighed, run through the grammar tools and read for meaning before it gets the clip
+            found = self._fit().discover(opened["segments"], opened.get("glossary"))
+        except Exception as exc:                                      # noqa: BLE001 - said in the answer and the log: the agent then drafts itself
+            opened["draft_error"] = f"{type(exc).__name__}: {str(exc)[:200]}"
+            print("[fit] DISCOVERY DRAFT FAILED:", opened["draft_error"], flush=True)
+            return
+        if found.get("talking_points"):
+            opened["talking_points"] = found["talking_points"]
+        for sentence in opened["sentences"]:
+            if (found.get("talking_point") or {}).get(sentence["id"]):
+                sentence["talking_point"] = found["talking_point"][sentence["id"]]
+            if sentence["id"] in found["drafts"]:
+                sentence["draft"] = found["drafts"][sentence["id"]]
+        if found["word_forms"]:
+            opened["word_forms"] = found["word_forms"]
+        if found.get("zulu_in_real_text"):
+            opened["zulu_in_real_text"] = found["zulu_in_real_text"]
+        drafts = found["drafts"].values()
+        print(f"[fit] discovery draft: {len(found['drafts'])} of {len(opened['sentences'])} sentences | fit {sum(bool(d.get('fits')) for d in drafts)} | short of their time {sum('room_left' in d for d in drafts)} | with grammar findings "
+              f"{sum(bool(d.get('grammar')) for d in drafts)} | meaning lost {sum(bool(d.get('meaning_lost')) for d in drafts)} | words with other forms {len(found['word_forms'])}", flush=True)
+
+    SENTENCE_SLOTS_NOTE = ("`sentences` is every sentence the speaker says, with when it is said (at_s) and window_weight, the text weight this voice takes exactly that long to say (the length formula, counted by Python). "
+                           "Write to it sentence by sentence: each Zulu sentence near the window_weight of what it says (where one Zulu sentence says two English ones, their weights added), so a unit's total comes to about the "
+                           "sum of its sentences. A sentence far over runs into the next; far under leaves silence while the speaker talks. Before the first submit_dub, send every unit to check_texts with its start_ms and "
+                           "end_ms: it gives the exact weight against the window, free.")
+
+    def _add_sentence_slots(self, opened: dict[str, Any]) -> None:
+        """The room of every sentence the speaker says, at the start (user, 2026-12-24).  A segment had ONE figure however long it was: an 85 s answer's was 1090, the unit was written 85 over its budget and the
+        writer found out by submitting, a round that the length formula could have saved."""
+        try:
+            sentences = self._fit().targets(facts=False)
+        except Exception as exc:                                      # noqa: BLE001 - the clip still opens, with the budgets it had
+            opened["sentences_error"] = f"{type(exc).__name__}: {str(exc)[:160]}"
+            return
+        mine = set(self.scope["segment_ids"]) if self.scope else None
+        listed = [{"id": s["id"], "speaker_id": s["speaker_id"], "segment_ids": s["segment_ids"], "at_s": [round(s["start_ms"] / 1000, 2), round(s["end_ms"] / 1000, 2)], "english": s["english"], "window_weight": round(s["window_weight"])}
+                  for s in sentences if mine is None or mine & set(s["segment_ids"])]
+        if listed:
+            opened["sentences"] = listed
+            opened["sentences_note"] = self.SENTENCE_SLOTS_NOTE
+
+    def fit_sentences(self, items: list[dict[str, Any]], note: str = "") -> dict[str, Any]:
+        """Free of speech: each sentence's exact weight against its target, the earlier tries with their reasons, the forms real Zulu writes, and the agent's notes (see fit_loop)."""
+        if not self._is_omnivoice():
+            return {"error": "this voice has no length formula to fit against"}
+        return self._fit().fit([dict(i) for i in items or []], note)
 
     def _source_word_timings(self, clip_id: str) -> list[dict[str, Any]]:
         """The source audio's word timings for this clip's job (read once)."""
@@ -1053,19 +1196,57 @@ class Workbench:
                 opened["length_formula"] = formula
         except Exception:                                             # noqa: BLE001 - an advisory view must never stop a clip from opening
             pass
-        try:
-            self._add_pace_audition(opened, clip_id)
-        except Exception:                                             # noqa: BLE001 - an advisory view must never stop a clip from opening
-            return
 
     LENGTH_FORMULA_NOTE = ("The inputs of the length formula in your instructions (how the voice fixes a length), per speaker: the reference clip the voice is cloned from (its text, its seconds) and seconds_per_weight, the clip's pace. "
                            "length of a text = weight(text) * seconds_per_weight, times (1 + speech_stretch_percent / 100) for the speech, then the short-output lift, the 0.93 factor and 0.2 s of padding as the instructions say; typical Zulu runs 0.9 weight a character. "
                            "Work it out yourself for each wording, counting letters, spaces, punctuation marks and digits one by one: it is exact arithmetic, and a count that is off by a few percent moves a unit by seconds. A unit's reference can change if you choose another one (choose_reference): the pace then changes with it.")
 
+    def _estimating(self) -> bool:
+        """Whether this workbench computes the voice's lengths instead of voicing them (voice_estimator)."""
+        try:
+            return getattr(getattr(self.tts, "client", None), "estimator", False) is True
+        except Exception:  # noqa: BLE001 - a voice that cannot be built computes nothing either
+            return False
+
+    def _voice_pace(self, speaker_id: str, start_ms: int, end_ms: int) -> float | None:
+        """Seconds a point of text for this window's reference clip; None without one."""
+        from . import omnivoice_duration as od
+        from .dub_fit import _group
+
+        try:
+            reference = self.tts.reference_for(_group(item_id="estimate", speaker_id=speaker_id, start_ms=start_ms, end_ms=end_ms, source_text=""), self.pronunciation_root)
+            return od.seconds_per_weight(reference.text, reference.seconds)
+        except Exception:  # noqa: BLE001 - no clip, no estimate
+            return None
+
+    def _speaker_stretch(self, text: str, speaker_id: str, start_ms: int, end_ms: int) -> float:
+        """How much longer than its own draw this text's speech is asked for (the speaker's percentage, or the text's own ~stretchN); 1.0 when the voice has no such setting."""
+        from .dub_fit import _group
+
+        try:
+            group = _group(item_id="estimate", speaker_id=speaker_id, start_ms=start_ms, end_ms=end_ms, source_text="")
+            group["parts"] = [{"type": "text", "segment_id": "s", "text": str(text)}]
+            return float(self.tts._unit_stretch(group))
+        except Exception:  # noqa: BLE001 - a voice with no such setting stretches nothing
+            return 1.0
+
+    def _computed_ms(self, text: str, speaker_id: str, start_ms: int, end_ms: int) -> int | None:
+        """A unit's length computed from its text, its sentences joined as the voice leaves them."""
+        from . import omnivoice_duration as od
+        from . import voice_estimator
+        from .omnivoice_tts import SPAN_END
+
+        pace = self._voice_pace(speaker_id, start_ms, end_ms)
+        sentences = [s for s in SPAN_END.split(" ".join(str(text or "").split())) if s]
+        if pace is None or not sentences:
+            return None
+        speech = sum(voice_estimator.sentence_seconds(sentences, pace)) * self._speaker_stretch(text, speaker_id, start_ms, end_ms)
+        return int(round((speech + od.NATURAL_GAP_S * (len(sentences) - 1) + od.EDGE_PAD_S) * 1000))
+
     def _length_formula_inputs(self) -> dict[str, Any] | None:
         """Per speaker, the reference clip of that speaker's first window and its pace (seconds of speech per unit of text weight), the inputs of OmniVoice's length formula; None when the voice is not OmniVoice."""
         backend = self.tts
-        if not hasattr(backend, "reference_for"):
+        if not hasattr(backend, "reference_for") or self._estimating():          # computed for the writer: it has no sums to do
             return None
         from . import omnivoice_duration as od
         from .dub_fit import _group
@@ -1080,34 +1261,6 @@ class Workbench:
             speakers[who] = {"reference_text": reference.text, "reference_seconds": round(float(reference.seconds), 2), "reference_text_weight": round(od.weight(reference.text), 1),
                              "seconds_per_weight": round(od.seconds_per_weight(reference.text, reference.seconds), 4), "speech_stretch_percent": float((getattr(backend, "speaker_pace", None) or {}).get(who) or 0.0)}
         return {"speakers": speakers, "note": self.LENGTH_FORMULA_NOTE} if speakers else None
-
-    def _add_pace_audition(self, opened: dict[str, Any], clip_id: str) -> None:
-        """What the listener heard for each speaker's pace (pace_audition): for a speaker whose role in the context ledger names an auditioned person, the Zulu rate their audition kept and whether this
-        job has a faster stretch of the speaker than the one it was heard on.  Evidence for the agent, never a gate."""
-        from . import pace_audition as pa
-        from . import speaker_pacing as sp
-
-        work = Path(self.store.root).parent
-        entry = self.store.load_corpus()["clips"][clip_id]
-        job_root = work / "jobs" / str(entry["job_id"])
-        ledger = json.loads((job_root / "native_dub" / "context_ledger.json").read_text(encoding="utf-8")).get("context_ledger") or {}
-        store_path = work / pa.STORE_NAME
-        found: dict[str, Any] = {}
-        words = sp.source_words(job_root)
-        for role in ledger.get("speaker_roles") or []:
-            speaker = str(role.get("speaker_id") or "")
-            kept = pa.match_person(store_path, str(role.get("role") or ""))
-            if not speaker or kept is None:
-                continue
-            turns = [(int(s.get("start_ms") or 0) / 1000.0, int(s.get("end_ms") or 0) / 1000.0) for s in opened.get("segments") or [] if str(s.get("speaker_id") or "") == speaker]
-            mine = [w for w in words if any(a - 0.05 <= w["start"] and w["end"] <= b + 0.05 for a, b in turns)]
-            stale = pa.needs_reaudition(kept, pa.fastest_region(mine, turns))
-            found[speaker] = {"person": kept["person"], "audition": f"heard on their fastest four seconds: {'the natural draw' if not kept['percent'] else '+' + str(kept['percent']) + '% longer'} is the first that is not rushed, "
-                                                                     f"which is up to {kept['zulu_rate_ok']} Zulu syllables a second ({kept['ratio_to_english']} of their English rate there)", "stale": stale}
-        if found:
-            opened["pace_audition"] = found
-            opened["pace_audition_note"] = ("The listener auditioned these speakers' pace by ear (the console's Pace tab). Use the rate as that speaker's pace ceiling instead of the general one; where 'stale' is set this job has a faster "
-                                            "stretch of the speaker than the audition covered, so say so in your summary and hold to the rate with extra care.")
 
     def _speaker_pauses(self, clip_id: str) -> dict[str, int]:
         """segment id -> milliseconds of held pauses (0.3 s or more) the source speaker took inside it, from the delivery sheet: the silence a dub of that segment may leave without it being dead air."""
@@ -1474,7 +1627,11 @@ class Workbench:
             return {"error": f"grammar_review has answered {GRAMMAR_REVIEW_CEILING} times in this run, which is all it gives (the reviewer is a sampled model, so more readings move the target without improving the text); keep what you have"}
         self.grammar_reviews += 1
         current = {str(s["segment_id"]): str(s.get("restored_text") or s.get("source_text") or "") for s in getattr(self, "segments", None) or []}
-        units = [{"id": str(i.get("item_id")), "english": " ".join(current.get(str(x), "") for x in i.get("source_segment_ids") or []), "zulu": str(i.get("zulu_text") or "")}
+        from .grammar_inspect import job_glossary
+
+        native = self._episode().get("native")
+        glossary = job_glossary(Path(native)) if native else {}
+        units = [{"id": str(i.get("item_id")), "english": " ".join(current.get(str(x), "") for x in i.get("source_segment_ids") or []), "zulu": str(i.get("zulu_text") or ""), **({"glossary": glossary} if glossary else {})}
                  for i in asked if str(i.get("item_id")) not in unchanged]          # only the wording the reviewer has not read as it stands
         try:
             issues = reviewer.grammar(units)
@@ -1488,7 +1645,8 @@ class Workbench:
                 **({"unchanged_since_reading": unchanged} if unchanged else {}),
                 "note": "Phrases a model found ungrammatical (grammar) or too fused to say in one breath (fused), with a suggested fix. 'register' lists where your Zulu is SOFTER than the English the speaker said "
                         "(shift: quote = a quotation reported, person = 'you' made impersonal, punch = a blunt sentence dropped or joined, hedge = a softener added) with the English words and a firmer way to write them: "
-                        "keep the speaker's force when you fit the window, cut other content first. Apply a fix only where you agree it is better isiZulu and says the same; keep every "
+                        "keep the speaker's force when you fit the window, cut other content first. Apply a fix only where the listener would otherwise take a different message or lose the thread: another way of saying the same thing is no reason to change yours; 'zulu_in_real_text' on an issue counts the words it takes out and puts in, "
+                        "so do not trade a form real news writes often for one it hardly writes; keep every "
                         "name, number and date as written; then check_text and re-measure the unit. A unit not listed had nothing to polish."}
 
     TAG_TEXT_MAX_UNITS = 6
@@ -1916,7 +2074,7 @@ class Workbench:
         """A real OmniVoice measurement is kept beside what the formula said (the pair calibrates check_texts and timeline_fit); the agent is not shown the estimate: it works the length out itself (open_clip: length_formula)."""
         raw = self._omnivoice_raw_ms(text, speaker_id, start_ms, end_ms)
         measured = int(result.get("measured_ms") or 0)
-        if raw and measured > 0:
+        if raw and measured > 0 and not self._estimating():          # a computed length teaches the calibration nothing
             calibration, _ = self._calibration_state()
             estimated = calibration.ms(raw)
             self._record_estimate_pair(raw, measured, job=self._job_key(), window_ms=int(end_ms) - int(start_ms), chars=len(str(text or "")), speaker=str(speaker_id or ""))
@@ -1996,8 +2154,11 @@ class Workbench:
         group["parts"] = [{"type": "text", "segment_id": "measure_seg", "text": text}]
         info = pick_voice_info(self.voices, speaker_id, start_ms, end_ms, self.segments) or {"selected_voice": getattr(self.tts, "default_voice", "")}
         try:
-            spans, gaps = plan(group, info, self.pronunciation_root)
-            audio, rate, *_ = speak(group, spans, gaps, self.pronunciation_root)
+            from .voice_estimator import real_voice
+
+            with real_voice(self.tts):          # the take the finish made, not a computed length
+                spans, gaps = plan(group, info, self.pronunciation_root)
+                audio, rate, *_ = speak(group, spans, gaps, self.pronunciation_root)
             return int(round(len(audio) / rate * 1000))
         except Exception:  # noqa: BLE001 - no take, no voice, no reference: the formula answers
             return None
@@ -2072,6 +2233,8 @@ class Workbench:
             counted = float(count)
             if counted <= 0:
                 return None
+            if self._estimating() and (rate := self._voice_rate(speaker_id, start_ms, end_ms)):          # the same rate the computed lengths use
+                return int(round((counted / rate + od.EDGE_PAD_S) * 1000))
             group = _group(item_id="estimate", speaker_id=speaker_id, start_ms=start_ms, end_ms=end_ms, source_text="")
             reference = self.tts.reference_for(group, self.pronunciation_root)
             speed = self.tts.unit_speed(group, self.pronunciation_root)
@@ -2126,7 +2289,17 @@ class Workbench:
             if not 1 <= len(sentences) <= 30:
                 raise ValueError("send between 1 and 30 sentences per unit")
             texts = [str(s.get("text") or "") for s in sentences]
-            lengths = [self._speech_seconds_from_weight(s.get("weight_count"), speaker, start, end) for s in sentences]
+            pace = self._voice_pace(speaker, start, end) if self._estimating() else None
+            if pace is not None:          # exact counts and computed lengths: whatever counts were sent are not needed
+                from . import omnivoice_duration as od
+                from . import voice_estimator
+
+                for s, text in zip(sentences, texts):
+                    s["weight_count"] = od.weight(text)
+                stretch = self._speaker_stretch(" ".join(texts), speaker, start, end)
+                lengths = [seconds * stretch for seconds in voice_estimator.sentence_seconds(texts, pace)]
+            else:
+                lengths = [self._speech_seconds_from_weight(s.get("weight_count"), speaker, start, end) for s in sentences]
             if any(x is None for x in lengths):
                 rows.append({"unit": label, "available": False, "note": "every sentence needs a weight_count (your own count of that sentence's weight); the plan is worked from your counts"})
                 continue
@@ -2155,7 +2328,7 @@ class Workbench:
                 placed.append((at, at + length))
                 clock = at + length
             english = _window(refined, start, end)
-            found = placed_view.view([{"span": k, "start_s": a, "end_s": b} for k, (a, b) in enumerate(placed)], texts, changes, targets, english, end / 1000.0, sd.text_syllables(" ".join(texts)))
+            found = placed_view.view([{"span": k, "start_s": a, "end_s": b} for k, (a, b) in enumerate(placed)], texts, changes, targets, english, end / 1000.0, sd.text_weight(" ".join(texts)))
             row: dict[str, Any] = {"unit": label, "unit_speech_ends_s": round(placed[-1][1], 2), "unit_room_s": round(room, 2) if room else None}
             if room and placed[-1][1] > room + 0.2:
                 row["over_the_window_s"] = round(placed[-1][1] - room, 2)
@@ -2164,7 +2337,7 @@ class Workbench:
                 for entry in found.get("dead_air") or []:
                     n = entry["after_sentence"]
                     item = dict(entry)
-                    item.pop("syllables_to_add_to_sentence", None)
+                    item.pop("weight_to_add_to_sentence", None)
                     if isinstance(n, int) and 1 <= n <= len(lengths):
                         per_weight = lengths[n - 1] / float(sentences[n - 1]["weight_count"])
                         item["weight_to_add_to_sentence"] = {"n": n, "about": max(1, int(round(float(entry["over_speech_s"]) / per_weight)))}
@@ -2213,7 +2386,10 @@ class Workbench:
             sid, start, end, speaker = window["label"], window["start"], window["end"], window["speaker"]
             omni = self._is_omnivoice()
             weight_row = None
-            if omni:            # OmniVoice: the layout stands on the agent's OWN count of the text's weight (the formula in its instructions); no estimate of ours is shown beside it
+            computed = self._computed_ms(window.get("text"), speaker, start, end) if omni and window.get("text") and self._estimating() else None
+            if computed is not None:          # counted and laid out from the text by Python: the writer counts nothing
+                estimated, band = computed, self._omnivoice_band_pct(end - start)
+            elif omni:            # OmniVoice: the layout stands on the agent's OWN count of the text's weight (the formula in its instructions); no estimate of ours is shown beside it
                 count = window.get("weight_count")
                 estimated = self._ms_from_weight(count, speaker, start, end) if count is not None else None
                 band = self._omnivoice_band_pct(end - start)
@@ -2357,7 +2533,9 @@ class Workbench:
         if not members:
             raise ValueError("members is empty")
         ordered = sorted(members, key=lambda m: int(m["start_ms"]))
-        window = max(int(m["end_ms"]) for m in ordered) - int(ordered[0]["start_ms"])
+        from .episode_scoring import turn_window_ms
+
+        window = turn_window_ms(ordered) if self._is_omnivoice() else max(int(m["end_ms"]) for m in ordered) - int(ordered[0]["start_ms"])          # OmniVoice places each unit at its own window: the speaker's pauses between units are not speech to fill
         measured = sum(int(m["measured_ms"]) for m in ordered)
         plan = plan_turn_padding(ordered, shortfall_ms=max(0, window - measured), last_free_gap_ms=int(last_free_gap_ms))
         plan.update(window_ms=window, measured_ms=measured)
@@ -2397,6 +2575,15 @@ class Workbench:
         if missing:          # a news dub leaves facts out for the story and the time: evidence for the editor, not a gate
             problems.append({"flag": "names_and_figures_left_out", "evidence": [describe_missing_literal(m, zulu_text) for m in missing],
                              "note": "Not a gate. Fine when you left the whole fact out (say so in approach_notes); wrong when you kept the fact and lost its name or figure."})
+        from . import settled_words
+
+        unwanted = settled_words.never_written(zulu_text)
+        if unwanted:
+            problems.append({"gate": "word_we_do_not_use", "evidence": unwanted, "note": "settled in earlier videos"})
+        native_money = money_said_in_zulu(zulu_text, source_text)
+        if native_money:
+            problems.append({"gate": "money_in_zulu", "evidence": native_money,
+                             "note": "money is said in English: write the amount as digits with R, and English million or billion, after the Zulu prefix (u-R8 million, imali engaphezu kuka-R8 million), never in isiZulu number or unit words"})
         changed = find_numbers_not_in_english(zulu_text, source_text)
         if changed:
             problems.append({"flag": "number_not_in_the_english", "evidence": changed,
@@ -2530,35 +2717,32 @@ class Workbench:
                     problems = [*problems, {"flag": "english_left_out", "evidence": left, "note": dropped_words.NOTE}]
             except Exception:        # noqa: BLE001 - evidence that cannot be built is not a reason a check fails
                 pass
-            results.append({"item_id": unit.get("item_id"), "ok": found["ok"], "problems": problems, **self._syllable_view(unit)})
+            results.append({"item_id": unit.get("item_id"), "ok": found["ok"], "problems": problems, **self._weight_view(unit)})
         return {"results": results, "gates_checked": list(GATE_NAMES)}
 
-    SYLLABLE_VIEW_NOTE = ("exact syllables of the text as the voice will say them (one vowel, one syllable; an acronym its letters): by sentence, and for the unit against the budget of its window when it is known "
-                          "(item_id of a submitted unit, or start_ms and end_ms). You do not count syllables reliably while writing: read this before you measure.")
+    WEIGHT_VIEW_NOTE = ("exact text weight as the voice reads it (a letter 1, a space 0.2, a punctuation mark 0.5, a digit 3.5): by sentence, and for the unit against the budget of its window when it is known "
+                        "(item_id of a submitted unit, or start_ms and end_ms). Read this before you measure: you do not count it reliably while writing.")
 
-    def _syllable_view(self, unit: dict[str, Any]) -> dict[str, Any]:
-        """{"syllables": {"total", "sentences": [{"starts", "syllables"}], "budget": ...}} for a unit's text: its exact syllables, by sentence, and against the budget of its window."""
+    def _weight_view(self, unit: dict[str, Any]) -> dict[str, Any]:
+        """{"weight": {"total", "sentences": [{"starts", "weight"}], "budget": ...}} for a unit's text: its exact weight, by sentence, and against the budget of its window."""
         from . import speech_density as sd
 
         try:
             text = str(unit.get("zulu_text") or "")
-            total = sd.text_syllables(text)
+            total = sd.text_weight(text)
             if not total:
                 return {}
-            window_ms = None
-            if unit.get("start_ms") is not None and unit.get("end_ms") is not None:
-                window_ms = int(unit["end_ms"]) - int(unit["start_ms"])
-            else:
-                last = next((i for i in (self.last_items or []) if str(i.get("item_id")) == str(unit.get("item_id"))), None) if unit.get("item_id") else None
-                if last and last.get("start_ms") is not None and last.get("end_ms") is not None:
-                    window_ms = int(last["end_ms"]) - int(last["start_ms"])
-            view: dict[str, Any] = {"total": total, "sentences": sd.sentence_syllables(text)}
+            window_ms = start_ms = None
+            found = unit if unit.get("start_ms") is not None and unit.get("end_ms") is not None else next((i for i in (self.last_items or []) if str(i.get("item_id")) == str(unit.get("item_id"))), None) if unit.get("item_id") else None
+            if found and found.get("start_ms") is not None and found.get("end_ms") is not None:
+                start_ms, window_ms = int(found["start_ms"]), int(found["end_ms"]) - int(found["start_ms"])
+            view: dict[str, Any] = {"total": total, "sentences": sd.sentence_weights(text)}
             if window_ms and window_ms > 0:
-                view["budget"] = sd.reading(total, window_ms / 1000.0)
-            if not self.__dict__.get("_syllable_view_note_given"):
-                self.__dict__["_syllable_view_note_given"] = True
-                view["note"] = self.SYLLABLE_VIEW_NOTE
-            return {"syllables": view}
+                view["budget"] = sd.reading(total, window_ms / 1000.0, self._voice_rate(str(found.get("speaker_id") or "SPEAKER_00"), start_ms, start_ms + window_ms))
+            if not self.__dict__.get("_weight_view_note_given"):
+                self.__dict__["_weight_view_note_given"] = True
+                view["note"] = self.WEIGHT_VIEW_NOTE
+            return {"weight": view}
         except Exception:  # noqa: BLE001 - a display: never a failed check
             return {}
 
@@ -2589,7 +2773,14 @@ class Workbench:
         lessons.sort(key=lambda item: item.get("clip_id") or "")
         from . import ear_lessons
 
-        return {"count": len(lessons), "lessons": lessons[-int(limit):], "ear_lessons": ear_lessons.for_agent(Path(self.store.root).parent)}
+        answer = {"count": len(lessons), "lessons": lessons[-int(limit):], "ear_lessons": ear_lessons.for_agent(Path(self.store.root).parent)}
+        from . import fit_loop
+
+        if fit_loop.enabled():
+            found = self._fit().earlier_lessons()
+            if found:
+                answer["fitting_lessons"] = found
+        return answer
 
     def get_submission(self, unit_ids: list[str] | None = None) -> dict[str, Any]:
         """The current accepted units (all, or just ``unit_ids``), with any timing/gate flags from the last score."""
@@ -2638,7 +2829,7 @@ class Workbench:
         is noisy, so the agent weighs each against the English.  Each unit is shown once per text (an edit shows it again), and at
         most CLAIMS_PER_SUBMIT at a time, the lowest scores first, so this can never become an open-ended repair loop.
 
-        Each claim carries the unit's syllables and the budget of its window (syllable_budget_about): taking an addition out shortens the unit, and a
+        Each claim carries the unit's weight and the budget of its window (weight_budget_about): taking an addition out shortens the unit, and a
         unit left short beyond its breath is dead air, which the timing ratchet rejects when the unit had fitted (4 to 8 of the 10 to 19 submissions of two of
         three runs were rejected that way, against one per run before the flag)."""
         from . import speech_density as sd
@@ -2657,9 +2848,9 @@ class Workbench:
             found.append((score, key, {"item_id": v["id"], "kinds": sorted({i["kind"] for i in issues}),
                                        "issues": [i["detail"] for i in issues][:2],
                                        "reads_back_as": (v.get("back_translation") or "")[:300],
-                                       "syllables_now": sd.text_syllables(spoken.get(v["id"], "")),
+                                       "weight_now": sd.text_weight(spoken.get(v["id"], "")),
                                        "zulu_text": (lambda t: t if len(t) <= UNIT_TEXT_CHARS else t[:UNIT_TEXT_CHARS] + "…")(spoken.get(v["id"], "")),
-                                       **({"syllable_budget_about": sd.budget(window)["about"]} if window else {})}))
+                                       **({"weight_budget_about": sd.budget(window)["about"]} if window else {})}))
         found.sort(key=lambda f: f[0])
         shown = found[:CLAIMS_PER_SUBMIT]
         self.claims_shown.update(key for _, key, _ in shown)
@@ -2744,16 +2935,17 @@ class Workbench:
         if final_draws:
             self.tts.name_draws = True          # the score is of the take the render keeps (the voice draws a unit's names three times and keeps the clearest), not of the one take measure_tts makes: that take is 0.6-2.5 s longer than the kept one for some units, and the dead air the viewer saw was invisible to the bar (job ec0b819e)
         try:
-            card = score_submission_dir(
-                native, submission, tts=self.tts, measure_root=self._measure_dir(),
-                labels=self.store.load_labels(episode["clip_id"]),
-                usage={"tts_measurements": episode["tts_used"]},
-                speed_policy=episode.get("speed_policy", "pipeline"),
-                segments=segments if self.scope else None,
-                next_start_after_ms=self.scope.get("next_start_ms") if self.scope else None,
-                voices=self.voices, pronunciation_root=self.pronunciation_root, source_explains=self._source_explains(),
-                speaker_pauses=self._speaker_pauses(episode["clip_id"]),
-            )
+            with voiced_as_finished(self.tts):
+                card = score_submission_dir(
+                    native, submission, tts=self.tts, measure_root=self._measure_dir(),
+                    labels=self.store.load_labels(episode["clip_id"]),
+                    usage={"tts_measurements": episode["tts_used"]},
+                    speed_policy=episode.get("speed_policy", "pipeline"),
+                    segments=segments if self.scope else None,
+                    next_start_after_ms=self.scope.get("next_start_ms") if self.scope else None,
+                    voices=self.voices, pronunciation_root=self.pronunciation_root, source_explains=self._source_explains(),
+                    speaker_pauses=self._speaker_pauses(episode["clip_id"]),
+                )
         finally:
             if final_draws:
                 self.tts.name_draws = was_drawing
@@ -2814,8 +3006,9 @@ class Workbench:
             "flagged_units": self._with_texts([self._flagged_entry(g) for g in card["groups"] if g["flags"] or any(v["failed"] for v in g["gates"].values())]
                                               + [{**self._flagged_entry(g), "flags": [*g["flags"], "dead_air_residual"], "ends_early_ms": g["_early_ms"]} for g in dead_air_units(card, flagged_ids)], items),
             "listening_load": self._listening_load(items),
+            **self._script_checks(items),
             "text_checks": self._text_checks(items, segments),
-            "weight_check": self._weight_check(items, counts, sent_ids),
+            **({} if self._estimating() else {"weight_check": self._weight_check(items, counts, sent_ids)}),
             "grammar_stale": self.grammar_stale(items),
             "spoken_form_gaps": self._spoken_form_gaps(items),
             "sentence_timing": self._sentence_timing(items, card),
@@ -2838,6 +3031,15 @@ class Workbench:
             "speaker_rates_chars_per_s": speaker_rates(card),
         }
         return self.last_submit
+
+    def _script_checks(self, items: list[dict[str, Any]]) -> dict[str, Any]:
+        """On every submit: a full stop where the speaker's sentence carries on into the next unit, and a phrase said three times or more (script_checks).  Free, never a gate."""
+        try:
+            from . import script_checks
+
+            return script_checks.for_submit(items, self._english_of_item)
+        except Exception:                                             # noqa: BLE001 - an advisory view must never fail a submission
+            return {}
 
     def _english_of_item(self, item: dict[str, Any]) -> str:
         english = {str(s["segment_id"]): str(s.get("restored_text") or s.get("source_text") or "") for s in getattr(self, "segments", None) or []}
@@ -2866,46 +3068,6 @@ class Workbench:
     SPEECH_BREAKS_NOTE = ("Where the voice's speech breaks inside a unit's sentence: a hole inside a word, a long silence mid-sentence, or a pause (unmarked_pause) with no comma or full stop under it. The voice breaks "
                           "where the text gives it no place to breathe, and a comma moves the pause to where you chose: if the English speaker breathes there, write the comma (job ec94dc84: 'sibhekene ngqo nalobu bugebengu' broke "
                           "between 'nalobu' and 'bugebengu'; the comma belonged after 'ngqo'); if not, reword the phrase. Read from the word times of the take the render keeps; evidence, never a gate.")
-
-    DENSE_NOTE = ("A sentence the voice says faster than the pace ceiling allows (5.8 syllables a second, with a margin) is too dense for it: the listener heard 49 syllables in 5.7 s, a chain of long nouns, as a tongue "
-                  "twister (job 379b79a7, 0:37). The pace ceiling holds a unit's average, so one dense sentence is paid for by the others and cannot be slowed alone: restructure it. Split it in two at a clause, use shorter "
-                  "words, avoid long nouns in a row, leave out the least important detail, and put a comma where a speaker breathes; then fit the window by the words (fit_plan). Never by ~stretch or ~compress.")
-
-    @staticmethod
-    def _dense_sentences_of(audio_path: Any) -> list[dict[str, Any]]:
-        """The sentences of one measured unit that the voice says denser than the pace ceiling allows (speech_density.dense_sentences), read from the word times written beside the audio.  A display, never a gate."""
-        if not audio_path or os.environ.get("MATHULA_DENSE_SENTENCES", "1") == "0":
-            return []
-        try:
-            from . import speech_density as sd
-            from .omnivoice_tts import PACE_CEILING
-
-            manifest = json.loads(Path(str(audio_path)).with_suffix(".omnivoice.json").read_text(encoding="utf-8"))
-            words = [w for w in (manifest.get("natural") or {}).get("words") or [] if isinstance(w, dict) and w.get("text") is not None]
-            if os.environ.get("MATHULA_OLD_DENSE") != "1":          # the pace is read over the words' own time against the baseline of the speakers held up as the optimum fast pace (speech_density.word_time_dense)
-                dense = sd.word_time_dense(words)
-                return [{"at_unit_s": r["start_s"], "begins": " ".join(r["text"].split()[:6]), "syllables": r["syllables"], "seconds": r["seconds"], "syllables_per_s": r["syllables_per_s"],
-                         "window_syllables_per_s": r["window_syllables_per_s"], "kind": r["kind"]} for r in dense[:6]]
-            try:          # OFF unless MATHULA_VOICED_DENSE=1: the voiced-sound reading moves from 4.7 to 7.0 with the cutoff, and the same aligner on the source and the dub puts the dub at the baseline (6.74 against 6.6 to 6.7), so it is not trusted yet
-                if os.environ.get("MATHULA_VOICED_DENSE") != "1":
-                    raise RuntimeError("voiced dense reading is off")
-                import soundfile as sf
-
-                audio, audio_rate = sf.read(str(audio_path), dtype="float32", always_2d=True)
-                voiced = sd.voiced_dense(words, audio.mean(1), int(audio_rate), PACE_CEILING)
-                if voiced or words:
-                    return [{"at_unit_s": r["start_s"], "begins": " ".join(r["text"].split()[:6]), "syllables": r["syllables"], "seconds": r["seconds"], "syllables_per_s": r["syllables_per_s"],
-                             "window_syllables_per_s": r["window_syllables_per_s"], "kind": r["kind"]} for r in voiced[:6]]
-            except Exception:  # noqa: BLE001 - no audio to read: the window reading below
-                pass
-            found = [{"at_unit_s": r["start_s"], "begins": " ".join(r["text"].split()[:6]), "syllables": r["syllables"], "seconds": r["seconds"], "syllables_per_s": r["syllables_per_s"]}
-                     for r in sd.dense_sentences(words, PACE_CEILING)[:4]]
-            starts = {f["at_unit_s"] for f in found}
-            found += [{"at_unit_s": r["start_s"], "begins": " ".join(r["text"].split()[:6]), "syllables": r["syllables"], "seconds": r["seconds"], "syllables_per_s": r["syllables_per_s"], "kind": "run between two pauses"}
-                      for r in sd.rushed_runs(words, PACE_CEILING)[:4] if r["start_s"] not in starts]
-            return found
-        except Exception:  # noqa: BLE001 - a display: never a failed measurement
-            return []
 
     @staticmethod
     def _speech_breaks_of(audio_path: Any) -> list[dict[str, Any]]:
@@ -3152,19 +3314,19 @@ class Workbench:
         units: list[dict[str, Any]] = []
         for name, speaker, start, end in windows[: self.PHRASE_PLAN_UNITS]:
             words = _window(refined, start, end)
-            pace = (self._segment_pace({"start_ms": start, "end_ms": end, "speaker_id": speaker}) or {}).get("voice_syllables_per_s") or 5.8
+            pace = self._voice_rate(speaker, start, end) or 14.0
             found = pp.blocks(words, float(pace), window_end_s=end / 1000.0) if words else []
             if not found:
                 continue
-            units.append({("item_id" if item_ids else "segment_id"): name, "speaker_id": speaker, "window_s": round((end - start) / 1000.0, 1), "voice_syllables_per_s": round(float(pace), 1), "blocks": found,
-                          "syllables_about_total": sum(b["syllables_about"] for b in found)})
+            units.append({("item_id" if item_ids else "segment_id"): name, "speaker_id": speaker, "window_s": round((end - start) / 1000.0, 1), "voice_weight_per_s": round(float(pace), 1), "blocks": found,
+                          "weight_about_total": sum(b["weight_about"] for b in found)})
         return {"units": units, "note": pp.NOTE, **({"more_units_not_shown": len(windows) - self.PHRASE_PLAN_UNITS} if len(windows) > self.PHRASE_PLAN_UNITS else {})}
 
     PLACED_UNITS_SHOWN = 10
 
     def _placed_dead_air(self, items: list[dict[str, Any]], card: dict[str, Any]) -> list[dict[str, Any]]:
         """The units of this submission whose sentences, laid out as the render will lay them (placed_view), leave a silence over the English speaker's talking: where, how long, what he says there and the
-        syllables to add to the sentence before it.  On every submit, free, never a gate; off with MATHULA_PLACED_VIEW=0."""
+        weight to add to the sentence before it.  On every submit, free, never a gate; off with MATHULA_PLACED_VIEW=0."""
         out: list[dict[str, Any]] = []
         try:
             for item in items:
@@ -3198,10 +3360,10 @@ class Workbench:
                 found = self._density_check(path, int(seconds * 1000), self._english_speaking(item.get("start_ms"), item.get("end_ms"))) or {}
                 found.pop("note", None)
                 found.pop("fill_note", None)                       # said when a measurement first showed a sparse stretch, and in the system prompt
-                counted = sd.text_syllables(str(item.get("zulu_text") or ""))
-                budget = sd.reading(counted, window_ms / 1000.0) if window_ms > 0 and counted else None
-                if found.get("fastest") or found.get("sparse") or (budget and counted > budget["dense_from"]):
-                    out.append({"unit": str(item.get("item_id")), **found, **({"syllables": budget} if budget else {})})
+                counted = sd.text_weight(str(item.get("zulu_text") or ""))
+                budget = sd.reading(counted, window_ms / 1000.0, self._voice_rate(str(item.get("speaker_id") or "SPEAKER_00"), int(item.get("start_ms") or 0), int(item.get("end_ms") or 0))) if window_ms > 0 and counted else None
+                if found.get("sparse") or (budget and counted > budget["dense_from"]):
+                    out.append({"unit": str(item.get("item_id")), **found, **({"weight": budget} if budget else {})})
         except Exception:  # noqa: BLE001 - an advisory view must never fail a submission
             return out
         return out
@@ -3269,8 +3431,8 @@ class Workbench:
         texts = {str(i["item_id"]): str(i.get("zulu_text") or "") for i in items}
         from . import speech_density as sd
 
-        for entry in entries:                                          # the gap to the window, in syllables at the unit's own measured pace (to_fit, as in a measurement)
-            hint = Workbench._fit_hint(entry.pop("window_ms", None), entry.pop("measured_ms", None), sd.text_syllables(texts.get(str(entry["item_id"]), "")))
+        for entry in entries:                                          # the gap to the window, in text weight at the unit's own measured pace (to_fit, as in a measurement)
+            hint = Workbench._fit_hint(entry.pop("window_ms", None), entry.pop("measured_ms", None), sd.text_weight(texts.get(str(entry["item_id"]), "")))
             if hint:
                 entry["to_fit"] = hint
         for entry in entries[:UNIT_TEXTS_SHOWN]:

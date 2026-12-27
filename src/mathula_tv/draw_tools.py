@@ -80,6 +80,7 @@ def _ask() -> Any:
 def hear_draws(wb: Any, item_id: str, sentence: int, retakes: list[int] | None = None, ask: Any = None) -> dict[str, Any]:
     from . import draw_listen, draws
     from .pace_decision import wav_bytes
+    from .voice_estimator import real_voice
 
     state = _state(wb)
     key = f"{item_id}#{int(sentence)}"
@@ -108,7 +109,8 @@ def hear_draws(wb: Any, item_id: str, sentence: int, retakes: list[int] | None =
     import soundfile as sf
 
     for n in wanted:
-        audio, rate, _answer, _report, _ref = backend.speak(u["group"], spans, u["gaps"], corpus, retakes=None if n == "marked" else {k: n})
+        with real_voice(backend):          # draws are heard: the computed stand-in has nothing to hear
+            audio, rate, _answer, _report, _ref = backend.speak(u["group"], spans, u["gaps"], corpus, retakes=None if n == "marked" else {k: n})
         candidates.append((n, wav_bytes(audio, rate)))
         path = folder / f"{item_id}_s{k + 1}_r{n}.wav"
         sf.write(str(path), audio, int(rate))

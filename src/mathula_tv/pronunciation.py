@@ -810,8 +810,8 @@ def figure_spelling(number: str, decimals: str = "", percent: bool = False) -> s
         # the plain words: "forty-four point oh five percent" (the Azure-era "phoynt" and the long isiZulu unit "wamaphesenti" are gone)
         return words + ((" point " + " ".join("oh" if d == "0" else _digit_word(d) for d in decimals)) if decimals else "") + " percent"
     if decimals:
-        # "point" as the rules spell it from its dictionary sounds: plain "point" was mispronounced by the voice (human-reported)
-        words += "-phoynt-" + "-".join(_digit_word(d) for d in decimals)
+        # plain "point" for a voice that reads plain English numbers: the old "phoynt" (spelled for the Azure voice) is read "foint" by OmniVoice (heard: "eight foint one million", job cdcb5e0f 1:31)
+        words += ("-point-" if _PLAIN_ENGLISH_NUMBERS.get() else "-phoynt-") + "-".join(_digit_word(d) for d in decimals)
     return words + (_ZU_PERCENT_UNIT if percent else "")
 
 
@@ -986,6 +986,12 @@ def _zulu_class10_two_digit_cardinal(number: int) -> str:
     return value
 
 
+_ZU_SMALL_RAND = re.compile(
+    r"(?<![\w.,])R\s?(?P<number>[1-9][0-9]{0,2})(?![0-9]|[.,][0-9]|~|\s?(?:million|billion|trillion|thousand|[kmb]n?\b)|[  ][0-9]{3})",
+    re.IGNORECASE | re.UNICODE,
+)          # "u-R450", "engu-R50": said in English like every other amount, only where the words before talk about money (R21 and R101 are also roads)
+
+
 def _zulu_dynamic_currency_candidates(
     text: str,
     *,
@@ -1041,6 +1047,18 @@ def _zulu_dynamic_currency_candidates(
                 ),
             )
         )
+    for match in _ZU_SMALL_RAND.finditer(text):
+        if not _money_context(text, match.start()):
+            continue
+        value = int(match.group("number"))
+        candidates.append(
+            (
+                match.start(),
+                match.end(),
+                PronunciationEntry(display_text=match.group(0), spoken_text=match.group(0), tts_text=f"{_money_figure_words(value) if value >= 100 else _english_cardinal_word(value)} rand", language=language,
+                                   source="application_default", confidence=1.0, kind="currency", notes=("Application-controlled English reading of a small rand amount", "Approved/display digits remain immutable")),
+            )
+        )
     for match in _ZU_GROUPED_AMOUNT.finditer(text):
         comma = match.group("sep") == ","
         if match.group("sep") is None and not match.group("rand"):
@@ -1048,7 +1066,8 @@ def _zulu_dynamic_currency_candidates(
         if not comma and not match.group("rand") and match.group("tail") != "000":
             continue                                            # a bare space-grouped number is not necessarily a quantity
         lead, tail = int(match.group("lead")), int(match.group("tail"))
-        start, native = match.start(), (None if standard_reading("rand") else _native_amount_words(lead, tail))
+        money = bool(match.group("rand")) or _money_context(text, match.start())          # money is said in English (the user, 2026-12-23: "the zulu model pronounce english money well"); a count that is not money stays native
+        start, native = match.start(), (None if money or standard_reading("rand") else _native_amount_words(lead, tail))
         end = match.end()
         if _marked_english(text, end):
             native = None            # the agent asked for the shorter English reading of this figure

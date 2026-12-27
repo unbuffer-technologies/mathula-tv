@@ -32,7 +32,7 @@ import soundfile as sf
 
 from . import omnivoice_duration as od
 from .delivery import STRETCH_MARKER
-from . import abbreviations
+from . import abbreviations, natural_pace as npace, one_pace, spoken_english
 from . import reference_library
 
 CLIP_MIN_S = 3.0
@@ -139,6 +139,28 @@ def is_acronym(token: str) -> bool:
     return bare not in said_as_word_acronyms()
 
 
+def spoken_acronyms_in(text: str) -> list[str]:
+    """The words of a text that are acronyms said as words (Dirco, Saps, Eskom), as the text writes them, without their isiZulu prefix ("ne-Dirco": "Dirco")."""
+    from .pronunciation import said_as_word_acronyms
+
+    wanted = {token.casefold() for token in said_as_word_acronyms()}
+    found: list[str] = []
+    for word in str(text).split():
+        bare = re.sub(r"^\W+|\W+$", "", word).split("-")[-1]
+        if bare[:1].isupper() and bare.casefold() in wanted and bare not in found:
+            found.append(bare)
+    return found
+
+
+def tagged_only(primer: Mapping[str, Any] | None) -> bool:
+    """A primer with no audio of the speaker: its names are only drawn in their language and mixed in."""
+    return bool(primer) and all(snippet[1] is None for snippet in primer["snippets"])
+
+
+def has_tagged(primer: Mapping[str, Any] | None) -> bool:
+    return bool(primer) and any(snippet[1] is None for snippet in (primer.get("pool") or primer["snippets"]))
+
+
 def primer_names(primer: Mapping[str, Any]) -> list[str]:
     """Every name the speaker says in a sentence, however many a single primer could carry: the names that are cut out of a primed sentence and put in."""
     return list(primer.get("pool_names") or primer["names"])
@@ -169,23 +191,28 @@ PRIMER_GAP_S = 0.05          # the least silence between the copies (more reads 
 PRIMER_GAP_MAX_S = 0.6       # and the most
 CLIP_TARGET_S = 8.0          # a longer clip says more about the voice; 3-10 s is what the model asks for
 LENGTH_WEIGHT = 0.05          # the price of a second away from CLIP_TARGET_S in a clip's score (was 0.02, which a 3.6 s clip paid 0.09 for: nothing next to a pace or a hesitation term); a clip cut from the same passage repeats better the longer it is, up to the README's 10 s
+NOISE_CLEAN_DB = 24.0          # speech this far over the floor (reference_quality snr_db) costs a clip nothing: clips from clean recordings measured 24 to 35 dB, those cut from a noisy broadcast 16 to 19
+NOISE_WEIGHT = 0.02          # the price of each dB under it in a clip's score: a choice, not fitted (6 dB costs less than one pause), so noise settles between clips and does not outrank fluency
+NOISY_DB = 18.0          # under this the listener is told: between the clip the user heard noise in (16.6) and the one they picked as best (18.9); two clips only
 REFERENCE_RATE = 24000
 LEVEL_TARGET_DBFS = -24.0      # the speech level a reference clip or a name snippet is brought to when the source is quieter (work found a source 25 dB down: median word -46.5 dBFS, a name said at -50, and a syllable of it lost); a louder source is never turned down
 LEVEL_MAX_BOOST_DB = 26.0      # the most a source is turned up
 LEVEL_PEAK_LIMIT = 0.97        # no clip is turned up past this amplitude
-DEFAULT_NUM_STEP = 64         # refinement steps of every synthesis: the agent's measurements, its submissions, the render and the Studio (32 is the model's default; 64 gave the tightest draws and a slower reading of a rushed word, and one setting everywhere means the first measurement is the final audio)
+DEFAULT_NUM_STEP = 64         # refinement steps of every synthesis, one setting everywhere (user, 2026-12-26: "64 steps produce better quality, lets default to that"; 64 takes about twice the voice time of 32)
 SECONDS_PER_COPY = 20.0       # a copy of the voice service (one GPU) for each cluster's worth of speech (CLUSTER_MAX_S) of source audio, held for the length of a job (omnivoice_scale): a unit's spans are spoken side by side, one per copy
 MAX_COPIES = 4                # the service's own cap (--max-instances), well under the project's L4 quota
 COPIES_CAP = 2                # the copies that really come: every job since 2026-12-08 asked for 4 and got 2 (once 1) after the full 300 s of waiting, while the platform started and dropped a new instance every 20-40 s.  The cause is the project's Cloud Run MEMORY quota in europe-west1, 40 GiB (read 2026-12-19; the L4 quota is 10, the CPU quota 20 vCPU): a copy holds 16 GiB, so two fit and a third (48 GiB) does not.  Raise the memory quota to 64 GiB or more, then raise this (or OMNIVOICE_COPIES_CAP)
-PACE_CEILING = float(os.environ.get("OMNIVOICE_PACE_CEILING") or 5.8)          # syllables a second: a span the voice speaks faster than this is spoken again with its duration pinned to its syllables at this pace (2026-12-09: the speed setting made the voice sluggish; the pinned length stretches the model's own plan).  0 switches it off
-PACE_MIN_SYLLABLES = 8          # a shorter span is left as it is: its pace is not a measure
-PACE_OWN_ELASTICITY = 0.8          # first guess: a generation asked for 10% longer gives its sentence about 8% more; measured per request after the first draw (a long lead sentence takes most of a pin: job 379b79a7 u2 s3 asked +4 s, got +0.3 s)
-PACE_OWN_AIM = 0.985          # the length is asked for at 1.5% under the ceiling's pace: a pin lands within a few hundredths of a second either side (14 syllables asked at 5.8 came back 5.9)
-PACE_OWN_OVERSHOOT = 1.2          # a draw whose own words came out more than this much longer than asked is a failed draw (job 379b79a7 u2 s3: asked 5.6 s, third draw 9.7 s = 3.3 syllables a second)
-PACE_OWN_TOLERANCE = 0.99          # a sentence's own words must reach this much of the length the ceiling asks for (a sentence is not allowed to stay above 5.8: the span mean was lenient at 0.97)
+CLEAR_WORD_DB = 8.0          # a reference clip does not open on a word this much quieter than its other words: the voice starts every generation the way its clip starts (job 3f34bfbf: a slow, quiet "So" gave ~0.7 s of nothing in front of every sentence, out of a length that is fixed beforehand).  OFF (OMNIVOICE_CLEAR_OPENING=1 turns it on): leaving "So" out of clip and text did not remove that gap, and the rule leaves real words out of 28 of 45 clips of that job
+CLEAR_OPENING_MAX_WORDS = 3
+CLEAR_ONSET_DB = 10.0          # where the first word is heard to begin: 50 ms within this of the words' usual loud part (the transcript counts a pause before a word as part of the word)
+CLEAR_OPENING_LEAD_S = 0.12          # kept in front of that, so a soft first consonant (f, s, h) stays
+REPLY_WEIGHT_PER_S = 10.0     # text weight a second of a slow reference: how long a span comes out, estimated generously, to bound the size of one reply
+REQUEST_MAX_S = 240.0         # the most audio asked for in one request: Cloud Run refuses a reply over 32 MiB (500, "Response size was too large"), about 500 s of 16-bit 24 kHz audio in base64 (job 3f34bfbf, 2026-12-24: a 368 s unit drawn three times never came back)
+PACE_MIN_WEIGHT = 20          # a span of less weight than this is left as it is: its length says little
 PACE_TOLERANCE = 0.97          # a redraw that reaches this much of the target length is accepted
 DEFAULT_SPEED = 1.0           # the voice speaks at the pace of its reference clip, which is the speaker's own: no slowing, no stretching
 SENTENCE_END = re.compile(r"(?<=[.!?])\s+(?=[A-ZÀ-ɏ\"'(])")
+SPAN_END = re.compile(r"(?:(?<=[!?])|(?<=\.)(?<!\.\.\.))\s+(?=\S)|(?<=\.\.\.)\s+(?=[A-ZÀ-ɏ\"'(])")          # where to_spans cuts: after a sentence end whatever the case of the next word (lower_openers writes openers small; job 3f34bfbf unit 2 spoke three sentences as one); after an ellipsis (a hold) only before a capital
 MAX_SPAN_CHARS = 280          # about 15-20 s of speech: what one generation was judged to hold; a longer sentence is still one span
 MIN_SENTENCE_CHARS = 20       # a sentence shorter than this is spoken together with the next one
 SPAN_GAP_MS = 150
@@ -199,21 +226,7 @@ class Reference:
     start_s: float
     end_s: float
     speaker: str
-
-
-def syllables(text: str) -> int:
-    """A rough syllable count of a text, for pace: an acronym says its letters (W says three), any other word its groups of vowels."""
-    total = 0
-    for word in re.findall(r"[A-Za-z']+", str(text or "")):
-        if word.isupper() and len(word) <= 5:
-            total += len(word) + word.count("W") * 2
-            continue
-        low = word.lower()
-        groups = len(re.findall(r"[aeiouy]+", low))
-        if low.endswith("e") and groups > 1 and not low.endswith(("le", "ne", "se", "me")):
-            groups -= 1
-        total += max(groups, 1)
-    return total
+    opens_s: float = 0.0          # how much of the clip's start was left out so that it opens on a clear word (ReferenceBank._reference); start_s stays the clip's own name
 
 
 def stretch_audio(piece: np.ndarray, rate: int, factor: float) -> np.ndarray:
@@ -544,8 +557,28 @@ class ReferenceBank:
         enough to say something about the voice."""
         usual = self._pace.get(str(candidate["speaker"])) or self._pace.get("") or float(candidate["wps"])
         return (float(candidate["confidence"]) - self.PACE_WEIGHT * abs(float(candidate["wps"]) / usual - 1.0) - 0.3 * int(candidate["gaps"])
-                - LENGTH_WEIGHT * abs((candidate["end"] - candidate["start"]) - CLIP_TARGET_S) - self.HESITATION_WEIGHT * (1.0 - self._fluency(candidate)) - self._ending_cost(candidate)
+                - LENGTH_WEIGHT * abs((candidate["end"] - candidate["start"]) - CLIP_TARGET_S) - self.HESITATION_WEIGHT * (1.0 - self._fluency(candidate)) - self._ending_cost(candidate) - self._noise_cost(candidate)
+                - npace.STUTTER_COST * min(3, npace.stutters(candidate.get("text")))
                 + (self.LISTENER_WEIGHT * (int(candidate["good_reference"]) - 3) if candidate.get("good_reference") else 0.0))
+
+    def _noise_db(self, candidate: Mapping[str, Any]) -> float | None:
+        """How far the clip's speech is over its quietest moments, None when it cannot be measured."""
+        quality = self._quality(candidate)
+        value = quality.get("snr_db") if quality is not None else None
+        return None if value is None else float(value)
+
+    def _noise_cost(self, candidate: Mapping[str, Any]) -> float:
+        """What sound under the speech costs a clip: the voice clones it with the voice."""
+        snr = self._noise_db(candidate)
+        return 0.0 if snr is None else NOISE_WEIGHT * max(0.0, NOISE_CLEAN_DB - snr)
+
+    def noise_note(self, clip_start: float) -> str | None:
+        """A warning when the clip that starts at this second is noisy: no score can help a speaker whose every clip in the recording is."""
+        found = next((c for c in [*self._candidates, *self.external] if abs(float(c["start"]) - float(clip_start)) < 0.06), None)
+        snr = None if found is None else self._noise_db(found)
+        if snr is None or snr >= NOISY_DB:
+            return None
+        return f"the voice sample has sound under it (speech only {snr:.0f} dB over the floor): a clean clip of this speaker, from another recording if need be, would be better"
 
     ENDS_MID_SENTENCE_COST = 0.15          # a clip that stops in the middle of a sentence: the voice carries on from where it stopped ("...of", "...you")
     TRAILING_EXTENDER_COST = 0.4           # a clip that ends on a vague extender ("and stuff", "or something", "you know"): the voice puts it on the end of its own sentences (job 379b79a7)
@@ -916,7 +949,7 @@ class ReferenceBank:
                 best, best_score = (first, last), score
         return best
 
-    def primed(self, base: Reference, primer: Mapping[str, Any] | None, match_syllables: float = 0.0) -> Reference:
+    def primed(self, base: Reference, primer: Mapping[str, Any] | None, match_pace: float = 0.0) -> Reference:
         """The reference with the speaker's own names, each run repeated ``reps`` times, put in front of it (names first, then the fluent clip), and the transcript to match.
 
         The voice takes its pace from the whole reference: characters said per second.  Names cut from the source are said fast and tight, so a run of them made the voice speak 19% faster than the
@@ -929,24 +962,26 @@ class ReferenceBank:
             head = head.mean(axis=1)
         pieces: list[np.ndarray] = []
         texts: list[str] = []
-        clip_syllables = syllables(base.text) / max(base.seconds, 0.1)          # how many syllables a second the reference clip is spoken at
+        clip_weight = od.weight(base.text) / max(base.seconds, 0.1)          # the text weight a second the reference clip is spoken at
         for _ in range(int(primer["reps"])):
             for text, wav, _seconds in primer["snippets"]:
+                if wav is None:          # an acronym drawn in its language: nothing of the speaker's goes in front for it
+                    continue
                 piece, piece_rate = sf.read(io.BytesIO(wav), dtype="float32")
                 if piece_rate != rate:
                     return base
                 piece = piece.mean(axis=1) if piece.ndim > 1 else piece
-                if match_syllables > 1.0:          # a name said faster than the clip is spoken slows toward the clip's syllable speed (at most ``match_syllables`` times longer), pitch kept
-                    faster = (syllables(text) / max(len(piece) / rate, 0.05)) / max(clip_syllables, 0.1)
+                if match_pace > 1.0:          # a name said faster than the clip is spoken slows toward the clip's pace (at most ``match_pace`` times longer), pitch kept
+                    faster = (od.weight(text) / max(len(piece) / rate, 0.05)) / max(clip_weight, 0.1)
                     if faster > 1.15:
-                        piece = stretch_audio(piece, rate, min(faster, match_syllables))
+                        piece = stretch_audio(piece, rate, min(faster, match_pace))
                 pieces.append(piece)
                 texts.append(text)
         clip_pace = len(base.text) / max(base.seconds, 0.1)
         lacking = sum(len(t) + 1 for t in texts) / clip_pace - sum(len(x) for x in pieces) / rate
         gap = np.zeros(int(min(PRIMER_GAP_MAX_S, max(PRIMER_GAP_S, lacking / max(len(pieces), 1))) * rate), dtype=np.float32)
         audio = np.concatenate([part for piece in pieces for part in (piece, gap)] + [head])
-        return Reference(wav=wav_bytes(audio, rate), text=" ".join(texts + [base.text]), seconds=len(audio) / rate, start_s=base.start_s, end_s=base.end_s, speaker=base.speaker)
+        return Reference(wav=wav_bytes(audio, rate), text=" ".join(texts + [base.text]), seconds=len(audio) / rate, start_s=base.start_s, end_s=base.end_s, speaker=base.speaker, opens_s=base.opens_s)
 
     def ranked(self, speaker_id: str, start_ms: int, end_ms: int, per_unit: bool | None = None, first: float | None = None) -> list[dict[str, Any]]:
         """The clips to clone for a unit, best first.  The person talking in the unit's window is who is cloned (a merged label cannot give the wrong voice: the speaker of the best clip inside the window, else the
@@ -969,10 +1004,41 @@ class ReferenceBank:
             mine = [library] + mine
         middle = (start + end) / 2.0
         others = sorted((c for c in self._candidates if c["speaker"] != talking), key=lambda c: (abs((c["start"] + c["end"]) / 2.0 - middle) + (0.0 if c["speaker"] == speaker_id else 25.0), -self._score(c)))
+        if not (self.reference_per_unit if per_unit is None else per_unit):
+            mine = self._near_pace_first(mine, pinned)
         wanted = next((c for c in [*self._candidates, *self.external] if first is not None and abs(float(c["start"]) - float(first)) < 0.06), None)
         if wanted is not None:                                                     # the agent chose this clip for the unit's window (unit_references.json): it comes first, the rest follow in their order
             return [wanted] + [c for c in mine + others if c is not wanted]
         return mine + others
+
+    PACE_SCORE_MARGIN = 0.1          # a clip this much below the speaker's best one is still as good: among those, one near the professional's pace comes first
+
+    def clip_pace(self, c: Mapping[str, Any]) -> float | None:
+        """The points of text a second OmniVoice voices anything cloned from this clip at (voice_pace), None when it cannot be read."""
+        from . import voice_pace
+
+        key = f"{float(c['start']):.2f}-{float(c['end']):.2f}"
+        cache = self.__dict__.setdefault("_pace_cache", {})
+        if key not in cache:
+            try:
+                audio, rate = sf.read(io.BytesIO(self._clip(float(c["start"]), float(c["end"]))), dtype="float32")
+                cache[key] = voice_pace.clip_points_per_s(audio, rate, str(c["text"]))
+            except Exception:          # noqa: BLE001 - a clip that cannot be measured is ranked as before
+                cache[key] = None
+        return cache[key]
+
+    def _near_pace_first(self, mine: list[dict[str, Any]], pinned: float | None) -> list[dict[str, Any]]:
+        """Among a speaker's clips nearly as good as their best, those within voice_pace.NEAR of the target pace come first (best first); the listener's pinned clip stays ahead of all."""
+        from . import voice_pace
+
+        goal = voice_pace.NEWS_POINTS_PER_S if voice_pace.target() else 0.0
+        held = [c for c in mine if pinned is not None and abs(float(c["start"]) - pinned) < 0.06]
+        rest = [c for c in mine if c not in held]
+        if not goal or not rest:
+            return mine
+        floor = self._score(rest[0]) - self.PACE_SCORE_MARGIN
+        near = [c for c in rest if self._score(c) >= floor and (pace := self.clip_pace(c)) and abs(pace / goal - 1.0) <= voice_pace.NEAR]
+        return held + near + [c for c in rest if c not in near]
 
     def _quality(self, c: Mapping[str, Any]) -> dict[str, Any] | None:
         """The measures of a candidate clip (reference_quality.measure: pauses, steadiness, noise, clipping, and the forced aligner's fidelity: how well it hears the clip's own transcript), kept on disk
@@ -1047,7 +1113,7 @@ class ReferenceBank:
     def _rank_key(self, speaker_id: str, c: Mapping[str, Any]) -> tuple[Any, ...]:
         """How a speaker's clips are put in order (smallest first): the clip the listener chose, then _score (best first): clearly transcribed, FLUENT, at the speaker's usual pace, a good length, and ending where a
         sentence ends.  The voice copies its reference's pace AND its pauses AND the way it ends.  Until 2026-12-09 a speaker whose best clip was quick (over 12 letters a second) was cloned from their SLOWEST clip, so
-        that the dub would not rush; the pace ceiling (PACE_CEILING: a span faster than it is spoken again with its duration pinned) does that now, and the slowest clip is the hesitant one (job 379b79a7: the
+        that the dub would not rush; the choice of a clip near the professional's pace does that now, and the slowest clip is the hesitant one (job 379b79a7: the
         speaker's slowest, 8.9 letters a second, a stalling clip ending 'and stuff', was the reference, and the dub stalled mid-sentence and said 'stuff' at the end of sentences).  Nothing is dropped."""
         chosen = self.reference_overrides.get(speaker_id)
         if chosen is not None and abs(float(c["start"]) - chosen) < 0.06:
@@ -1132,24 +1198,66 @@ class ReferenceBank:
         new_end = quietest(end - inward, min(next_start, end + 0.15), end)                 # are the quietest points of it ("details", 0.34 s: cut to 0.18 s without its d and its s)
         return (new_start, new_end) if new_end - new_start <= CLIP_MAX_S + 0.3 else (start, end)
 
+    def clear_opening(self, chosen: Mapping[str, Any]) -> tuple[float | None, str]:
+        """(the second the clip's first clear word begins, the clip's text from that word), or (None, the text as it is): a clip that opens on a quiet, drawled word ("So,") or on noise starts at the first word
+        spoken at the level of the others.  Nothing is done when the clip's words cannot be matched to its text one for one, or when too little would be left."""
+        text = str(chosen["text"])
+        if (os.environ.get("OMNIVOICE_CLEAR_OPENING") or "").strip().lower() not in {"1", "true", "yes", "on"} or chosen.get("external"):
+            return None, text
+        start, end = float(chosen["start"]), float(chosen["end"])
+        words = [w for w in self.words if start - 0.02 <= float(w.get("start") or 0.0) and float(w.get("end") or 0.0) <= end + 0.02
+                 and self.speaker_of_raw.get(str(w.get("raw_speaker")), str(w.get("raw_speaker"))) == chosen.get("speaker")]
+        tokens = text.split()
+        if len(words) != len(tokens) or len(words) < 4:
+            return None, text
+        try:
+            db = self._levels()          # one level for every 10 ms of the source
+
+            def loud(word: Mapping[str, Any]) -> float:
+                first = int(float(word["start"]) * 100)
+                frames = np.sort(np.asarray(db[first: max(int(float(word["end"]) * 100), first + 1)]))
+                return float(frames[-max(1, len(frames) // 3):].mean())          # its loudest third: a pause counted into the word does not make it a quiet word
+
+            strengths = [loud(w) for w in words]
+            usual = float(np.median(strengths))
+            skip = 0
+            while skip < CLEAR_OPENING_MAX_WORDS and skip < len(words) - 3 and strengths[skip] < usual - CLEAR_WORD_DB:
+                skip += 1
+            first = int(float(words[skip]["start"]) * 100)
+            last = max(int(float(words[skip]["end"]) * 100), first + 5)
+            onset = next((i for i in range(first, last - 4) if np.all(np.asarray(db[i: i + 5]) >= usual - CLEAR_ONSET_DB)), first) / 100.0
+        except Exception:                      # noqa: BLE001 - no audio to judge by: the clip stays as it is
+            return None, text
+        opens = onset - CLEAR_OPENING_LEAD_S
+        if skip:
+            opens = max(opens, float(words[skip]["start"]) - 0.06)          # nothing of the word left out comes along
+        if opens - start <= 0.1 or end - opens < CLIP_MIN_S:
+            return None, text
+        kept = " ".join(tokens[skip:])
+        return opens, kept[:1].upper() + kept[1:]
+
+    def _reference(self, chosen: Mapping[str, Any], start: float, end: float) -> Reference:
+        """The clip ``start``-``end`` of a candidate as the voice is given it: opening on a clear word (clear_opening)."""
+        opens, text = self.clear_opening(chosen)
+        opens = start if opens is None else max(start, opens)
+        return Reference(wav=self._clip(opens, end), text=text, seconds=end - opens, start_s=start, end_s=end, speaker=chosen["speaker"], opens_s=round(opens - start, 2))
+
     def as_reference(self, chosen: Mapping[str, Any]) -> Reference:
         if chosen.get("external"):                                                  # cut and snapped when it was fetched, from another recording: its times are not times of this job's audio
             return Reference(wav=self._clip(chosen["start"], chosen["end"]), text=chosen["text"], seconds=float(chosen["end"]) - float(chosen["start"]), start_s=float(chosen["start"]), end_s=float(chosen["end"]), speaker=chosen["speaker"])
         start, end = self.snap(chosen["start"], chosen["end"], float(chosen.get("prev_end", chosen["start"] - 0.3)), float(chosen.get("next_start", chosen["end"] + 0.3)))
-        return Reference(wav=self._clip(start, end), text=chosen["text"], seconds=end - start, start_s=start, end_s=end, speaker=chosen["speaker"])
+        return self._reference(chosen, start, end)
 
     def pick(self, speaker_id: str, start_ms: int, end_ms: int) -> Reference:
         chosen = self.choose(speaker_id, start_ms, end_ms)
-        return Reference(wav=self._clip(chosen["start"], chosen["end"]), text=chosen["text"], seconds=chosen["end"] - chosen["start"],
-                         start_s=chosen["start"], end_s=chosen["end"], speaker=chosen["speaker"])
+        return self._reference(chosen, chosen["start"], chosen["end"])
 
     def reference_at(self, clip_start: float) -> Reference:
         """The clip that starts at this second, one of the job's own or one fetched from another recording of the speaker (the way ``pick`` makes it), else LookupError."""
         found = next((c for c in [*self._candidates, *self.external] if abs(float(c["start"]) - float(clip_start)) < 0.06), None)
         if found is None:
             raise LookupError(f"no reference clip starts at {clip_start}")
-        return Reference(wav=self._clip(found["start"], found["end"]), text=found["text"], seconds=found["end"] - found["start"],
-                         start_s=found["start"], end_s=found["end"], speaker=found["speaker"])
+        return self._reference(found, found["start"], found["end"])
 
     def speech_gain_db(self) -> float:
         """How many dB the source's speech is turned up in every reference clip and name snippet: the gap from the median level of its words to LEVEL_TARGET_DBFS, none when the source is within 3 dB of it or louder, never more
@@ -1362,6 +1470,13 @@ def _lead_words_ok(word_times: Any, lead: str) -> bool:
     return any(word_times[:n_lead]) and any(word_times[n_lead:])
 
 
+def _reply_seconds(ask: Mapping[str, Any]) -> list[float]:
+    """About how many seconds of audio each span of a request comes out as, generously: what bounds the size of the service's reply."""
+    pinned = list(ask.get("durations_s") or [])
+    speed = float(ask.get("speed") or 1.0)
+    return [float(pinned[i]) if i < len(pinned) and pinned[i] else od.weight(str(text)) / REPLY_WEIGHT_PER_S / speed for i, text in enumerate(ask["spans"])]
+
+
 class OmniVoiceClient:
     """The Cloud Run service's ``/v1/synthesize``.  Authenticates as a Google service account (``GOOGLE_APPLICATION_CREDENTIALS``) with an ID token for the service
     URL; ``OMNIVOICE_ID_TOKEN`` or a signed-in gcloud also work, for a developer's PC."""
@@ -1381,8 +1496,7 @@ class OmniVoiceClient:
         self._slots: Any = None
         self.default_generation: dict[str, float] = {"num_step": DEFAULT_NUM_STEP}          # decoding settings of every request unless the caller sets its own
         self._token: tuple[str, float] | None = None
-        self.pace_ceiling = PACE_CEILING         # see PACE_CEILING
-        self.pace_parts: dict[str, tuple[str | None, str | None]] = {}          # generation text -> (the lead sentence spoken in front of it, what follows it): speak() fills it, _paced reads it to hold the sentence ITSELF to the ceiling
+        self.estimator = False          # True: nothing is voiced, every request is computed from its text (voice_estimator) - the writer's checks (dub_workbench.check_voice)
         self.pace_log: list[dict[str, Any]] = []          # every span that was spoken again to hold the ceiling: its text, the natural and the target length, what the pinned draws gave
 
     def _id_token(self, url: str | None = None) -> str:
@@ -1412,11 +1526,13 @@ class OmniVoiceClient:
         self._tokens[url] = (token, time.time() + 40 * 60)
         return token
 
-    def warm(self, copies: int = 1, *, hold_s: float = 0.0, patience_s: float = 240.0, progress: Callable[[str], None] | None = None) -> list[str]:
+    def warm(self, copies: int = 1, *, hold_s: float = 0.0, patience_s: float = 240.0, progress: Callable[[str], None] | None = None,
+             heard: Callable[[str], None] | None = None, enough: Callable[[], bool] | None = None) -> list[str]:
         """Wake the voice before the work starts: ``copies`` requests to ``/v1/warm`` (no GPU), answered by a loaded copy, and the ids of the copies that answered.  A copy that is not running
         takes a minute or more to start and the call waits for it (up to ``patience_s``), so the first measurement of a job does not pay for the cold start.  This does NOT make Cloud Run run
         several copies: requests wait for a busy copy rather than start a new one (measured 2026-11-24: four holds of 30 s were answered one after another by one copy for four minutes), and a
-        new copy only starts once real work keeps the first one busy for a minute or two."""
+        new copy only starts once real work keeps the first one busy for a minute or two.
+        ``heard`` is told each copy as it answers; ``enough`` ends the wait before every request has (the others are left to answer on their own)."""
         import threading
 
         copies = max(1, min(int(copies), MAX_COPIES))
@@ -1430,41 +1546,45 @@ class OmniVoiceClient:
                 from .dub_agent import post_with_retry
 
                 answer = post_with_retry(f"{self.url}/v1/warm", headers, {"hold_s": hold_s}, timeout=hold_s + patience_s, retries=1, sleep=self.sleep)
+                instance = str(answer.get("instance") or "")
                 with lock:
-                    seen.add(str(answer.get("instance") or ""))
+                    seen.add(instance)
+                    if heard is not None and instance:
+                        heard(instance)
             except Exception:          # noqa: BLE001 - warming is an optimisation: a failed ask is just a copy that did not answer
                 pass
 
-        threads = [threading.Thread(target=ask) for _ in range(copies)]
+        threads = [threading.Thread(target=ask, daemon=True) for _ in range(copies)]
         for t in threads:
             t.start()
         for t in threads:
-            t.join()
+            while t.is_alive() and not (enough is not None and enough()):
+                t.join(0.2)
+        with lock:
+            seen = set(seen)
         seen.discard("")
         if progress:
             progress(f"[voice] {len(seen)} copy of the voice answered after {time.time() - started:.0f} s" if len(seen) == 1 else f"[voice] {len(seen)} copies of the voice answered after {time.time() - started:.0f} s")
         return sorted(seen)
 
     def synthesize(self, **ask: Any) -> dict[str, Any]:
-        """The service's reply for these spans (``_synthesize_plain``), with every span that runs faster than the pace ceiling spoken again at its relative duration (``_paced``)."""
-        stretch = float(ask.pop("stretch", 1.0) or 1.0)          # the unit's ~stretchN as a factor (unit_stretch)
-        ceiling = 0.0 if ask.pop("ceiling_off", False) else self.pace_ceiling          # a speaker with a percentage of their own is held by that percentage, not by the global ceiling
+        """The service's reply for these spans (``_synthesize_plain``), with a stretched or compressed unit's spans spoken again at that length (``_stretched``)."""
+        stretch = float(ask.pop("stretch", 1.0) or 1.0)          # the unit's ~stretchN, or its speaker's percentage, as a factor (unit_stretch)
         reply = self._synthesize_plain(**ask)
         mark = len(self.pace_log)
-        if not ceiling and stretch == 1.0:
-            self._trace_pace(ask, stretch, ceiling, reply, reply, mark)
+        if stretch == 1.0:
+            self._trace_pace(ask, stretch, reply, reply, mark)
             return reply
         try:
-            out = self._paced(reply, ask, stretch, ceiling)
-        except Exception as exc:             # noqa: BLE001 - holding the pace is an improvement: whatever goes wrong in it, the draw as the voice made it stands (and the log says it did)
+            out = self._stretched(reply, ask, stretch)
+        except Exception as exc:             # noqa: BLE001 - the draw as the voice made it stands (and the log says it did)
             self.pace_log.append({"error": f"{type(exc).__name__}: {str(exc)[:160]}"})
             out = reply
-        self._trace_pace(ask, stretch, ceiling, reply, out, mark)
+        self._trace_pace(ask, stretch, reply, out, mark)
         return out
 
-    def _trace_pace(self, ask: Mapping[str, Any], stretch: float, ceiling: float, before: Mapping[str, Any], after: Mapping[str, Any], mark: int) -> None:
-        """OMNIVOICE_PACE_TRACE=<file>: one JSON line per request to the voice with what the pace step saw and did for each span (the stretch and ceiling it was given, each span's draw and what it came to), so a unit that is not at
-        the speaker's percentage can be explained.  Off unless the variable is set; never a reason a request fails."""
+    def _trace_pace(self, ask: Mapping[str, Any], stretch: float, before: Mapping[str, Any], after: Mapping[str, Any], mark: int) -> None:
+        """OMNIVOICE_PACE_TRACE=<file>: one JSON line per request to the voice with each span's draw and what it came to.  Off unless the variable is set; never a reason a request fails."""
         import os
 
         path = os.environ.get("OMNIVOICE_PACE_TRACE")
@@ -1477,94 +1597,25 @@ class OmniVoiceClient:
             pinned = list(ask.get("durations_s") or [])
             first, rate = oc.split_reply(before)
             last, rate_after = oc.split_reply(after)
-            rows = [{"text": str(t)[:48], "syllables": syllables(t), "pinned_s": (pinned[i] if i < len(pinned) else None), "draw_s": round(len(first[i]) / rate - od.EDGE_PAD_S, 2) if i < len(first) else None,
+            rows = [{"text": str(t)[:48], "weight": od.weight(str(t)), "pinned_s": (pinned[i] if i < len(pinned) else None), "draw_s": round(len(first[i]) / rate - od.EDGE_PAD_S, 2) if i < len(first) else None,
                      "now_s": round(len(last[i]) / rate_after - od.EDGE_PAD_S, 2) if i < len(last) else None} for i, t in enumerate(spans)]
             with open(path, "a", encoding="utf-8") as handle:
-                handle.write(json.dumps({"stretch": stretch, "ceiling": ceiling, "spans": rows, "pace_log": self.pace_log[mark:]}, ensure_ascii=False) + "\n")
+                handle.write(json.dumps({"stretch": stretch, "spans": rows, "pace_log": self.pace_log[mark:]}, ensure_ascii=False) + "\n")
         except Exception:                      # noqa: BLE001 - a trace is a help
             pass
 
-    @staticmethod
-    def _between_sentences_s(reply: Mapping[str, Any], index: int, count: int, text: str = "") -> float:
-        """The silence the voice left between the sentences of one span (from the word times of its draw), 0.0 when the reply has none: a span's average pace includes it, a sentence's pace does not (2026-12-09: sentences
-        ran at 6.3 syllables a second inside spans held to 5.8 on average).  The reply's words are the aligner's (start, end, no text): they are paired with the span's own words, in order, when the counts agree."""
-        try:
-            from . import speech_density as sd
-
-            words = reply.get("words")
-            if not isinstance(words, list) or len(words) != count or not isinstance(words[index], list):
-                return 0.0
-            timed = words[index]
-            tokens = str(text).split()
-            if tokens and len(tokens) == len(timed) and all(isinstance(w, Mapping) for w in timed):
-                timed = [{"text": t, "start": w.get("start", w.get("start_s")), "end": w.get("end", w.get("end_s"))} for t, w in zip(tokens, timed)]
-            rows = sd.sentence_rates(timed)
-            if len(rows) < 2:
-                return 0.0
-            return max(0.0, (rows[-1]["end_s"] - rows[0]["start_s"]) - sum(r["seconds"] for r in rows))
-        except Exception:                                                  # noqa: BLE001 - a refinement of the ceiling: without it the span's mean stands
-            return 0.0
-
-    def _own_pace(self, reply: Mapping[str, Any], index: int, count: int, text: str) -> tuple[float, int, float] | None:
-        """The span's OWN words inside a generation that also carries a lead sentence in front and a follow word after (speak() registers them in ``pace_parts``): (seconds from its first word to its last,
-        its syllables, the silence between its sentences), or None when the word times cannot be paired with the text.  2026-12-10 (job 379b79a7 u2): the ceiling was held on lead + sentence together, and a
-        short slow lead pulled the average to 5.8 while the sentence itself ran 7.5; it is the sentence that has to be at the ceiling."""
-        try:
-            from . import speech_density as sd
-
-            lead, follow = self.pace_parts.get(text, (None, None))
-            words = reply.get("words")
-            if not isinstance(words, list) or len(words) != count or not isinstance(words[index], list):
-                return None
-            tokens, timed = str(text).split(), words[index]
-            if len(tokens) != len(timed) or not all(isinstance(w, Mapping) for w in timed):
-                return None
-            first = len(lead.split()) if lead else 0
-            last = len(tokens) - (len(str(follow).split()) if follow else 0)
-            if last - first < 1:
-                return None
-            own = [{"text": tok, "start": w.get("start", w.get("start_s")), "end": w.get("end", w.get("end_s"))} for tok, w in zip(tokens[first:last], timed[first:last])]
-            rows = sd.sentence_rates(own)
-            if not rows:
-                return None
-            seconds = rows[-1]["end_s"] - rows[0]["start_s"]
-            return seconds, sum(int(r["syllables"]) for r in rows), max(0.0, seconds - sum(r["seconds"] for r in rows))
-        except Exception:                                                  # noqa: BLE001 - a refinement: without it the whole generation's mean stands
-            return None
-
-    def _paced(self, reply: dict[str, Any], ask: Mapping[str, Any], stretch: float = 1.0, ceiling: float | None = None) -> dict[str, Any]:
-        """A span the voice said faster than ``pace_ceiling`` syllables a second is drawn again with its duration pinned to its syllables at that pace (relative duration: the length asked for is the length the
-        pace needs, not a multiple of the draw, and the voice keeps its own speed).  The pin does not answer one to one (x1.41 gave +28% on one reference, +40% on another), so a draw that falls short is
-        asked once more with the pin scaled by what it missed; the draw nearer the target is kept.  A span with a duration of its own (the pinned stretches) and a short span are left alone.
-        ``stretch`` (the unit's ~stretchN, 1.0 = none) asks for a span that is under the ceiling to be spoken that much longer by the same pin: the agent's tool for a unit a little short of its window."""
+    def _stretched(self, reply: dict[str, Any], ask: Mapping[str, Any], stretch: float) -> dict[str, Any]:
+        """Each span of a stretched (or compressed) unit drawn again with its duration pinned to the length asked for.  The pin does not answer one to one (x1.41 gave +28% on one reference, +40% on another),
+        so a draw that falls short is asked once more with the pin scaled by what it missed; the draw nearer the target is kept.  A span with a duration of its own and a very short one are left alone."""
         from . import omnivoice_cache as oc
 
-        ceiling = self.pace_ceiling if ceiling is None else ceiling
         spans = list(ask["spans"])
         pinned = list(ask.get("durations_s") or [])
         parts, rate = oc.split_reply(reply)
         if len(parts) != len(spans):
             return reply
-        todo: dict[int, float] = {}
-        own_goal: dict[int, tuple[float, float]] = {}          # span -> (the seconds its own words need at the ceiling, the seconds they had): the generation is lengthened by the difference
-        for index, text in enumerate(spans):
-            if (index < len(pinned) and pinned[index]) or syllables(text) < PACE_MIN_SYLLABLES:
-                continue
-            speech = len(parts[index]) / rate - od.EDGE_PAD_S
-            own = self._own_pace(reply, index, len(spans), text) if ceiling else None
-            if own is not None:
-                need = own[1] / (ceiling * PACE_OWN_AIM) + own[2]
-                if own[0] < (own[1] / ceiling + own[2]) * 0.995:          # the sentence is above the ceiling: pin it to the aimed length (a sentence already under the ceiling is left as it is)
-                    todo[index] = speech * (need / max(own[0], 0.1)) ** (1.0 / PACE_OWN_ELASTICITY)          # the generation is asked for as many times longer as the sentence's own words need to be (the model spreads a pin over lead, sentence and follow alike)
-                    own_goal[index] = (need, own[0])
-                    continue
-                target = 0.0
-            else:
-                target = syllables(text) / ceiling + self._between_sentences_s(reply, index, len(spans), text) if ceiling else 0.0          # the sentences' own speech is held to the ceiling; the silence between them is not counted against it
-            if own is None and ceiling and speech < target * PACE_TOLERANCE:
-                todo[index] = target
-            elif stretch != 1.0 and (not ceiling or syllables(text) / max(speech, 0.1) < ceiling):          # under the ceiling already: the agent's stretch or compress
-                todo[index] = max(speech * stretch, syllables(text) / ceiling) if (stretch < 1.0 and ceiling) else speech * stretch          # a compress never lifts the pace past the ceiling
+        todo = {index: (len(parts[index]) / rate - od.EDGE_PAD_S) * stretch for index, text in enumerate(spans)
+                if not (index < len(pinned) and pinned[index]) and od.weight(str(text)) >= PACE_MIN_WEIGHT}
         if not todo:
             return reply
         align = bool(ask.get("align"))
@@ -1573,46 +1624,45 @@ class OmniVoiceClient:
             return reply
         seeds, languages = list(ask.get("seeds") or []), list(ask.get("languages") or [])
         new_parts, gpu = list(parts), float(reply.get("gpu_s") or 0.0)
+        pins = {index: target + od.EDGE_PAD_S for index, target in todo.items()}
+        bests: dict[int, tuple[float, Any, Any]] = {}
+        tries: dict[int, list[dict[str, float]]] = {index: [] for index in todo}
+        open_ = list(todo)
+        for _attempt in range(2):          # every span still short of its length in ONE request a round: one request a span made a 6-minute unit's finish take an hour (job 3f34bfbf, 2026-12-24)
+            if not open_:
+                break
+            one = self._synthesize_plain(spans=[spans[i] for i in open_], gaps_ms=[0] * (len(open_) - 1), reference=ask["reference"], durations_s=[round(pins[i], 3) for i in open_], speed=ask.get("speed", 1.0),
+                                         lora=ask.get("lora", True), align=align, languages=[languages[i] if i < len(languages) else None for i in open_] if languages else None, generation=ask.get("generation"),
+                                         seeds=[seeds[i] if i < len(seeds) else None for i in open_] if seeds else None)
+            got_parts, got_rate = oc.split_reply(one)
+            got_words = one.get("words") if isinstance(one.get("words"), list) else None
+            if got_rate != rate or len(got_parts) != len(open_) or (align and (got_words is None or len(got_words) != len(open_))):
+                break
+            gpu += float(one.get("gpu_s") or 0.0)
+            still = []
+            for k, index in enumerate(open_):
+                if align and not got_words[k]:
+                    continue
+                target, natural = todo[index], len(parts[index]) / rate
+                shorter = target < natural - od.EDGE_PAD_S                    # a compress: the pin is below the draw, and a draw within the tolerance on either side is enough
+                got = len(got_parts[k]) / rate - od.EDGE_PAD_S
+                tries[index].append({"pin_s": round(pins[index], 2), "got_s": round(got, 2)})
+                if index not in bests or abs(got - target) < abs(bests[index][0] - target):
+                    bests[index] = (got, got_parts[k], got_words[k] if align else None)
+                if got <= 0 or (target * PACE_TOLERANCE <= got <= target / PACE_TOLERANCE if shorter else got >= target * PACE_TOLERANCE):
+                    continue
+                pins[index] = min(max(pins[index] * target / got, 0.5 * natural), 2.2 * natural)
+                still.append(index)
+            open_ = still
         for index, target in todo.items():
             natural = len(parts[index]) / rate
-            shorter = target < natural - od.EDGE_PAD_S                    # a compress: the pin is below the draw, and a draw within the tolerance on either side is enough
-            pin, best, tries, best_score = target + od.EDGE_PAD_S, None, [], None
-            goal = own_goal.get(index)
-            seen_gen, seen_own, elastic = natural - od.EDGE_PAD_S, (goal[1] if goal else 0.0), PACE_OWN_ELASTICITY
-            for _attempt in range(3 if goal is not None else 2):          # a sentence held by its own words gets a third draw: the pin's answer is learned from the first two
-                one = self._synthesize_plain(spans=[spans[index]], gaps_ms=[], reference=ask["reference"], durations_s=[round(pin, 3)], speed=ask.get("speed", 1.0), lora=ask.get("lora", True), align=align,
-                                             languages=[languages[index]] if index < len(languages) else None, generation=ask.get("generation"), seeds=[seeds[index]] if index < len(seeds) else None)
-                got_parts, got_rate = oc.split_reply(one)
-                if got_rate != rate or len(got_parts) != 1 or (align and not (isinstance(one.get("words"), list) and one["words"])):
-                    break
-                got = len(got_parts[0]) / rate - od.EDGE_PAD_S
-                tries.append({"pin_s": round(pin, 2), "got_s": round(got, 2)})
-                gpu += float(one.get("gpu_s") or 0.0)
-                if goal is not None:
-                    mine = self._own_pace(one, 0, 1, spans[index])
-                    if mine is not None:
-                        tries[-1]["own_s"] = round(mine[0], 2)
-                        score = (not goal[0] * PACE_OWN_TOLERANCE <= mine[0] <= goal[0] * PACE_OWN_OVERSHOOT, abs(mine[0] - goal[0]))          # a draw that reaches the ceiling beats one that stays above it; then the nearer
-                        if best is None or score < best_score:
-                            best, best_score = (got, got_parts[0], one["words"][0] if align else None), score
-                        if goal[0] * PACE_OWN_TOLERANCE <= mine[0] <= goal[0] * PACE_OWN_OVERSHOOT or got <= 0:
-                            break
-                        if got > seen_gen * 1.02 and mine[0] > seen_own > 0:
-                            elastic = min(max(math.log(mine[0] / seen_own) / math.log(got / seen_gen), 0.3), 1.5)          # how much of the extra length reached the sentence
-                        seen_gen, seen_own = got, mine[0]
-                        pin = min(max(got * (goal[0] / max(mine[0], 0.1)) ** (1.0 / elastic) + od.EDGE_PAD_S, 0.5 * natural), 2.5 * natural)
-                        continue
-                if best is None or abs(got - target) < abs(best[0] - target):
-                    best = (got, got_parts[0], one["words"][0] if align else None)
-                if got <= 0 or (target * PACE_TOLERANCE <= got <= target / PACE_TOLERANCE if shorter else got >= target * PACE_TOLERANCE):
-                    break
-                pin = min(max(pin * target / got, 0.5 * natural), 2.2 * natural)
+            best = bests.get(index)
             was = len(parts[index]) / rate - od.EDGE_PAD_S
-            if best is not None and ((best_score is not None and best_score < (goal[1] < goal[0] * PACE_OWN_TOLERANCE, abs(goal[1] - goal[0]))) if goal is not None and best_score is not None else abs(best[0] - target) < abs(was - target)):          # kept only when nearer the target than the draw it replaces
+            if best is not None and abs(best[0] - target) < abs(was - target):          # kept only when nearer the target than the draw it replaces
                 new_parts[index] = best[1]
                 if words is not None:
                     words[index] = best[2]
-            self.pace_log.append({"text": spans[index][:60], "natural_s": round(natural - od.EDGE_PAD_S, 2), "target_s": round(target, 2), **({"own_need_s": round(goal[0], 2), "own_was_s": round(goal[1], 2)} if goal else {}), "tries": tries, "kept_s": round(len(new_parts[index]) / rate - od.EDGE_PAD_S, 2)})
+            self.pace_log.append({"text": spans[index][:60], "natural_s": round(natural - od.EDGE_PAD_S, 2), "target_s": round(target, 2), "tries": tries[index], "kept_s": round(len(new_parts[index]) / rate - od.EDGE_PAD_S, 2)})
         made = oc.assemble(new_parts, rate, [int(g) for g in ask["gaps_ms"]][: len(spans) - 1], words, gpu)
         return {**reply, **made}
 
@@ -1621,6 +1671,10 @@ class OmniVoiceClient:
                           generation: Mapping[str, float] | None = None, seeds: Sequence[int | None] | None = None) -> dict[str, Any]:
         """The service's reply for these spans, where a span that was said before (same text, reference, settings and seed) is taken from the cache and only the others are asked for (omnivoice_cache)."""
         ask = dict(spans=spans, gaps_ms=gaps_ms, reference=reference, durations_s=durations_s, speed=speed, lora=lora, align=align, languages=languages, generation=generation, seeds=seeds)
+        if self.estimator and reference is not None:          # computed, and never cached: the cache holds what the voice said
+            from . import voice_estimator
+
+            return voice_estimator.reply(**ask)
         cache = self.cache
         spans = list(spans)
         if cache is None or not spans or not seeds or any(not str(x).strip() for x in spans):
@@ -1713,25 +1767,29 @@ class OmniVoiceClient:
             time.sleep(0.05)
 
     def _dispatch(self, **ask: Any) -> dict[str, Any]:
-        if self.parallel > 1 and len(list(ask["spans"])) > 1:
+        if len(list(ask["spans"])) > 1 and (self.parallel > 1 or sum(_reply_seconds(ask)) > REQUEST_MAX_S):
             return self._remote_parallel(**ask)
         return self._remote(**ask)
 
     def _remote_parallel(self, **ask: Any) -> dict[str, Any]:
         """The spans of a request spoken side by side: each copy of the voice takes a share (the longest spans first into the lightest share), and the replies are put together as one service reply, in the
-        order of the spans, with the gaps between them.  A span is generated on its own with its own seed, so where it is spoken changes nothing about it."""
+        order of the spans, with the gaps between them.  A span is generated on its own with its own seed, so where it is spoken changes nothing about it.  A request of more audio than one reply can carry
+        (REQUEST_MAX_S) is cut into more shares, taken in turn when there are fewer copies than shares."""
+        import math
         from concurrent.futures import ThreadPoolExecutor
 
         from . import omnivoice_cache as oc
 
         spans = list(ask["spans"])
         count = len(spans)
-        shares: list[list[int]] = [[] for _ in range(min(self.parallel, count))]
-        loads = [0] * len(shares)
-        for i in sorted(range(count), key=lambda i: -len(spans[i])):
+        seconds = _reply_seconds(ask)
+        copies = max(1, self.parallel)
+        shares: list[list[int]] = [[] for _ in range(min(count, max(min(copies, count), math.ceil(sum(seconds) / REQUEST_MAX_S))))]
+        loads = [0.0] * len(shares)
+        for i in sorted(range(count), key=lambda i: -seconds[i]):
             lightest = loads.index(min(loads))
             shares[lightest].append(i)
-            loads[lightest] += len(spans[i]) + 40
+            loads[lightest] += seconds[i] + 1.0
         shares = [sorted(share) for share in shares if share]
 
         def fill(sequence: Any) -> list[Any]:
@@ -1744,7 +1802,7 @@ class OmniVoiceClient:
                                 speed=ask["speed"], lora=ask["lora"], align=ask["align"], languages=[languages[i] for i in share] if ask["languages"] else None, generation=ask["generation"],
                                 seeds=[seeds[i] for i in share] if ask["seeds"] else None)
 
-        with ThreadPoolExecutor(max_workers=len(shares)) as pool:
+        with ThreadPoolExecutor(max_workers=min(len(shares), copies)) as pool:
             replies = list(pool.map(one, shares))
         parts: dict[int, Any] = {}
         words: dict[int, Any] = {}
@@ -1817,6 +1875,9 @@ class OmniVoiceClient:
                 give_back()
 
 
+WARM_QUIET_S = 60.0          # after the first copy answers, how long without a new one before the job goes on with those it has
+
+
 def copies_for(source_seconds: float) -> int:
     """How many copies of the voice a clip of this much source audio should have running: one for each three minutes, between one and COPIES_CAP (two: all the project's GPU quota gives).  Several units are measured side by side and each takes
     seconds to minutes, so a long clip is worth more GPUs and a short one is not."""
@@ -1875,15 +1936,24 @@ def warm_voice(source_seconds: float, *, progress: Callable[[str], None] = print
     def wake(service_url: str, share: int) -> None:
         client = OmniVoiceClient(service_url)
         mine: set[str] = set()
+        newest = [0.0]
+
+        def heard(instance: str) -> None:
+            if instance not in mine:
+                mine.add(instance)
+                newest[0] = time.time()
+
+        def enough() -> bool:          # every copy, or no new one for WARM_QUIET_S after the first: one that does not come is not waited for (job 65015389: 300 s for a fourth that never did)
+            return len(mine) >= share or time.time() - started > patience_s or (bool(mine) and time.time() - newest[0] >= WARM_QUIET_S)
+
         while True:
-            answered = client.warm(share, hold_s=4.0 if share > 1 else 0.0, patience_s=patience_s)          # a few seconds held, so the requests go to different copies
-            mine.update(answered)
-            if len(mine) >= share or time.time() - started > patience_s:
+            client.warm(share, hold_s=4.0 if share > 1 else 0.0, patience_s=patience_s, heard=heard, enough=enough)          # a few seconds held, so the requests go to different copies
+            if enough():
                 break
-            if not answered:
+            if not mine:
                 time.sleep(3.0)
         with lock:
-            seen.update(mine)
+            seen.update(set(mine))
 
     shares = sc.split(wanted, len(services)) if len(services) > 1 else [wanted]
     threads = [__import__("threading").Thread(target=wake, args=(u, n)) for u, n in zip(services, shares) if n > 0]
@@ -2095,6 +2165,16 @@ def stretched_draws(scores: Sequence[Mapping[str, Any]]) -> list[bool]:
     return flags
 
 
+def on_pace(kept: Sequence[int], scores: Sequence[Mapping[str, Any]]) -> list[int]:
+    """Of these draws, the ones at the speaker's one pace (one_pace.BAND); when none is, the ones nearest it.  A draw whose pace could not be said counts as at it."""
+    if any("natural_off" in scores[t] for t in kept):          # natural Zulu pace comes first: the takes within the band, or the nearest (a take 16% off was chosen over one 6% off, its other marks being fewer)
+        away = {t: float(scores[t].get("natural_off") or 0.0) for t in kept}
+        kept = [t for t in kept if away[t] <= npace.BAND] or [t for t in kept if away[t] <= min(away.values()) + 0.03]
+    off = {t: abs(float(scores[t].get("pace") or 1.0) - 1.0) for t in kept}
+    within = [t for t in kept if off[t] <= one_pace.BAND]
+    return within or [t for t in kept if off[t] <= min(off.values()) + 0.03]
+
+
 def pick_take(scores: Sequence[Mapping[str, Any]]) -> int:
     """Which draw of a span is used: where the span carries names the speaker says, the draw in which the voice said them longest (the audio score, voice_takes.score_span, breaking a tie); otherwise the draw
     with the least wrong in the audio.  The way a name goes wrong is that it is swallowed, said shorter than the speaker says it, and of the three draws of "i-NEC" and of "yi-ANC" the longest name was the
@@ -2103,7 +2183,8 @@ def pick_take(scores: Sequence[Mapping[str, Any]]) -> int:
     draws by enunciation, and the clearest draw was the one picked in 3 of 3 clear verdicts of 2026-11-26 where the longest name was not (be-ActionSA: 1.02 s of 1.02/0.70/0.74 was the bad one).  A draw the
     listener committed is never overruled (``pinned`` in speak)."""
     if not any(float(sc.get("name_s") or 0.0) > 0.0 for sc in scores):
-        return min(range(len(scores)), key=lambda t: scores[t]["score"])
+        usual = [t for t in range(len(scores)) if not scores[t].get("later")] or list(range(len(scores)))
+        return min(on_pace(usual, scores), key=lambda t: scores[t]["score"])
     stretched = stretched_draws(scores)
     kept = [t for t in range(len(scores)) if not stretched[t]] or list(range(len(scores)))          # a draw that said a name far longer than the others is set aside (stretched_draws)
     holes = [sum(1 for kind, _ in (scores[t].get("defects") or []) if kind == "hole_in_word") for t in kept]
@@ -2113,7 +2194,9 @@ def pick_take(scores: Sequence[Mapping[str, Any]]) -> int:
     clean = [t for t in kept if not any(kind == "splice_gap" for kind, _ in scores[t].get("defects") or [])]
     kept = clean or kept
     paused = [t for t in kept if not scores[t].get("lost_pause")]
-    kept = paused or kept          # a draw whose mix could not end a name into the pause the host makes after it (the primed track ran the name into the next word) is set aside: the comma's pause is gone and the next words run on, a join artifact and not enunciation
+    kept = paused or kept
+    kept = on_pace(kept, scores)          # one pace per speaker: the draws at the goal (one_pace), before the saying of a name is compared
+    # a draw whose mix could not end a name into the pause the host makes after it (the primed track ran the name into the next word) is set aside: the comma's pause is gone and the next words run on, a join artifact and not enunciation
     # a draw whose name mix cut a word short and left exact zeros (draw_defects splice_gap) is set aside too: a join artifact, not a matter of enunciation (job 498abe36 0:47, "esihlanganisa | i-ActionSA")
     if all(scores[t].get("clarity") is not None for t in kept):
         return max(kept, key=lambda t: (float(scores[t]["clarity"]), float(scores[t].get("name_s") or 0.0), -float(scores[t]["score"])))
@@ -2556,7 +2639,7 @@ def sync_join(host: np.ndarray, c_host: int, snippet: np.ndarray, c_snippet: int
 
 def mix_word_run(part: np.ndarray, rate: int, times: Sequence[Mapping[str, Any] | None], first: int, last: int,
                  snippet: np.ndarray, snippet_times: Sequence[Mapping[str, Any] | None], s_first: int, s_last: int, opens_sentence: bool = False,
-                 sync: bool = True, notes: list[dict[str, Any]] | None = None, extend: int = MIX_EXTEND_WORDS) -> tuple[np.ndarray, list[Mapping[str, Any] | None]] | None:
+                 sync: bool = True, notes: list[dict[str, Any]] | None = None, extend: int = MIX_EXTEND_WORDS, reach_s: float | None = None) -> tuple[np.ndarray, list[Mapping[str, Any] | None]] | None:
     """``part`` with its words ``first``..``last`` (a name) taken from ``snippet`` (another generation of the sentence): (new audio, new word times), or None when a word the mix needs has no time.
 
     It is a mix, not a splice: the host plays into the primed sentence and back, cross-faded for MIX_FADE_S in a real silence beside the name in both tracks (a shorter fade where the silence is shorter), or else at the quiet point of the bounding word (found in
@@ -2569,6 +2652,10 @@ def mix_word_run(part: np.ndarray, rate: int, times: Sequence[Mapping[str, Any] 
     sb, sa = (snippet_times[s_first - 1] if s_first > 0 else None), (snippet_times[s_last + 1] if s_last + 1 < len(snippet_times) else None)
     if not (wb and wa and sb and sa and times[first] and times[last] and snippet_times[s_first] and snippet_times[s_last]):
         return None
+    if reach_s is not None:          # the joins stay beside the name: the word next to it keeps its own draw ("kuthiwani" had its second half from the English-tagged draw: a white accent), and no further word is taken
+        wb, sb = ({**w, "start": max(float(w["start"]), float(w["end"]) - reach_s)} for w in (wb, sb))
+        wa, sa = ({**w, "end": min(float(w["end"]), float(w["start"]) + reach_s)} for w in (wa, sa))
+        extend = 0
     width = int(MIX_FADE_S * rate)
     clear = width / 2 / rate + MIX_NAME_MARGIN_S                  # from the centre of a join to the name's edge: the whole cross-fade lies in the bounding word, clear of the name in BOTH tracks
 
@@ -2756,11 +2843,11 @@ def to_spans(pieces: Sequence[str | int], sentence_gaps: Sequence[float] | None 
             gaps.append(gap)
         current = ""
 
-    split = lambda text: [s.strip() for s in SENTENCE_END.split(text.strip()) if s.strip()]      # noqa: E731
+    split = lambda text: [s.strip() for s in SPAN_END.split(text.strip()) if s.strip()]      # noqa: E731
     total = sum(len(split(piece)) for piece in pieces if isinstance(piece, str))
     chosen = sentence_gaps if sentence_gaps is not None and len(sentence_gaps) == total - 1 else None
     index = 0
-    for piece in pieces:
+    for number, piece in enumerate(pieces):
         if isinstance(piece, int):
             if current.strip():
                 close(piece)
@@ -2773,6 +2860,9 @@ def to_spans(pieces: Sequence[str | int], sentence_gaps: Sequence[float] | None 
             if position < len(sentences) - 1 and len(current) >= MIN_SENTENCE_CHARS:
                 close(span_cuts.join_gap_ms(chosen[index + position]) if chosen is not None else SPAN_GAP_MS)          # as long as the speaker's own pause there, or as short as it can be
         index += len(sentences)
+        after = pieces[number + 1] if number + 1 < len(pieces) else None          # the next piece may open a new sentence: a full stop at the end of this one ends the span too (job 3f34bfbf unit 2)
+        if isinstance(after, str) and len(current) >= MIN_SENTENCE_CHARS and current.endswith((".", "!", "?")) and not current.endswith("..."):
+            close(span_cuts.join_gap_ms(chosen[index - 1]) if chosen is not None and 0 < index <= len(chosen) else SPAN_GAP_MS)
     close(0)
     return spans, gaps[:-1] if gaps else []
 
@@ -2817,21 +2907,27 @@ class OmniVoiceTTSBackend:
         self.reference_per_unit = False     # each unit is cloned from the clip that matches its own delivery, not one clip for the speaker (ReferenceBank._unit_key); the listener's per-speaker choice is not used
         self.name_alone = True              # every name of a sentence is primed alone (a primed sentence for each name: narrow_primer); False: one primer carries all the names of the span
         self.splice_mix = True              # a name is mixed in from its primed sentence (cross-faded at the quietest points around it, mix_word_run) instead of cut in; it implies host_spaced and the speaker's own saying of a name in the primer
+        self.natural_pace = False          # True: every sentence is asked for the length natural Zulu takes, drawn until a take is at pace (natural_pace.py)
+        self.mix_reach_s: float | None = None          # s: how far into the word beside a name a join of a mix may go; None: MIX_JOIN_REACH_S, and the next word is taken too where no quiet pair is found
         self.splice_sync = True             # each join of a mix where there is speech is lined up first (sync_join): the primed track moved by the lag at which the two syllables' loudness shapes agree
         self.splice_inside_prefix = False   # a name with a Zulu prefix is taken alone and joined inside its prefix, at the moment the two generations look most alike (not with the word before it)
         self.splice_phrases = False         # and widens each swapped stretch to the nearest real pauses (at most 3 words each way), so its joins fall in silence
         self.name_language = False          # priming by language: no name is taken from the speaker's audio; the sentence is spoken with the PLAIN reference and the model's language tag of the name's own language (name_language_of), and the name is mixed in from it as a primed name is
         self.name_languages: dict[str, str] = {}          # {name, or one word of it, in lower case: the language tag} the job decides (voice.json "name_languages"); a name that is not listed keeps the default
+        self.tagged_words: dict[str, str] = dict(spoken_english.global_words())          # {word in lower case: "en"} said with that tag even when the speaker's saying of it could be copied (config/spoken_english.json, voice.json "tagged_words")
+        self._tagged_beside: set[str] = set()          # words drawn with the English tag because they were cut from the speaker's audio together with a listed one ("Radisson Hotel Sky")
         self.name_language_default = "zu"          # the tag of a name that is not listed
         self.priming = True          # False: the reference clip only; no name of the speaker is put in front of it and none is kept out of the pronunciation dictionary (phonetic respelling decides how a name is read)
         self.pin_to_reference = False          # a primed sentence is spoken for the length the plain reference clip gives it (its pace), not the length its primed reference gives it
-        self.match_primer_syllables = 0.0          # 0: the names are put in front of the reference as the speaker said them; 1.5 (say): a name said faster than the reference clip is slowed toward its syllable speed, at most this many times longer
+        self.match_primer_pace = 0.0          # 0: the names are put in front of the reference as the speaker said them; 1.5 (say): a name said faster than the reference clip is slowed toward its syllable speed, at most this many times longer
         self.splice_names = True         # a cluster's names are cut from their primed sentences and put in; False: the whole span is spoken primed (every name of the span in front of the reference) and used as it is, with no splice
         self.repair_defects = True       # a take with a hole inside a word or a dragged-out word is spoken once more and the span of the better take is kept (one repair, voice_takes.word_defects)
         self.anchor_run_on_ms: int | None = None          # ms: a join whose English phrase begins after a silence shorter than this is not waited for, the next sentence follows at once (block_sync.RUN_ON); None = every join waits for its phrase
         self.anchor_blocks: int | None = None          # ms: the blocks of a unit are placed where the English phrases begin (block_sync), their joins no shorter than this; None = the joins as the voice made them
         self.measure_all_takes = (os.environ.get("MATHULA_MEASURE_ALL_TAKES") or "1").strip().lower() not in {"0", "false", "no", "off"}          # a measurement makes the draws the studio makes (three where a span carries names, the best kept), so its length is the finished one (job b710f23c: unit 3 +0.3 s from the pick)
         self.placed_measure = False          # the unit a measurement (synthesize_group) makes is laid out as the render lays it (block_sync.retime), so its length is the one the unit will have: set by the dubbing agent's workbench, off for every other caller
+        self.onsets_by_meaning = False          # each sentence's start is asked of the text model (sentence_onsets): the service turns it on
+        self.hand_onsets: dict[str, list[float]] = {}          # {unit: seconds after its first word at which each later sentence starts}, a run's voice.json "block_onsets"
         self.phrase_pairs = False          # a listener's pairing of the dub's sentences with the English phrases they answer (phrase_pairs.py) fills the joins the aligned words give no anchor for, and sets where a unit begins; best effort
         self.clause_pauses: tuple[int, int] | None = None          # (after a comma, after a sentence) in ms, the least silence at a clause end (clause_pause_markers); None = the source speaker's own pauses only
         self.speaker_pace: dict[str, float] = {}          # {speaker: percent longer than the voice's own draw}: ONE adjustment for every span of a speaker in a job (set by ear, or by Gemini listening: pace_gemini.py), see _unit_stretch
@@ -2875,6 +2971,9 @@ class OmniVoiceTTSBackend:
         backend.host_per_draw = (env.get("OMNIVOICE_HOST_PER_DRAW") or "").strip().lower() in {"1", "true", "yes", "on"}
         backend.splice_refine = (env.get("OMNIVOICE_SPLICE_REFINE") or "").strip().lower() in {"1", "true", "yes", "on"}
         backend.primer_align = (env.get("OMNIVOICE_PRIMER_ALIGN") or "1").strip().lower() not in {"0", "false", "no", "off"}
+        for word in (env.get("OMNIVOICE_TAGGED_WORDS") or "").split(","):          # this job's words said the English way (spoken_english.classify)
+            if word.strip():
+                backend.tagged_words[word.strip().casefold()] = "en"
         for pair in (env.get("OMNIVOICE_PACE_PERCENT_SPEAKERS") or "").split(","):          # "SPEAKER_00=30,SPEAKER_01=10": the agent's measurements are made with the speaker's number too
             who, _, share = pair.partition("=")
             if who.strip() and share.strip().replace(".", "", 1).isdigit():
@@ -2882,12 +2981,16 @@ class OmniVoiceTTSBackend:
         wanted = re.fullmatch(r"\s*(\d{1,4})\s*/\s*(\d{1,4})\s*", env.get("OMNIVOICE_CLAUSE_PAUSES") or "")          # "0/740": ms after a comma (0 = the voice's own) / after a sentence
         if wanted:
             backend.clause_pauses = (int(wanted.group(1)), int(wanted.group(2)))
+        backend.onsets_by_meaning = (env.get("OMNIVOICE_ONSETS_BY_MEANING") or "").strip().lower() in {"1", "true", "yes", "on"}
         floor = (env.get("OMNIVOICE_ANCHOR_BLOCKS") or "").strip()          # "450": place the blocks of a unit where the English phrases begin, no join shorter than 450 ms (block_sync)
         if floor.isdigit() and 100 <= int(floor) <= 1000:
             backend.anchor_blocks = int(floor)
         run_on = (env.get("OMNIVOICE_ANCHOR_RUN_ON_BELOW_MS") or "").strip()          # "300": where the English speaker pauses less than 300 ms before the phrase a sentence answers, the sentence follows the one before at once
         if run_on.isdigit() and 100 <= int(run_on) <= 1500:
             backend.anchor_run_on_ms = int(run_on)
+        marks = (env.get("OMNIVOICE_NO_FOLLOW_AFTER") or "").strip()          # ".?!": a sentence that ends with one of these is spoken with nothing after it (no_follow_after)
+        if marks and all(m in ".?!" for m in marks):
+            backend.no_follow_after = marks
         backend.splice_mix = (env.get("OMNIVOICE_SPLICE_MIX") or "1").strip().lower() not in {"0", "false", "no", "off"}
         backend.reference_per_unit = (env.get("OMNIVOICE_REFERENCE_PER_UNIT") or "0").strip().lower() in {"1", "true", "yes", "on"}
         spread = (env.get("OMNIVOICE_SPREAD_SLACK") or "").strip()          # "all", or the ids of the units whose shortfall goes into pauses ("u-03,u-04")
@@ -2897,10 +3000,14 @@ class OmniVoiceTTSBackend:
         backend.splice_phrases = (env.get("OMNIVOICE_SPLICE_PHRASES") or "").strip().lower() in {"1", "true", "yes", "on"}
         backend.priming = (env.get("OMNIVOICE_PRIMING") or "1").strip().lower() not in {"0", "false", "no", "off"}
         backend.pin_to_reference = (env.get("OMNIVOICE_PIN_TO_REFERENCE") or "").strip().lower() in {"1", "true", "yes", "on"}
+        backend.natural_pace = (env.get("OMNIVOICE_NATURAL_PACE") or "").strip().lower() in {"1", "true", "yes", "on"}          # every sentence asked for the length natural Zulu takes (natural_pace)
+        reach = (env.get("OMNIVOICE_MIX_REACH_S") or "").strip()          # "0.10": a name mixed in from its English-tagged draw takes no more than this of the Zulu word beside it
+        if re.fullmatch(r"0?\.\d+", reach):
+            backend.mix_reach_s = float(reach)
         try:
-            backend.match_primer_syllables = float(env.get("OMNIVOICE_PRIMER_SYLLABLES") or 0.0)
+            backend.match_primer_pace = float(env.get("OMNIVOICE_PRIMER_PACE") or 0.0)
         except ValueError:
-            backend.match_primer_syllables = 0.0
+            backend.match_primer_pace = 0.0
         if (env.get("OMNIVOICE_PARALLEL") or "").strip().isdigit():          # set by warm_voice: the copies of the voice this job holds
             client.set_parallel(int(env["OMNIVOICE_PARALLEL"]))
         per_span = (env.get("OMNIVOICE_SPAN_SENTENCES") or "").strip()
@@ -2944,7 +3051,7 @@ class OmniVoiceTTSBackend:
         """The language tag the job gives a name (voice.json "name_languages"): the whole name as the dub writes it ("victoria mxenge") if it is listed, else its last word's (the surname), else any word's; None when it is not listed."""
         words = [re.sub(r"^\W+|\W+$", "", w).lower() for w in str(snippet_text).split()]
         words = [w for w in words if w and w not in NAME_CONNECTORS]
-        table = {str(k).lower(): str(v) for k, v in (self.name_languages or {}).items() if v}
+        table = {**{w: "en" for w in getattr(self, "_tagged_beside", ())}, **getattr(self, "tagged_words", {}), **{str(k).lower(): str(v) for k, v in (self.name_languages or {}).items() if v}}
         for key in (" ".join(words), *reversed(words)):
             if key in table:
                 return table[key]
@@ -2959,14 +3066,18 @@ class OmniVoiceTTSBackend:
     def name_language_of(self, primer: Mapping[str, Any]) -> str:
         """The model's language tag for a primed name (_language_entry; "en+primed" is the tag "en"), the default when the job does not list it."""
         entry = self._entry_of(primer)
-        return (entry.split("+")[0] if entry else None) or self.name_language_default
+        if entry:
+            return entry.split("+")[0]
+        if tagged_only(primer) and spoken_acronyms_in(" ".join(str(snippet[0]) for snippet in primer["snippets"])):
+            return "en"          # an acronym said as a word is said the English way (user, 2026-12-23: "acronym should default to english tag"); voice.json "name_languages" overrides
+        return self.name_language_default
 
     def _name_ref(self, bank: Any, reference: Reference, primer: Mapping[str, Any] | None) -> Reference:
         """The reference a name's sentence is spoken with: the plain one in language priming, or (the job lists the name as "en+primed") the speaker's own saying of the name in front of it as well."""
         entry = self._entry_of(primer)
-        if self.name_language and not (entry and entry.endswith("+primed")):
+        if (self.name_language or tagged_only(primer)) and not (entry and entry.endswith("+primed")):
             return reference
-        return bank.primed(reference, primer, self.match_primer_syllables)
+        return bank.primed(reference, primer, self.match_primer_pace)
 
     def _only_listed_names(self, primer: Mapping[str, Any] | None) -> dict[str, Any] | None:
         """Language priming draws a name again only when the job lists a language for it: a name the Zulu setting says well (the default) is left to the host's own reading.  None when none of the primer's names is listed."""
@@ -3008,10 +3119,58 @@ class OmniVoiceTTSBackend:
             end = int(group.get("source_end_ms") or (start + int(group.get("source_span_ms") or 0)))
             found = [bank.primer_for(str(group.get("speaker_id") or ""), start / 1000.0, end / 1000.0, span, self.primer_usual_pace and not (self.splice_mix and self.splice_names), self.primer_align) for span in spans]
             if self.name_language:
-                return [self._only_listed_names(p) or self._listed_in_text(span) for p, span in zip(found, spans)]
-            return found
+                found = [self._only_listed_names(p) or self._listed_in_text(span) for p, span in zip(found, spans)]
+            return [self._with_tagged(self._with_acronyms(p, span), span) for p, span in zip(found, spans)]
         except Exception:                      # noqa: BLE001 - a primer is an improvement, never a reason a unit cannot be spoken
             return [None] * len(spans)
+
+    def _with_acronyms(self, primer: Mapping[str, Any] | None, span: str) -> Mapping[str, Any] | None:
+        """The primer of a span with its acronyms said as words taken off the speaker's audio (copied from him, "DIRCO" was not heard: job d2aa206e 0:33) and listed to be drawn in English and mixed in."""
+        acronyms = spoken_acronyms_in(span)
+        if not acronyms:
+            return primer
+        words = {a.casefold() for a in acronyms}
+        keep = lambda snippets: [x for x in snippets if not (_primer_words([x]) & words)]          # noqa: E731
+        tags = [(a, None, 0.0) for a in acronyms]
+        snippets = keep(primer["snippets"]) if primer else []
+        pool = keep(primer.get("pool") or primer["snippets"]) if primer else []
+        reps = int(primer["reps"]) if primer and snippets else 1
+        names = sorted(_primer_words(pool + tags))
+        return {"names": names, "snippets": snippets + tags, "reps": reps, "seconds": sum(x[2] for x in snippets) * reps, "pool": pool + tags, "pool_names": names}
+
+    def _with_tagged(self, primer: Mapping[str, Any] | None, span: str) -> Mapping[str, Any] | None:
+        """The primer of a span with the words to be said the English way (spoken_english) taken off the speaker's audio and listed to be drawn with the English tag and mixed in."""
+        listed = spoken_english.in_text(span, self.tagged_words)
+        if not listed:
+            return primer
+        wanted = {w.casefold() for w in listed}
+        before = list((primer.get("pool") or primer["snippets"])) if primer else []
+        beside = [w for x in before if _primer_words([x]) & wanted for w in str(x[0]).split() for w in [re.sub(r"^\W+|\W+$", "", w).split("-")[-1]] if w and w.casefold() not in wanted and w.casefold() not in NAME_CONNECTORS]
+        self._tagged_beside.update(w.casefold() for w in beside)
+        words = wanted | {w.casefold() for w in beside}
+        keep = lambda snippets: [x for x in snippets if not (_primer_words([x]) & words)]          # noqa: E731
+        tags = [(w, None, 0.0) for w in [*listed, *dict.fromkeys(beside)]]
+        snippets = keep(primer["snippets"]) if primer else []
+        pool = keep(before)
+        reps = int(primer["reps"]) if primer and snippets else 1
+        names = sorted(_primer_words(pool + tags))
+        return {"names": names, "snippets": snippets + tags, "reps": reps, "seconds": sum(x[2] for x in snippets) * reps, "pool": pool + tags, "pool_names": names}
+
+    def _pace_goal(self, reference: Reference, stretch: float) -> float | None:
+        """This speaker's one pace in text weight a second (one_pace.goal) from the reference clip; None when it is off or the clip cannot be measured."""
+        if not one_pace.enabled():
+            return None
+        try:
+            from . import voice_pace
+
+            cache = self.__dict__.setdefault("_goal_cache", {})
+            key = (reference.speaker, round(float(reference.start_s), 2), round(float(reference.end_s), 2))
+            if key not in cache:
+                audio, rate = sf.read(io.BytesIO(reference.wav), dtype="float32")
+                cache[key] = voice_pace.clip_points_per_s(audio, rate, reference.text)
+            return one_pace.goal(cache[key], stretch)
+        except Exception:          # noqa: BLE001 - no clip to measure: the draws as they come
+            return None
 
     UNIT_REFERENCES = "unit_references.json"
 
@@ -3220,12 +3379,20 @@ class OmniVoiceTTSBackend:
             if len(inside) < 3:
                 return [], 0.0
             root = Path(str(job_root))
-            aligner = span_cuts.get_aligner(str(root.parents[2])) if len(root.parents) > 2 else None
-            targets = block_sync.boundary_targets(spans, inside, aligner, (self.anchor_run_on_ms / 1000.0) if self.anchor_run_on_ms else None)
-            if self.phrase_pairs:          # where the words anchor nothing, the listener's pairing may (best effort: a join with no confirmed pair stays as the voice made it)
+            said = None
+            if self.onsets_by_meaning:          # where the speaker begins saying what each sentence says (sentence_onsets); the aligned words place it when there is no answer
+                from . import sentence_onsets
+
+                said = sentence_onsets.targets(spans, inside, job_root)
+            aligner = span_cuts.get_aligner(str(root.parents[2])) if said is None and len(root.parents) > 2 else None
+            targets = said if said is not None else block_sync.boundary_targets(spans, inside, aligner, (self.anchor_run_on_ms / 1000.0) if self.anchor_run_on_ms else None)
+            if self.phrase_pairs and said is None:          # where the words anchor nothing, the listener's pairing may (best effort: a join with no confirmed pair stays as the voice made it)
                 from . import phrase_pairs
 
                 targets = phrase_pairs.fill_targets(targets, spans, str(group.get("group_id") or ""), job_root, float(inside[0]["start"]))
+            hand = self.hand_onsets.get(str(group.get("group_id") or ""))
+            if hand and len(hand) == len(spans) - 1:          # set by hand for these sentences: they stand as given
+                targets = list(hand)
             return targets, max(0.0, end / 1000.0 - float(inside[0]["start"]))
         except Exception:                      # noqa: BLE001 - the placement is an improvement, never a reason a unit cannot be spoken
             return [], 0.0
@@ -3349,8 +3516,22 @@ class OmniVoiceTTSBackend:
         return 1.0 + float(percent) / 100.0 if percent else 1.0
 
     def unit_speed(self, group: Mapping[str, Any], job_root: Path | str | None) -> float:
-        """The speed every unit is asked for: the plain speed (1.0).  Nothing is pinned from a matching clip: the voice's pace and cadence are those of its reference clip, and the choice of that clip is what sets them."""
-        return self.speed
+        """OmniVoice's speed for this unit: what brings its reference clip's pace to the professional's (voice_pace.speed_for: 1.0 when the clip is there already, or the speaker has a percentage of their own).
+        The voice's pace and cadence are those of its clip; the clip is chosen for pace first, and speed makes up only what is left."""
+        from . import voice_pace
+
+        if self.speed != 1.0 or not voice_pace.target() or self.speaker_pace.get(str(group.get("speaker_id") or "")) or job_root is None:
+            return self.speed
+        try:
+            ref = self.reference_for(group, job_root)
+            cache = self.__dict__.setdefault("_speed_cache", {})
+            key = (str(job_root), ref.speaker, round(float(ref.start_s), 2), round(float(ref.end_s), 2))
+            if key not in cache:
+                audio, rate = sf.read(io.BytesIO(ref.wav), dtype="float32")
+                cache[key] = voice_pace.speed_for(voice_pace.clip_points_per_s(audio, rate, ref.text))
+            return cache[key]
+        except Exception:          # noqa: BLE001 - no clip to measure: the voice's own pace
+            return self.speed
 
     def speak(self, group: Mapping[str, Any], spans: Sequence[str], gaps: Sequence[int], job_root: Path | str | None, retakes: Mapping[int, int] | None = None, takes_out: list[Any] | None = None,
               all_takes: bool = False, raw_out: list[dict[str, Any]] | None = None, lead_in: str | None = None) -> tuple[np.ndarray, int, dict[str, Any], dict[str, Any], Reference]:
@@ -3360,6 +3541,8 @@ class OmniVoiceTTSBackend:
         MAX_TAKES times and the best take of each span is kept (voice_takes); the spans are joined over the source's room tone, not digital silence.  When even the best takes leave a lot of the
         voice's own silence inside the speech, one more synthesis is made with the next-best reference clip and used if it scores better overall."""
         from . import voice_takes as vt
+        spans = [respell_words(s) for s in spans]          # "always" (config/spoken_spellings.json): a caller that writes the voice text itself (the per-sentence draw) does not come through plan()
+        lead_in = respell_words(lead_in) if lead_in else lead_in
         gaps = self._spread_slack(group, spans, gaps, job_root)
 
         bank = self.bank_for(job_root)
@@ -3367,6 +3550,10 @@ class OmniVoiceTTSBackend:
                              int(group.get("source_end_ms") or (int(group.get("start_ms") or 0) + int(group.get("source_span_ms") or 0))), first=self.unit_reference_start(group, job_root))
         unit_speed = self.unit_speed(group, job_root)
         stretch_factor = self._unit_stretch(group)                           # the agent's ~stretchN: every request of this unit says so, and the client speaks the spans under the pace ceiling that much longer
+        goal = self._pace_goal(bank.as_reference(ranked[0]), stretch_factor)          # one pace for this speaker through the job (one_pace)
+        if goal is not None:
+            stretch_factor = 1.0          # the goal carries the speaker's percentage: a sentence off it is drawn again with its length pinned, the others are not redrawn for nothing
+        span_pins: dict[int, float] = {}          # {span: the length asked of its draw} once a draw of it ran off the goal
         clip_edges = (float(ranked[0]["start"]), float(ranked[0]["end"]))          # a draw the listener committed belongs to the clip as the Studio names it (the clip's own edges), not to where this render snaps them to the quiet: the lookup by the snapped edges missed by 0.06 s and no commit ever applied
         tone, delta = bank.room_tone()
         pause_ok = bank.natural_pause_s(str(group.get("speaker_id") or ""))          # the longest pause the speaker themself makes inside a sentence: shorter ones are not held against a take
@@ -3378,6 +3565,14 @@ class OmniVoiceTTSBackend:
 
         leads = [(str(lead_in).strip() or None) if lead_in else None] + [vt.lead_sentence(spans[i - 1]) for i in range(1, len(spans))]          # ``lead_in``: the last sentence of the unit before (the studio gives it), so the first span does not begin cold either; it is cut away like every lead
         follows = [(None if ((not self.question_follow and spans[i].rstrip().endswith("?")) or (self.no_follow_after and spans[i].rstrip()[-1:] in self.no_follow_after and not spans[i].rstrip().endswith("...")) or (self.no_follow_cut and not re.search(r"[.?!…]$", spans[i].rstrip()))) else (_follow_word(spans[i + 1]) if i + 1 < len(spans) else TRAILING_FOLLOW)) if self.follow_word else None for i in range(len(spans))]          # the first word of the span after: spoken after this one so its last word is not the last thing the model makes (the last span of a unit has none: a plain word, cut away like the others)
+        natural_models = npace.models(job_root) if getattr(self, "natural_pace", False) else None          # natural Zulu pace (the per-sentence path's settings, for the whole dub)
+        if getattr(self, "natural_pace", False) and natural_models is None:
+            raise RuntimeError("natural pace is on but working/resources holds no Zulu pace models (python -m mathula_tv.zulu_pace)")
+        if natural_models is not None:
+            before = [str(lead_in or "")] + list(spans[:-1])
+            leads = [lead if npace.leads_in(previous) else None for lead, previous in zip(leads, before)]
+            whole = {i: npace.asked(" ".join(x for x in (leads[i], spans[i], follows[i]) if x), *natural_models) for i in range(len(spans))}
+            span_pins = {i: seconds for i, seconds in whole.items() if seconds is not None}
         notes: list[list[dict[str, Any]]] = []
         host_fresh: set[int] = set()                                     # the takes that speak the whole unit again (a repair: voice_takes.word_defects), not only the spans that carry names
         take_count = [0]                                                 # which take this is: every take is a draw of its own, and the same one every time
@@ -3393,8 +3588,6 @@ class OmniVoiceTTSBackend:
             a primed sentence and put in) stays glued: the voice then leaves the word after it whole, and the word itself is the speaker's (abbreviations.separate_stems)."""
             if stretch_factor != 1.0:
                 ask = {**ask, "stretch": stretch_factor}
-                if unit_stretch(group) == 1.0:          # the stretch is the speaker's one percentage: the global ceiling does not also hold this speaker
-                    ask["ceiling_off"] = True
             texts = list(ask["spans"])
             spaced = [abbreviations.separate_stems(text, keep[i] if keep and i < len(keep) and keep[i] else ()) for i, text in enumerate(texts)]
             if all(all(g == 1 for g in groups) for _, groups in spaced):
@@ -3438,15 +3631,20 @@ class OmniVoiceTTSBackend:
                 host_key = (salt, tuple(sent), take_no if (self.host_per_draw or take_no in host_fresh) else None)          # the cluster is spoken once and its draws differ in how the names are primed - or, with host_per_draw, each draw has a first pass of its own
                 reused = host_key in first_pass
                 first_future = None if reused else pool.submit(synth, spans=sent, gaps_ms=[0] * (len(sent) - 1), reference=reference, speed=unit_speed, lora=self.lora, generation=self.generation, align=True,
+                                                               **({"durations_s": [span_pins.get(i) for i in range(len(sent))]} if span_pins else {}),
                                                                seeds=[seed_for(i, text, "first", salt) for i, text in enumerate(sent)], keep=None if (self.host_spaced or (self.splice_mix and self.splice_names)) else [p["names"] if p else () for p in primers])
                 futures: dict[Any, Any] = {}
 
                 def primed_kwargs(index: int, text: str, tag: str, primer: Mapping[str, Any] | None = None, ref: Reference | None = None) -> dict[str, Any]:
                     kwargs = dict(spans=[text], gaps_ms=[], reference=ref or refs[index], speed=unit_speed, lora=self.lora, generation=self.generation, align=True, seeds=[seed_for(index, text, tag, salt, (primer or primers[index])["names"])])
-                    if self.name_language:          # the name is said in its own language: the tag of the generation that the name is cut from
+                    if self.name_language or tagged_only(primer or primers[index]):          # the name is said in its own language: the tag of the generation that the name is cut from
                         kwargs["languages"] = [self.name_language_of(primer or primers[index])]
                     if self.pin_to_reference:          # the length is what the PLAIN reference gives this text (the model's own estimate from the clip's characters a second): the names in front of it say how the names sound, and nothing else
                         kwargs["durations_s"] = [round(od.estimate_seconds([text], [], reference.text, reference.seconds, unit_speed), 3)]
+                    if natural_models is not None:
+                        asked = npace.asked(text, *natural_models)
+                        if asked is not None:
+                            kwargs["durations_s"] = [asked]
                     return kwargs
 
                 def fetch(key: Any, kwargs: dict[str, Any]) -> dict[str, Any]:
@@ -3480,14 +3678,14 @@ class OmniVoiceTTSBackend:
                     if primer is None:
                         continue
                     sentences_in = [x for x in vt.SENTENCE_END.split(spans[index].strip()) if x.strip()]
-                    if self.splice_names and (self.span_sentences > 1 or self.name_language) and len(sentences_in) >= 1 and sum(len(x.split()) for x in sentences_in) == len(spans[index].split()):
+                    if self.splice_names and (self.span_sentences > 1 or self.name_language or has_tagged(primer)) and len(sentences_in) >= 1 and sum(len(x.split()) for x in sentences_in) == len(spans[index].split()):
                         for j in reversed(range(len(sentences_in))):
                             if name_runs(sentences_in[j].split(), primer_names(primer)):
                                 text_in = sentence_plan(index, j, sentences_in)[2]
                                 for _region, sub, sub_ref in region_plan(index, sentences_in[j]):          # every name is primed alone: one generation of the sentence for each
                                     if ("s", index, text_in, tuple(sub["names"])) not in futures:
                                         futures[("s", index, text_in, tuple(sub["names"]))] = pool.submit(synth, **primed_kwargs(index, text_in, "primed-sentence", sub, sub_ref))
-                    elif not self.name_language:          # language priming never speaks a whole span in a name's language: only the name is taken
+                    elif not (self.name_language or tagged_only(primer)):          # language priming never speaks a whole span in a name's language: only the name is taken
                         futures[("b", index)] = pool.submit(synth, **primed_kwargs(index, sent[index], "primed"))
                 first = first_pass[host_key] if reused else first_future.result()
                 if not isinstance(first.get("words"), list):
@@ -3503,7 +3701,7 @@ class OmniVoiceTTSBackend:
                     sentences_in = [x for x in vt.SENTENCE_END.split(spans[index].strip()) if x.strip()]
                     n_lead = len(leads[index].split()) if leads[index] else 0
                     now_times = words_by_span[index]
-                    if self.splice_names and (self.span_sentences > 1 or self.name_language) and len(sentences_in) >= 1 and isinstance(now_times, list) and len(now_times) == len(sent[index].split()) and sum(len(x.split()) for x in sentences_in) == len(spans[index].split()):
+                    if self.splice_names and (self.span_sentences > 1 or self.name_language or has_tagged(primer)) and len(sentences_in) >= 1 and isinstance(now_times, list) and len(now_times) == len(sent[index].split()) and sum(len(x.split()) for x in sentences_in) == len(spans[index].split()):
                         ranges, at = [], n_lead
                         for x in sentences_in:
                             ranges.append((at, at + len(x.split()) - 1, x))
@@ -3533,7 +3731,7 @@ class OmniVoiceTTSBackend:
                                 if sub_key not in heard:
                                     heard.add(sub_key)
                                     raw_notes.append({"span": index, "take": take_no, "text": text_in, "audio": primed_audio, "rate": rate_seen, "names": name_lengths(text_in.split(), reply["words"][0], sub["names"]), "source": [{"text": t, "s": round(x, 3)} for t, _, x in sub["snippets"]]})
-                                out = mix_word_run(audio_now, rate_seen, times_now, first_w + run_first, first_w + run_last, primed_audio, reply["words"][0], n_before + run_first, n_before + run_last, run_first == 0, sync=self.splice_sync, notes=mix_notes) if self.splice_mix else None
+                                out = mix_word_run(audio_now, rate_seen, times_now, first_w + run_first, first_w + run_last, primed_audio, reply["words"][0], n_before + run_first, n_before + run_last, run_first == 0, sync=self.splice_sync, notes=mix_notes, reach_s=self.mix_reach_s) if self.splice_mix else None
                                 if out is None:                                    # no mix (switched off, or a word beside the name has no time): the name is cut in at its words' edges, or inside its prefix
                                     out = swap_word_run(audio_now, rate_seen, times_now, first_w + run_first, first_w + run_last, primed_audio, reply["words"][0], n_before + run_first, n_before + run_last, cut_at, refine=self.splice_refine or self.splice_mix,
                                                         inside=prefix_share(words_s, run_first) if (self.splice_inside_prefix or self.splice_mix) else None)
@@ -3546,7 +3744,7 @@ class OmniVoiceTTSBackend:
                         if redone:
                             parts[index], words_by_span[index] = audio_now, times_now
                             continue
-                    if self.name_language:          # no name could be mixed in (its words have no time): the span stays as the host said it
+                    if self.name_language or tagged_only(primer):          # no name could be mixed in (its words have no time): the span stays as the host said it
                         continue
                     natural = len(vt.trim_zero_pads(parts[index])[0]) / rate_seen
                     reply = fetch(("b", index), primed_kwargs(index, sent[index], "primed"))
@@ -3589,13 +3787,10 @@ class OmniVoiceTTSBackend:
             def ask(with_words: bool) -> tuple[dict[str, Any], int]:
                 heard = [] if with_words else [lead for lead in leads if lead]
                 sent = [" ".join(part for part in (lead, span, follow if with_words else None) if part) for lead, span, follow in zip(leads, spans, follows)] + heard
-                registry = getattr(self.client, "pace_parts", None)
-                if isinstance(registry, dict):
-                    for text_, lead_, follow_ in zip(sent, leads, follows):
-                        registry[text_] = (lead_, follow_ if with_words else None)
-                if with_words and (any(ref is not reference for ref in refs) or (self.name_language and any(primers))):          # language priming keeps the plain reference: a primed pass is still wanted for the names it lists
+                if with_words and (any(ref is not reference for ref in refs) or (self.name_language and any(primers)) or any(has_tagged(p) for p in primers)):          # language priming keeps the plain reference: a primed pass is still wanted for the names it lists
                     return ask_per_reference(sent), 0
                 reply = synth(spans=sent, gaps_ms=[max(0, g) for g in gaps] + [0] * len(heard), reference=reference, speed=unit_speed, lora=self.lora, generation=self.generation, **({"align": True} if with_words else {}),
+                                               **({"durations_s": [span_pins.get(i) for i in range(len(sent))]} if span_pins else {}),
                                                seeds=[seed_for(i, text, "first", salt) for i, text in enumerate(sent)])
                 return reply, len(heard)
 
@@ -3647,9 +3842,9 @@ class OmniVoiceTTSBackend:
                     before = next((w for w in reversed(word_times[n_lead:-n_follow]) if w), None)
                     if after and before:                                           # the span's last word is cut off at the quiet after it; the word the model said after it goes
                         end_word, start_next = float(before["end"]) - shift, float(after["start"]) - shift          # the aligner's edges: where to look, not where the sound is
-                        from .speech_density import text_syllables
+                        from .draw_defects import zulu_syllables          # how many beats the last word has, to find where its sound ends (not a pace rule)
 
-                        by, real = "words", vt.locate_tail(core, rate, float(before["start"]) - shift, start_next, last_word_syllables=text_syllables(str(sent_words[index][len(sent_words[index]) - n_follow - 1]) if len(sent_words[index]) > n_follow else ""))
+                        by, real = "words", vt.locate_tail(core, rate, float(before["start"]) - shift, start_next, last_word_syllables=zulu_syllables(str(sent_words[index][len(sent_words[index]) - n_follow - 1]) if len(sent_words[index]) > n_follow else ""))
                         if real:                                                       # the sound's own end and the next word's own onset, from the signal
                             by, end_word, start_next = "signal", real["speech_end_s"], real["next_onset_s"]
                         low, high = min(end_word, start_next) - 0.03, max(end_word, start_next) + 0.03
@@ -3739,6 +3934,17 @@ class OmniVoiceTTSBackend:
                                "kept_head_s": entry.get("kept_head_s") if not head_cut else None, "kept_tail_s": entry.get("kept_tail_s") if not tail_cut else None,
                                "natural_gap_s": None if natural[index] is None else round(natural[index], 3), "target_after_s": round(target[index], 3) if index < len(target) else None})
                 scores[-1]["score"] = round(scores[-1]["score"] + extra + vt.DEFECT_COST * len(defects), 3)
+                if natural_models is not None:
+                    from .sentence_dub import quietest_word
+
+                    drift = npace.off(word_list, natural_models[0])
+                    heard = np.asarray(core, dtype=np.float32)
+                    inner = [w for w in word_list if not re.search(r"[.,;:?!]\W*$", str(w["text"]))]          # not a word at a comma or a stop: the voice falls there, and another take does not change that
+                    faded = len(inner) > 1 and quietest_word(heard, rate, inner)[1] < npace.FADED_DB
+                    fall = bool(word_list) and quietest_word(heard, rate, word_list)[1] < npace.FADED_DB
+                    scores[-1].update(natural_off=round(drift, 3), faded=faded)
+                    scores[-1]["score"] = round(scores[-1]["score"] + (vt.DEFECT_COST + 10.0 * drift if drift > npace.BAND else 0.0) + (2.0 * vt.DEFECT_COST if faded else 1.0 if fall else 0.0), 3)
+                scores[-1].update(pace=one_pace.ratio(word_list, spans[index], goal), gen_s=round(len(segments[index]) / rate, 3))
             for index, scored in enumerate(scores):                          # how long the voice said the names of each span in this take (the primed sentences the names come from)
                 scored["names"] = [n for note in raw_notes if note["span"] == index and note["take"] == take_no for n in note.get("names") or []]
                 scored["name_s"] = round(sum(float(n["s"]) for n in scored["names"]), 3)
@@ -3747,11 +3953,45 @@ class OmniVoiceTTSBackend:
             notes.append(info)
             return cores, scores, rate, float(answer.get("gpu_s") or 0.0)
 
+        def word_redraw(i: int, gen_s: float | None, reference: Reference, rate: int) -> Callable[[int, int, float, int], Any]:
+            """One more draw of sentence i for a word or phrase no draw at hand says at the speaker's pace: the same text as its host (the sentence before, it, the word after), its length scaled by what the words
+            missed, and, when they carry a word said the English way, with that tag.  Only the words are taken from it (mix_word_run)."""
+            def draw(first: int, last: int, factor: float, attempt: int) -> tuple[np.ndarray, list[Any], int] | None:
+                if not gen_s:
+                    return None
+                text = " ".join(x for x in (leads[i], spans[i], follows[i]) if x)
+                n_lead = len(leads[i].split()) if leads[i] else 0
+                asked: dict[str, Any] = {"spans": [text], "gaps_ms": [], "reference": reference, "speed": unit_speed, "lora": self.lora, "generation": self.generation, "align": True,
+                                         "durations_s": [one_pace.pinned_seconds(float(gen_s), factor)], "seeds": [stable_seed(text, "word", first, last, attempt)]}
+                if spoken_english.in_text(" ".join(spans[i].split()[first:last + 1]), self.tagged_words):
+                    asked["languages"] = ["en"]
+                try:
+                    reply = synth(**asked)
+                    audio, got_rate = _decode_answer(reply)
+                    times = reply["words"][0]
+                    if got_rate != rate or len(times) != len(text.split()):
+                        return None
+                    tokens = text.split()
+                    return audio, [None if t is None else {"text": tokens[k], "start": float(t["start"]), "end": float(t["end"])} for k, t in enumerate(times)], n_lead
+                except Exception:          # noqa: BLE001 - no other draw: the word stays as the host said it
+                    return None
+            return draw
+
         def build(takes: list[tuple[list[tuple[np.ndarray, int, int]], list[dict[str, Any]], int, float]]) -> tuple[np.ndarray, int, list[float], list[int], list[dict[str, Any]], list[tuple[np.ndarray, int, int]]]:
             rate = takes[0][2]
             picks = [pinned[i] if pinned[i] is not None and pinned[i] < len(takes) else pick_take([takes[t][1][i] for t in range(len(takes))]) for i in range(len(spans))]          # a take the listener committed is the one kept
             cores = [takes[picks[i]][0][i] for i in range(len(spans))]
             chosen = [takes[picks[i]][1][i] for i in range(len(spans))]
+            if goal is not None:          # a word or phrase far off the speaker's pace, inside a sentence that is right, comes from the draw that says it best (one_pace.fix_words)
+                for i in range(len(spans)):
+                    words = chosen[i].get("word_marks") or []
+                    if pinned[i] is not None or len(words) != len(spans[i].split()):
+                        continue
+                    others = [(takes[t][0][i][0], takes[t][1][i].get("word_marks") or [], 0) for t in range(len(takes)) if t != picks[i]]
+                    part, times, changed = one_pace.fix_words(cores[i][0], rate, words, others, goal, mix_word_run, redraw=word_redraw(i, chosen[i].get("gen_s"), reference, rate))
+                    if changed:
+                        cores[i] = (part, cores[i][1], cores[i][2])
+                        chosen[i] = {**chosen[i], "word_marks": times, "sentence_marks": sentence_marks(spans[i], times, 0, 0.0), "words_fixed": changed}
             effective, joins_made = list(gaps), []
             for i in range(len(spans) - 1):                                      # a join between two spans cut at their words: exactly the planned silence between the words, the cuts' own quiet counted
                 tail_kept, head_kept = chosen[i].get("kept_tail_s"), chosen[i + 1].get("kept_head_s")
@@ -3798,6 +4038,32 @@ class OmniVoiceTTSBackend:
                     else:
                         mine["score"] = round(float(mine["score"]) + 1000.0, 3)                 # the span stays as it was: it had no defect, or this take is no better
                         mine["later"] = True
+        if natural_models is not None:          # as cdcb5e0f: up to 8 takes while a sentence has none at natural pace with every word heard
+            free = [i for i in range(len(spans)) if pinned[i] is None and not (retakes is not None and i in retakes) and not dr.retake_for(marked, spans[i], *clip_edges)]
+            fine = lambda s: s.get("natural_off", 0.0) <= npace.BAND and not s.get("faded") and not any(kind == "hole_in_word" for kind, _ in s.get("defects") or [])          # a take with a break inside a word is not used where another has none (pick_take), so it does not end the drawing
+            while len(takes) < npace.TAKES:
+                poor = [i for i in free if not any(fine(t[1][i]) for t in takes)]
+                if not poor:
+                    break
+                host_fresh.add(take_count[0])
+                takes.append(take(reference))
+                for i in range(len(spans)):
+                    if i not in poor:          # a sentence that already has its good take keeps it
+                        takes[-1][1][i].update(score=round(float(takes[-1][1][i]["score"]) + 1000.0, 3), later=True)
+        if goal is not None:
+            for _ in range(one_pace.RETAKES):          # a sentence whose best draw is off the speaker's pace is drawn again with its length pinned; a bounded number of times
+                free = [i for i in range(len(spans)) if pinned[i] is None and not (retakes is not None and i in retakes) and not dr.retake_for(marked, spans[i], *clip_edges)]
+                best = {i: takes[pick_take([t[1][i] for t in takes])][1][i] for i in free}
+                off = {i: s for i, s in best.items() if s.get("pace") and abs(s["pace"] - 1.0) > one_pace.BAND}
+                if not off:
+                    break
+                for i, scored in off.items():
+                    span_pins[i] = one_pace.pinned_seconds(scored["gen_s"], scored["pace"])
+                host_fresh.add(take_count[0])
+                takes.append(take(reference))
+                for i in range(len(spans)):
+                    if i not in off:
+                        takes[-1][1][i].update(score=round(float(takes[-1][1][i]["score"]) + 1000.0, 3), later=True)
         audio, rate, starts, picks, kept, cores = build(takes)
         if raw_out is not None:
             for i in range(len(spans)):
@@ -3809,6 +4075,7 @@ class OmniVoiceTTSBackend:
         if takes_out is not None:
             takes_out[:] = [[takes[t][0][i][0] for t in (range(len(takes)) if primers[i] is not None or pinned[i] is not None or self.nameless_draws > 1 else range(1))] for i in range(len(spans))]          # every take of every span, as kept (the studio plays them as the draws)
         report: dict[str, Any] = {"takes": len(takes), "picked": picks, "spans": kept, "reference_s": [round(reference.start_s, 1), round(reference.end_s, 1)],
+                                  "pace": {"goal": goal, "spans": [k.get("pace") for k in kept], "words_fixed": [{"span": i, **w} for i, k in enumerate(kept) for w in k.get("words_fixed") or []]},
                                   "room_tone": {"below_speech_db": round(delta, 1)},
                                   "overlap": [next((n for n in notes[picks[i]] if n["span"] == i), None) for i in range(1, len(spans))] if notes else []}
         report["tails"] = [next((n for n in notes[picks[i]] if n["span"] == i and "tail_by" in n), None) for i in range(len(spans) - 1)] if notes else []          # where each span's last word was cut off from the next span's first word
@@ -3881,11 +4148,6 @@ class OmniVoiceTTSBackend:
         stretch = self._unit_stretch(group)
         if stretch != 1.0:                                               # ~stretchN / ~compressN: the speech (not the pauses between its sentences) is that much longer or shorter
             estimate += max(0.0, estimate - sum(max(0, g) for g in gaps[: max(0, len(spans) - 1)]) / 1000.0 - od.EDGE_PAD_S) * (stretch - 1.0)
-        ceiling = getattr(self.client, "pace_ceiling", 0.0)
-        held = unit_stretch(group) != 1.0 or not self.speaker_pace.get(str(group.get("speaker_id") or ""))          # a speaker with a percentage of their own is not held by the ceiling (see speak)
-        if isinstance(ceiling, (int, float)) and ceiling and held:                                                      # the voice is held to the pace ceiling (OmniVoiceClient._paced): a unit is never shorter than its syllables at that pace
-            floor = sum(max(syllables(s) / ceiling, 0.0) if syllables(s) >= PACE_MIN_SYLLABLES else 0.0 for s in spans) + sum(max(0, g) for g in gaps[: max(0, len(spans) - 1)]) / 1000.0 + od.EDGE_PAD_S
-            estimate = max(estimate, floor)
         return estimate          # a spelled acronym counts as the time its letters take (od.ACRONYM_FACTOR); a span with names runs about 6% longer than this (the names slow the voice); the measurement has the real length
 
     def synthesize_group(self, *, group: Mapping[str, Any], voice_info: Mapping[str, Any], output_path: Path, preferred_ms: int, maximum_ms: int,
@@ -3903,7 +4165,7 @@ class OmniVoiceTTSBackend:
         marked = dr.load(job_root)
         lead_in = str(group.get("lead_in") or "").strip() or None          # the last sentence of the unit before, as the studio gives it
         all_takes = bool(self.placed_measure and self.measure_all_takes)
-        request_hash = hashlib.sha256(json.dumps({"placed": bool(self.placed_measure and self.anchor_blocks), **({"lead_in": lead_in} if lead_in else {}), **({"all_takes": True} if all_takes else {}), **({"run_on": self.anchor_run_on_ms} if self.anchor_run_on_ms and self.placed_measure and self.anchor_blocks else {}), "spans": spans, "gaps": gaps, "ref": [reference.start_s, reference.end_s], "speed": unit_speed, "stretch": self._unit_stretch(group), "lora": self.lora,
+        request_hash = hashlib.sha256(json.dumps({"placed": bool(self.placed_measure and self.anchor_blocks), **({"lead_in": lead_in} if lead_in else {}), **({"all_takes": True} if all_takes else {}), **({"run_on": self.anchor_run_on_ms} if self.anchor_run_on_ms and self.placed_measure and self.anchor_blocks else {}), "spans": spans, "gaps": gaps, "ref": [reference.start_s, reference.end_s], **({"ref_opens": reference.opens_s} if reference.opens_s else {}), **({"estimated": True} if getattr(self.client, "estimator", False) else {}), "speed": unit_speed, "stretch": self._unit_stretch(group), "lora": self.lora,
                                                   "natural": 10, "generation": {**getattr(self.client, "default_generation", {}), **(self.generation or {})}, "retakes": [dr.retake_for(marked, sp, reference.start_s, reference.end_s) for sp in spans], **({"seeds": [dr.seed_for(marked, sp, reference.start_s, reference.end_s) for sp in spans]} if any(dr.seed_for(marked, sp, reference.start_s, reference.end_s) is not None for sp in spans) else {}), "primers": [None if p is None else [p["names"], p["reps"]] for p in self.span_primers(group, spans, job_root)]},
                                                  ensure_ascii=False, sort_keys=True).encode()).hexdigest()
         manifest = output_path.with_suffix(".omnivoice.json")

@@ -19,7 +19,7 @@ from typing import Any, Callable, Mapping, Sequence
 
 import numpy as np
 
-MAX_GAP_S = 1.4                 # no silence at a join is made longer than this: a longer hole is heard as the speaker stopping
+MAX_GAP_S = 1.4                 # no silence INSIDE a sentence is made longer than this: a longer hole is heard as the speaker stopping.  A new sentence waits for its onset however long that is
 RUN_ON = -1.0                   # a join's target when the English speaker does not pause at the point it answers: the next block follows at once (RUN_ON_S) instead of waiting there (a hole while he talks)
 RUN_ON_S = 0.25                 # the silence of such a join: the voice's own breath between two sentences
 TAIL_ALLOWED_S = 0.2            # the last block may end this long after the window (the next unit starts at its own first word)
@@ -121,6 +121,7 @@ def retime(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]], tar
         a, b = float(w["start_s"]), float(w["end_s"])
         spans[k] = [min(a, spans[k][0]), max(b, spans[k][1])] if k in spans else [a, b]
     order = sorted(spans)
+    last_word: dict[int, str] = {int(w["span"]): str(w.get("text") or "") for w in sorted(words, key=lambda w: float(w["end_s"]))}
     audio = np.asarray(audio, dtype="float32")
     if len(order) < 2 or not len(targets):
         return audio, [dict(w) for w in words], [0.0] * max(len(targets), 0)
@@ -143,7 +144,9 @@ def retime(audio: np.ndarray, rate: int, words: Sequence[Mapping[str, Any]], tar
                 wanted = (first_start + float(target)) - (a_end + cum)
                 remaining = last_end - b_start
                 ceiling = max(old, (first_start + room_s + TAIL_ALLOWED_S) - (a_end + cum) - remaining)
-                new = min(max(wanted, min(floor_s, old)), ceiling, max(MAX_GAP_S, old))
+                said = last_word.get(order[i], "").rstrip("\"')\u201d\u2019")
+                new_sentence = said.endswith((".", "?", "!")) and not said.endswith("...")          # the next block is its own sentence: it is placed at its onset
+                new = min(max(wanted, min(floor_s, old)), ceiling, ceiling if new_sentence else max(MAX_GAP_S, old))
                 new = max(new, 2 * KEEP_EDGE_S)
             delta = new - old
             if delta < 0:          # only silence is taken out: from the longest silent stretch of the join (a short sound that the voice leaves behind a sentence, a breath or an exhale of 0.04 s, no longer keeps the whole join from being cut: job 66b33a83 0:06 and 1:23)

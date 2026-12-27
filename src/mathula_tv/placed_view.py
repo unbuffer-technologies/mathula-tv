@@ -13,7 +13,7 @@ MIN_SILENCE_S = 0.5            # a silence shorter than this is a breath, not a 
 MIN_OVER_SPEECH_S = 0.4        # a silence that has this much of the speaker's talking inside it is dead air
 NOTE = ("placed_sentences is the unit as the render will lay it out: each sentence moved to where the English phrase it answers begins (at_s counts from the speaker's first word), with the silence after it "
         "(silence_after_s), how much of that silence is over English speech (over_speech_s, what the speaker says there in english_says) and the join's cap (a join is never made longer than 1.4 s). "
-        "dead_air lists the silences over speech: the Zulu sentence before the join ends before the English phrase does. The syllables to add are for THAT sentence (at this unit's own pace): it is not made "
+        "dead_air lists the silences over speech: the Zulu sentence before the join ends before the English phrase does. The weight to add is for THAT sentence (at this unit's own pace): it is not made "
         "longer by moving words, only by saying more in the sentence that answers the English; the unit's other sentences do not move. Shown, never decided on.")
 
 
@@ -38,10 +38,10 @@ def _says(english: Sequence[Mapping[str, Any]], a: float, b: float, limit: int =
 
 
 def view(words: Sequence[Mapping[str, Any]], texts: Sequence[str], changes: Sequence[float], targets: Sequence[float | None], english: Sequence[Mapping[str, Any]],
-         window_end_s: float, unit_syllables: int, *, join_cap_s: float = 1.4) -> dict[str, Any] | None:
+         window_end_s: float, unit_weight: int, *, join_cap_s: float = 1.4) -> dict[str, Any] | None:
     """``words``: the unit's words as the render places them ({"span", "start_s", "end_s"}, after block_sync.retime); ``texts``: the text of each span; ``changes``: what retime changed at each join (s);
     ``targets``: the English phrase starts (s after the English speaker's first word, None where the words anchor nothing); ``english``: the English words of the window ({"text", "start", "end"}, absolute
-    seconds); ``window_end_s``: where the window ends (absolute); ``unit_syllables``: the unit's syllables, for the pace the advice is in.  None when there is nothing to show."""
+    seconds); ``window_end_s``: where the window ends (absolute); ``unit_weight``: the unit's text weight, for the pace the advice is in.  None when there is nothing to show."""
     spans: dict[int, list[float]] = {}
     for w in words:
         k = int(w["span"])
@@ -55,7 +55,7 @@ def view(words: Sequence[Mapping[str, Any]], texts: Sequence[str], changes: Sequ
     absolute = lambda t: anchor + (t - first)          # noqa: E731 - the unit's first word sounds where the English speaker's does
     runs = _runs(english)
     speech_s = sum(spans[k][1] - spans[k][0] for k in order)
-    pace = (unit_syllables / speech_s) if speech_s > 0 and unit_syllables > 0 else None
+    pace = (unit_weight / speech_s) if speech_s > 0 and unit_weight > 0 else None
     rows: list[dict[str, Any]] = []
     dead: list[dict[str, Any]] = []
     for position, k in enumerate(order):
@@ -78,11 +78,11 @@ def view(words: Sequence[Mapping[str, Any]], texts: Sequence[str], changes: Sequ
         if silence >= MIN_SILENCE_S and over >= MIN_OVER_SPEECH_S:
             entry = {"after_sentence": position + 1 if not last else "last (to the window's end)", "silence_s": round(silence, 2), "over_speech_s": round(over, 2), "english_says": _says(english, gap_a, gap_b)}
             if pace:
-                entry["syllables_to_add_to_sentence"] = {"n": position + 1, "about": max(1, int(round(over * pace)))}
+                entry["weight_to_add_to_sentence"] = {"n": position + 1, "about": max(1, int(round(over * pace)))}
             dead.append(entry)
     out: dict[str, Any] = {"sentences": rows, "dead_air_total_s": round(sum(float(d["over_speech_s"]) for d in dead), 2)}
     if dead:
         out["dead_air"] = dead
     if pace:
-        out["unit_pace_syllables_per_s"] = round(pace, 1)
+        out["unit_pace_weight_per_s"] = round(pace, 1)
     return out

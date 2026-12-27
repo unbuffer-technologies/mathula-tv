@@ -70,16 +70,6 @@ def test_a_draw_much_longer_than_the_fastest_of_the_same_text_is_slow():
     assert dd.slow_draws({0: 10.0}) == [] and dd.slow_draws({0: 10.0, 1: 10.5}) == []
 
 
-def test_a_stretch_far_faster_than_the_speakers_english_is_rushed_and_one_at_their_pace_is_not():
-    english = [{"text": "sentence", "start_s": 0.2 + i * 0.45} for i in range(10)]                # ten two-syllable words in 5 s
-    slow = [{"text": "inja", "start_s": 0.2 + i * 0.45} for i in range(10)]                        # ten two-syllable words in 5 s: her own pace
-    quick = [{"text": "inja", "start_s": 0.2 + i * 0.16} for i in range(30)]                      # thirty in 5 s: three times it
-    assert dd.rushed_stretches(slow, english, 5.0) == []
-    found = dd.rushed_stretches(quick, english, 5.0, offset_s=100.0)
-    assert [d["kind"] for d in found] == ["rushed_stretch"] and found[0]["at_s"] == 100.0 and found[0]["times_english"] == 3.0
-    assert "rushed" in dd.lines(found)[0]
-
-
 def test_a_spelled_acronym_run_together_is_flagged_but_one_said_letter_by_letter_is_not():
     audio, words = _unit(False, False)
     rushed = [dict(w) for w in words]

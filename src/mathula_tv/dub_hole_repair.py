@@ -27,9 +27,9 @@ def grammar_findings(items: Sequence[Mapping[str, Any]], job_root: Path) -> dict
     """{item id: [issue]} from the product's second reader (grammar_inspect); nothing when the reader cannot be reached (a repair never waits on an opinion)."""
     try:
         from .dub_agent import native_client_config, new_chat_client
-        from .grammar_inspect import inspect, source_english
+        from .grammar_inspect import inspect, job_glossary, source_english
 
-        report = inspect(items, source_english(job_root), new_chat_client(native_client_config()))
+        report = inspect(items, source_english(job_root), new_chat_client(native_client_config()), job_glossary(Path(job_root) / "native_dub"))
     except Exception:                                                                   # noqa: BLE001 - advice only
         return {}
     return {row["item_id"]: list(row["issues"]) for row in report["units"] if row["issues"]}

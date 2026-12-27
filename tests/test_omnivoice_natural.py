@@ -8,6 +8,7 @@ import numpy as np
 import soundfile as sf
 
 from mathula_tv import omnivoice_tts as ot
+from mathula_tv import omnivoice_duration as od
 from mathula_tv.internal_silence import internal_silence_s, silent_runs
 
 RATE = 24000
@@ -1507,13 +1508,7 @@ def test_a_word_alike_only_by_its_letters_is_not_taken_for_a_long_name_and_a_nam
     assert bank.name_matches("SPEAKER_00", 20.0, 30.0, "kwi-ActionSA nje") == []                                               # "national": 0.75 alike, half its consonants: not the name (prod-s2 unit 6)
 
 
-def test_a_text_is_counted_in_syllables_with_acronyms_said_letter_by_letter():
-    assert ot.syllables("ANC") == 3 and ot.syllables("MMC") == 3 and ot.syllables("WHO") == 5
-    assert ot.syllables("details") == 2 and ot.syllables("Ekurhuleni") == 5 and ot.syllables("Johannesburg") == 4
-    assert ot.syllables("") == 0
-
-
-def test_a_name_said_faster_than_the_reference_is_slowed_toward_its_syllable_speed_with_the_text_and_pitch_kept(tmp_path):
+def test_a_name_said_faster_than_the_reference_is_slowed_toward_its_pace_with_the_text_and_pitch_kept(tmp_path):
     import shutil
     if not shutil.which("ffmpeg"):
         import pytest
@@ -1524,7 +1519,7 @@ def test_a_name_said_faster_than_the_reference_is_slowed_toward_its_syllable_spe
     plain = bank.primed(base, primer)
     matched = bank.primed(base, primer, 1.5)
     said = primer["snippets"][0][2]
-    faster = (ot.syllables(primer["snippets"][0][0]) / said) / (ot.syllables(base.text) / base.seconds)
+    faster = (od.weight(primer["snippets"][0][0]) / said) / (od.weight(base.text) / base.seconds)
     assert plain.text == matched.text                                                              # the transcript is the same words
     if faster > 1.15:
         extra = matched.seconds - plain.seconds
@@ -2069,14 +2064,14 @@ def test_the_agent_sees_each_speakers_clips_with_the_pace_they_give_and_a_choice
     backend = ot.OmniVoiceTTSBackend(ScriptedClient(lambda call, ref: [_span_audio()]), banks={str(root): bank})
     paces = {}
     stub = SimpleNamespace(tts=backend, pronunciation_root=root, segments=[{"speaker_id": "SPEAKER_00", "start_ms": 0, "end_ms": 9000}], REFERENCE_CLIPS_SHOWN=10,
-                           _segment_pace=lambda s: {"voice_syllables_per_s": paces.get("now", 5.8)})
+                           _segment_pace=lambda s: {"voice_weight_per_s": paces.get("now", 14.0)})
     stub.reference_clips = lambda speaker_id=None: wb.Workbench.reference_clips(stub, speaker_id)
     shown = wb.Workbench.reference_clips(stub)["SPEAKER_00"]
-    assert len(shown) >= 3 and sum(1 for r in shown if r.get("default")) == 1 and all("voice_syllables_per_s" in r and "fluency" in r for r in shown)
+    assert len(shown) >= 3 and sum(1 for r in shown if r.get("default")) == 1 and all("voice_weight_per_s" in r and "fluency" in r for r in shown)
     other = next(r for r in shown if not r.get("default"))
-    paces["now"] = 4.9
+    paces["now"] = 12.9
     done = wb.Workbench.choose_reference(stub, "SPEAKER_00", 1000, 5000, other["clip_start"])
-    assert done["voice_syllables_per_s_now"] == 4.9 and backend.unit_reference_start({"speaker_id": "SPEAKER_00", "start_ms": 2000, "source_end_ms": 4000}, root) == other["clip_start"]
+    assert done["voice_weight_per_s_now"] == 12.9 and backend.unit_reference_start({"speaker_id": "SPEAKER_00", "start_ms": 2000, "source_end_ms": 4000}, root) == other["clip_start"]
     refused = wb.Workbench.choose_reference(stub, "SPEAKER_00", 1000, 5000, 999.0)
     assert "error" in refused and refused["clips"]                                                          # a clip that is not the speaker's is never set
     wb.Workbench.choose_reference(stub, "SPEAKER_00", 1000, 5000)

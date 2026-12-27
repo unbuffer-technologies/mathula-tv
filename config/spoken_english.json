@@ -1,0 +1,10 @@
+{
+ "note": "Words the voice says with its English tag in every job (chosen by the listener by ear). Lower case. Per-job names are added by spoken_english.classify.",
+ "words": {
+  "xenophobia": "en",
+  "zenophobia": "en",
+  "zenophobic": "en",
+  "radisson": "en",
+  "leonardo": "en"
+ }
+}

@@ -275,6 +275,7 @@ def score_submission_dir(
     card = score_items(
         items, glossary=glossary, ledger=ledger, labels=labels, usage=usage,
         approach="agent_submission", speed_policy=speed_policy, source_explains=source_explains,
+        placed_units=hasattr(tts, "block_targets"),          # the OmniVoice voice places each unit at its own window: the speaker's pauses between units are not a shortfall (episode_scoring.turn_window_ms)
     )
     card["audio_paths"] = {str(item["item_id"]): str(fit["audio_path"]) for (item, _next, _text), fit in zip(jobs, fits) if fit.get("audio_path")}          # the audio each unit was measured on (sentence_timing reads it)
     card["submission"] = {

@@ -83,3 +83,12 @@ def test_a_long_unit_that_ends_seconds_early_is_dead_air_even_under_the_percenta
     g = _group("w", 0, 60_000, 54_900, "t3", free_gap=400)          # 5.1 s of 60 s is 8.5%: under 15%, still a hole the viewer sees (job 37bae6ec u14)
     assert "dead_air" in g["flags"]
     assert "dead_air" not in _group("x", 0, 60_000, 58_500, "t4", free_gap=400)["flags"]          # 1.5 s: left alone
+
+
+def test_with_units_placed_at_their_own_windows_the_speakers_pauses_between_them_are_no_shortfall():
+    from mathula_tv.episode_scoring import turn_window_ms
+
+    groups = [_group("a", 0, 4000, 4300, "t"), _group("b", 6700, 16200, 9200, "t")]          # a 2.7 s pause between the two units: the dub speaks 13.5 s in 13.5 s of windows
+    assert _turn_rollup(groups)[0]["shortfall_ms"] == 16200 - 13500                           # Azure: one audio over the whole window, the pause counts
+    placed = _turn_rollup(groups, placed_units=True)[0]
+    assert placed["window_ms"] == turn_window_ms(groups) == 13500 and placed["shortfall_ms"] == 0

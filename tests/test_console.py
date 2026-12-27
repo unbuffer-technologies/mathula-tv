@@ -1029,7 +1029,7 @@ def test_a_run_can_ask_for_its_own_decoding_settings_and_its_studio_is_a_differe
     (runs / "prod-1-pt1" / CLIP / "voice.json").write_text(json.dumps({"span_sentences": 1}), encoding="utf-8")
     assert drawn._run_voice(JOB, "prod-1-pt1") == {"span_sentences": 1} and drawn._omni_with({"span_sentences": 1}).span_sentences == 1          # one sentence per generation is recorded, so a process whose environment says fill still renders what the agent measured
     (runs / "prod-1-pt1" / CLIP / "voice.json").write_text(json.dumps({"primer_syllables": 1.5}), encoding="utf-8")
-    assert drawn._run_voice(JOB, "prod-1-pt1") == {"primer_syllables": 1.5} and drawn._omni_with({"primer_syllables": 1.5}).match_primer_syllables == 1.5
+    assert drawn._run_voice(JOB, "prod-1-pt1") == {"primer_syllables": 1.5} and drawn._omni_with({"primer_syllables": 1.5}).match_primer_pace == 1.5
     (runs / "prod-1-pt1" / CLIP / "voice.json").write_text(json.dumps({"pin_to_reference": True}), encoding="utf-8")
     assert drawn._run_voice(JOB, "prod-1-pt1") == {"pin_to_reference": True} and drawn._omni_with({"pin_to_reference": True}).pin_to_reference is True and drawn._omni_with({"span_sentences": 99}).pin_to_reference is False
     (runs / "prod-1-pt1" / CLIP / "voice.json").write_text(json.dumps({"priming": False}), encoding="utf-8")

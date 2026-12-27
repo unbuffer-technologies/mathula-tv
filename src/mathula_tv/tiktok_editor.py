@@ -37,7 +37,7 @@ Use the complete English transcript, the complete approved rendered transcript, 
 
 For the opening: candidate_boundaries contains only early blocks eligible for the opening cut; full_rendered_transcript contains the complete approved dub. opening_boundary_block_id is the first block viewers must hear. opening_payoff_block_id is the answer, rebuttal, admission, denial, explanation, or payoff. If the payoff responds to a preceding question or challenge, preserve that question as the opening. Never cut between a meaningful question and its direct response. Phrases such as 'thank you for that question', 'before I address it', or 'to answer your question' prove that a block is a response. Remove only weak greetings, handoffs, dead air, station framing, or redundant setup.
 
-For traffic: use truth-constrained tabloid editing. Maximise the three-second stop rate, curiosity, conflict, emotional tension, shares, and comments. The title must feel like a reveal, reversal, clash, warning, consequence, or document-versus-denial moment rather than a neutral news summary. Aggressive baiting is required, but deception is forbidden. Preserve attribution and uncertainty. Never invent visual evidence, guilt, lying, corruption, criminality, motives, admissions, or certainty that the evidence does not establish. Create exactly three distinct concise target-language footer hooks of at most 90 characters and score them as requested. The server enforces the final 90-character card limit locally, so never sacrifice factual accuracy merely to satisfy formatting. For each candidate also provide accessible_hook_text: a public-facing alternative with the same meaning and attribution that avoids unexplained or ambiguous acronyms. Do not lead with an organisation acronym unless an ordinary South African news viewer is very likely to recognise it. Prefer the named speaker, the full organisation name, or a clear role. PISA and IDAC are not acceptable unexplained title labels; use the named speaker, the full organisation name, or a clear role.
+For traffic: use truth-constrained tabloid editing. Maximise the three-second stop rate, curiosity, conflict, emotional tension, shares, and comments. The title must feel like a reveal, reversal, clash, warning, consequence, or document-versus-denial moment rather than a neutral news summary. Aggressive baiting is required, but deception is forbidden. Preserve attribution and uncertainty. Never invent visual evidence, guilt, lying, corruption, criminality, motives, admissions, or certainty that the evidence does not establish. Create exactly three distinct concise target-language footer hooks of at most 90 characters and score them as requested. Write money in a hook in English digits after the Zulu prefix (u-R8 million, kuka-R14 billion), never in isiZulu number or unit words (no izigidi, zamarandi). The server enforces the final 90-character card limit locally, so never sacrifice factual accuracy merely to satisfy formatting. For each candidate also provide accessible_hook_text: a public-facing alternative with the same meaning and attribution that avoids unexplained or ambiguous acronyms. Do not lead with an organisation acronym unless an ordinary South African news viewer is very likely to recognise it. Prefer the named speaker, the full organisation name, or a clear role. PISA and IDAC are not acceptable unexplained title labels; use the named speaker, the full organisation name, or a clear role.
 
 Write caption in natural English for TikTok search. Use canonical full names and concrete searchable phrases rather than translating the isiZulu footer. When an established acronym is useful as a hashtag, use the short hashtag and include its full expansion with the acronym in the caption, for example “Political Killings Task Team (PKTT)”. Return exactly four distinct story hashtags. Prefer, in order: the central person, an established institutional acronym, the commission/case/event, and a second relevant entity or issue. Use #PKTT rather than #PoliticalKillingsTaskTeam when that body is the subject. Do not return #ZuluTikTok because the application adds it as the single community tag. Do not return the account brand, #NgesiZulu, #IsiZulu, #Mzansi, #SouthAfrica, or generic geographic duplicates. Every hashtag must add a distinct discovery route.
 
@@ -299,6 +299,7 @@ _ENGAGEMENT_WEIGHTS = {
 }
 
 _TITLE_CARD_MAX_CHARACTERS = 90
+_TITLE_CARD_WHOLE_UP_TO = 100          # a hook only a word or two over the card length is shown whole (the panel's text shrinks to fit): one character over lost its end, and "R777 million?" reached the screen as "R777" (2026-12-23)
 _TITLE_CARD_MAX_CHARACTERS_PORTRAIT = 150          # a portrait frame is narrow: its footer panel takes 3 to 4 lines, so the hook is not clipped at the landscape length (_portrait_title)
 _PROVIDER_HOOK_MAX_CHARACTERS = 160
 
@@ -1373,6 +1374,10 @@ def _clip_title_at_word_boundary(value: str, max_characters: int) -> str:
         clipped = clipped.rsplit(" ", 1)[0]
     clipped = clipped.rstrip(" ,;:-–—")
     words = clipped.split()
+    following = text.split()[len(words) :]
+    if following and following[0].casefold().strip(".,:;!?") in ("million", "billion", "trillion", "thousand", "percent"):
+        while len(words) > 1 and any(c.isdigit() for c in words[-1]):          # a figure without its size is another figure
+            words.pop()
     while len(words) > 1 and words[-1].casefold().strip(".,:;!?") in _TITLE_DANGLING_ENDINGS:
         words.pop()
     return " ".join(words).rstrip(" ,;:-–—")
@@ -1416,6 +1421,10 @@ def _fit_title_card_hook_text(
                 "strategy": "compact_person_lead",
             }
         )
+        return compacted, policy
+
+    if len(compacted) <= max_characters + (_TITLE_CARD_WHOLE_UP_TO - _TITLE_CARD_MAX_CHARACTERS):
+        policy.update({"selected_title": compacted, "selected_characters": len(compacted), "adjusted": compacted != original, "strategy": "compact_person_lead" if compacted_person_lead else "kept_whole_just_over"})
         return compacted, policy
 
     clipped = _clip_title_at_word_boundary(compacted, max_characters)

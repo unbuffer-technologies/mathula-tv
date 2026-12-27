@@ -187,6 +187,18 @@ STRAY_SOUND_MARGIN_S = 0.20   # a sound this far from every word of the text (th
 STRAY_SOUND_MIN_S = 0.08      # ... that lasts this long (shorter is a click, found elsewhere) ...
 STRAY_SOUND_MAX_S = 0.60      # ... and no longer (a longer sound is a word the aligner lost, not an extra one)
 STRAY_ISOLATION_S = 0.06      # ... with this much quiet either side, is a sound the voice made that no word of the text accounts for (prod-y1 3:05.8: 300 ms at speech level, 0.7 s after "phansi")
+# In a long pause the voice can say the tail of its reference clip ("-vents" from "residents", job 65015389 0:37): weak bursts a few tens of ms apart, each too short or too close to the next for the
+# rule above, the last one near the next word.  They are judged together, and only weak ones: a word's own onset or tail is near the speech's level.
+PAUSE_STRAY_PAUSE_S = 0.60        # the words either side are at least this far apart
+PAUSE_STRAY_JOIN_S = 0.12         # bursts closer together than this are one sound
+PAUSE_STRAY_AFTER_WORD_S = 0.12   # it starts this long after the word before it ...
+PAUSE_STRAY_BEFORE_WORD_S = 0.08  # ... and ends, with quiet after it, this long before the next word
+PAUSE_STRAY_UNDER_DB = 12.0       # and its loudest frame is at least this far under the speech
+# In a pause this long, a sound that stands well inside it belongs to neither word, however loud it is (job d2aa206e 1:13: a half word after "enkulu," with 0.05 s of quiet and a few faint bursts after it).
+PAUSE_STRAY_LOUD_PAUSE_S = 1.0    # the words either side are at least this far apart
+PAUSE_STRAY_LOUD_AFTER_S = 0.40   # it starts this long after the word before it
+PAUSE_STRAY_LOUD_BEFORE_S = 0.30  # its loud part ends this long before the next word
+PAUSE_STRAY_LOUD_MAX_S = 0.80     # with the faint bursts that trail it, no longer than this
 
 
 def find_stray_sounds(audio: np.ndarray, rate: int, word_spans_s: Sequence[tuple[float, float]], *, margin_s: float = STRAY_SOUND_MARGIN_S) -> list[tuple[int, int]]:
@@ -218,6 +230,41 @@ def find_stray_sounds(audio: np.ndarray, rate: int, word_spans_s: Sequence[tuple
             i = j
         else:
             i += 1
+    for i, j in _pause_strays(db, sound, word_spans_s):
+        a, b = i * frame, j * frame
+        overlap = [r for r in found if r[0] < b and a < r[1]]
+        found = [r for r in found if r not in overlap] + [(min([a, *(r[0] for r in overlap)]), max([b, *(r[1] for r in overlap)]))]
+    return sorted(found)
+
+
+def _pause_strays(db: np.ndarray, sound: np.ndarray, word_spans_s: Sequence[tuple[float, float]]) -> list[tuple[int, int]]:
+    """(first frame, one past the last) of each cluster of bursts inside a long pause between two words that belongs to neither: a weak one, or any one standing well inside a pause of a second (frames are 10 ms)."""
+    edges = np.diff(np.concatenate(([0], sound.astype(np.int8), [0])))
+    runs = [(int(a), int(b)) for a, b in zip(np.nonzero(edges == 1)[0], np.nonzero(edges == -1)[0])]
+    loud = float(np.percentile(db, 95)) - PAUSE_STRAY_UNDER_DB
+    words = sorted(word_spans_s)
+    found = []
+    for (_, before_end), (next_start, _) in zip(words, words[1:]):
+        if next_start - before_end < PAUSE_STRAY_PAUSE_S:
+            continue
+        inside = [(a, b) for a, b in runs if a * 0.01 >= before_end + PAUSE_STRAY_AFTER_WORD_S and b * 0.01 <= next_start - PAUSE_STRAY_BEFORE_WORD_S]
+        clusters: list[list[int]] = []
+        for a, b in inside:
+            if clusters and (a - clusters[-1][1]) * 0.01 < PAUSE_STRAY_JOIN_S:
+                clusters[-1][1] = b
+            else:
+                clusters.append([a, b])
+        for a, b in clusters:
+            quiet_before = a - max((e for _, e in runs if e <= a), default=0)
+            quiet_after = min((s for s, _ in runs if s >= b), default=len(sound)) - b
+            if quiet_before * 0.01 < STRAY_ISOLATION_S or quiet_after * 0.01 < STRAY_ISOLATION_S or (b - a) * 0.01 < STRAY_SOUND_MIN_S:
+                continue
+            weak = (b - a) * 0.01 <= STRAY_SOUND_MAX_S and float(db[a:b].max()) < loud
+            loud_end = a + int(np.nonzero(db[a:b] >= loud)[0].max(initial=-1)) + 1
+            stranded = (next_start - before_end >= PAUSE_STRAY_LOUD_PAUSE_S and (b - a) * 0.01 <= PAUSE_STRAY_LOUD_MAX_S and a * 0.01 >= before_end + PAUSE_STRAY_LOUD_AFTER_S
+                        and loud_end * 0.01 <= next_start - PAUSE_STRAY_LOUD_BEFORE_S)
+            if weak or stranded:
+                found.append((a, b))
     return found
 
 

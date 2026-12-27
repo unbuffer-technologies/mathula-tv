@@ -178,6 +178,47 @@ def original_audio_over_others(console: Any, job_id: str, run_id: str, track: Pa
         return track
 
 
+def interjections_over(console: Any, job_id: str, run_id: str, track: Path, folder: Path, work_dir: Path, *, progress: Callable[[str], None] = print) -> Path:
+    """The dub track with what another speaker threw in over the one with the floor, in that speaker's voice (cut_ins).  The track as it was when there is none, or when anything here fails (an improvement,
+    never a reason a finish fails)."""
+    try:
+        from . import cut_ins
+
+        if not cut_ins.enabled():
+            return track
+        _root, items = console._items(job_id, run_id)
+        job_dir = Path(work_dir) / "jobs" / job_id
+
+        def ask(parts: list[dict[str, Any]]) -> Any:
+            import os
+
+            from .gemini_client import GeminiClient, gemini_config_from_environment
+            from .pace_decision import make_asker
+
+            return make_asker(GeminiClient(gemini_config_from_environment(os.environ)), max_tokens=12000)(parts)
+
+        found = cut_ins.find(job_dir, items, ask, progress=progress)
+        if not found:
+            return track
+        backend = console._omni_with(console._run_voice(job_id, run_id))
+        corpus = Path(console._store().root) / "corpus" / job_id[:8]
+
+        from .native_dub import _native_dub_rules_only_text          # figures and money written as they are said, as for every sentence of the dub
+
+        def speak(x: dict[str, Any]) -> tuple[Any, int]:
+            start, end = int(float(x["start_s"]) * 1000), int(float(x["end_s"]) * 1000)
+            group = {"group_id": f"cut-in-{start}", "speaker_id": x["speaker_id"], "start_ms": start, "source_end_ms": end, "source_span_ms": end - start}
+            audio, rate, _answer, _report, _ref = backend.speak(group, [_native_dub_rules_only_text(str(x["zulu"]))], [], corpus)
+            return audio, rate
+
+        laid = cut_ins.lay(track, found, speak, Path(folder) / "dub_with_cut_ins.wav")
+        progress("[finish] said over the speaker who has the floor: " + "; ".join(f"{x['start_s']:.1f} s '{x['zulu']}' ({x['english']})" for x in found))
+        return laid
+    except Exception as exc:          # noqa: BLE001 - an improvement, never a gate
+        progress(f"[finish] interjections skipped ({type(exc).__name__}: {exc})")
+        return track
+
+
 def finish(settings: Any, *, job_id: str, run_id: str, clip_id: str | None = None, opening_cut: bool = False, new_hook: bool = False,
            progress: Callable[[str], None] = print, console: Any = None, provider: Any = None) -> dict[str, Any]:
     from . import native_dub as nd
@@ -203,6 +244,7 @@ def finish(settings: Any, *, job_id: str, run_id: str, clip_id: str | None = Non
     defects = defect_audit(console, job_id, run_id, track, Path(paths.video).parent, progress=progress)
     source = nd.resolve_job_source_video(job, work_dir / "jobs" / job_id)
     track = original_audio_over_others(console, job_id, run_id, track, source, Path(paths.video).parent, work_dir, progress=progress)
+    track = interjections_over(console, job_id, run_id, track, Path(paths.video).parent, work_dir, progress=progress)
     master = mux_master(source, track, Path(paths.video))
     mastering = master_loudness(source, track, master, progress=progress)
     progress(f"[finish] dubbed master: {master.name} ({master.stat().st_size / 1e6:.1f} MB)")
@@ -240,7 +282,11 @@ def main(argv: list[str] | None = None) -> int:
 
     from .config import load_settings
 
-    print(json.dumps(finish(load_settings(), job_id=args.job, run_id=args.run, clip_id=args.clip, opening_cut=args.opening_cut, new_hook=args.new_hook), indent=2, ensure_ascii=False, default=str))
+    settings = load_settings()
+    print(json.dumps(finish(settings, job_id=args.job, run_id=args.run, clip_id=args.clip, opening_cut=args.opening_cut, new_hook=args.new_hook), indent=2, ensure_ascii=False, default=str))
+    from .dub_grammar_fix import record_measured_vs_finished
+
+    record_measured_vs_finished(settings, args.job, args.run)          # the agent's measured length against the finished one, beside the master (it was written by the repair stage, which now runs before the finish)
     return 0
 
 

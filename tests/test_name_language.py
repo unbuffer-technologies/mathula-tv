@@ -40,7 +40,7 @@ def test_a_name_listed_as_en_plus_primed_has_the_english_tag_and_the_speakers_ow
     grif = {"names": ["griffiths"], "snippets": [("Griffiths", b"", 0.6)]}
     assert backend.name_language_of(mck) == "en" and backend.name_language_of(grif) == "en"
     backend.name_language = True
-    backend.match_primer_syllables = 0.0
+    backend.match_primer_pace = 0.0
 
     class Bank:
         def primed(self, reference, primer, match):

@@ -1,11 +1,11 @@
 """Speech-to-text and speaker diarization as a REST service (Cloud Run, one L4 GPU), in place of Azure Fast Transcription.
 
 POST /v1/transcribe   multipart: ``audio`` (any file ffmpeg reads) and ``params`` (JSON):
-    {"locale": "en-ZA", "diarize": true, "max_speakers": 10, "min_speakers": null, "phrases": ["Madlanga", ...]}
+    {"locale": "en-ZA", "diarize": true, "max_speakers": 10, "min_speakers": null, "phrases": ["Mkhwanazi", ...]}
   -> the JSON azure_stt.normalize reads: combinedPhrases, durationMilliseconds, phrases (one speaker each, with words), plus ``engine`` (what ran and how long each part took).
 
 * English only: faster-whisper large-v3 with word timestamps and VAD; ``phrases`` become the initial prompt (a spelling hint, Whisper's way of biasing towards names).
-* diarization: pyannote (DIARIZER, default the Community-1 pipeline); every word takes the speaker whose turn it overlaps most (stt_merge).
+* diarization: pyannote (DIARIZER, default the Community-1 pipeline); every word takes the speaker whose turn covers it, and in overlapped speech the one who cut in (stt_merge).
 One generation at a time (GPU_LOCK): the GPU is one L4.
 """
 import json
@@ -84,7 +84,12 @@ def _turns(wav: Path, min_speakers, max_speakers) -> list[dict]:
     options = {k: v for k, v in (("min_speakers", min_speakers), ("max_speakers", max_speakers)) if v}
     samples, rate = sf.read(str(wav), dtype="float32")          # the waveform goes in directly: reading a file would need torchcodec
     output = _diarizer()({"waveform": torch.from_numpy(samples).unsqueeze(0), "sample_rate": int(rate)}, **options)
-    annotation = getattr(output, "exclusive_speaker_diarization", None) or getattr(output, "speaker_diarization", output)          # pyannote 4 returns a result object; 3 an Annotation
+    # The turns keep the diarizer's overlapped speech (speaker_diarization), not its "exclusive" version: exclusive output drops the overlap by keeping the speaker already holding the floor, so an interviewer who
+    # cuts in lost his first words to the speaker he cut in on (job 498abe36: 5 of 15 words right with exclusive turns, 14 of 15 with these and stt_merge's cut-in rule).  DIARIZER_EXCLUSIVE=1 brings it back.
+    if os.environ.get("DIARIZER_EXCLUSIVE") == "1":
+        annotation = getattr(output, "exclusive_speaker_diarization", None) or getattr(output, "speaker_diarization", output)
+    else:
+        annotation = getattr(output, "speaker_diarization", output)          # pyannote 4 returns a result object; 3 an Annotation
     return [{"speaker": str(label), "start": float(turn.start), "end": float(turn.end)} for turn, _, label in annotation.itertracks(yield_label=True)]
 
 
