@@ -45,8 +45,8 @@ def _wire_common(monkeypatch, tmp_path, job, *, pass1_result=None, pass2_result=
     monkeypatch.setattr(cli, "Orchestrator", lambda settings: _App(settings, jobs))
     monkeypatch.setattr(
         cli,
-        "create_native_grok_backend",
-        lambda model, progress=None: SimpleNamespace(config=SimpleNamespace(deployment="grok-4.3")),
+        "create_native_gpt_backend",
+        lambda model, progress=None: SimpleNamespace(provider="azure-openai", config=SimpleNamespace(deployment="grok-4.3")),
     )
     monkeypatch.setattr(cli, "create_tts_backend", lambda settings: object())
     if pass1_result is not None:

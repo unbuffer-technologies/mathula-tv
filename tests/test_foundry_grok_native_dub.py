@@ -242,6 +242,7 @@ class _FakeTTS:
             output_path=str(output_path),
             voice=request.voice,
             duration_ms=duration,
+            backend="azure_tts_rest",          # AzureTTSResult says which way it was made
         )
 
 

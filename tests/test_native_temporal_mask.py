@@ -38,7 +38,7 @@ def test_temporal_mask_prefers_provisional_a_when_a_is_feasible():
 
 def test_temporal_mask_uses_alternative_when_a_is_not_feasible():
     measured = [
-        {"candidate_id": "a", "fit": False, "rank": [2, 20, 20]},
+        {"candidate_id": "a", "fit": False, "direction": "expand", "rank": [2, 20, 20]},
         {"candidate_id": "b", "fit": True, "rank": [0, 5, 5]},
         {"candidate_id": "c", "fit": True, "rank": [0, 9, 9]},
     ]
@@ -241,7 +241,7 @@ def test_temporal_mask_schema_rejects_wrong_residual_group_id():
     from jsonschema import ValidationError, validate
     from mathula_tv.native_dub import _temporal_mask_schema
 
-    schema = _temporal_mask_schema(3, expected_group_ids=["native_phrase_0005"])
+    schema = _temporal_mask_schema(3, expected_group_ids=["native_phrase_0005"], require_self_check=False)          # so that only the group id can be what is refused
     wrong = {
         "masks": [{
             "group_id": "native_phrase_0007",
@@ -261,7 +261,7 @@ def test_temporal_mask_schema_allows_requested_compose_ids_in_any_order():
     from jsonschema import validate
     from mathula_tv.native_dub import _temporal_mask_schema
 
-    schema = _temporal_mask_schema(1, expected_group_ids=["g1", "g2"])
+    schema = _temporal_mask_schema(1, expected_group_ids=["g1", "g2"], require_self_check=False)
     validate({"masks": [
         {"group_id": "g2", "candidates": [{"candidate_id": "a", "spoken_text": "two"}]},
         {"group_id": "g1", "candidates": [{"candidate_id": "a", "spoken_text": "one"}]},
@@ -269,7 +269,7 @@ def test_temporal_mask_schema_allows_requested_compose_ids_in_any_order():
 
 
 
-def test_four_block_window_tail_is_left_padded_with_locked_zulu():
+def test_tail_window_holds_only_the_sentences_that_remain():
     from mathula_tv.native_dub import _temporal_sentence_semantic_window
 
     groups = [
@@ -283,9 +283,8 @@ def test_four_block_window_tail_is_left_padded_with_locked_zulu():
     window = _temporal_sentence_semantic_window(
         groups, mutable_start=4, mutable_count=3, accepted=accepted
     )
-    assert [item["group_id"] for item in window["blocks"]] == ["g3", "g4", "g5", "g6"]
-    assert window["blocks"][0]["locked"] is True
-    assert window["blocks"][0]["zulu"] == "Zulu 3"
+    assert [item["group_id"] for item in window["blocks"]] == ["g4", "g5", "g6"]          # accepted Zulu is context supplied apart, never a block of the window
+    assert not any(item["locked"] for item in window["blocks"])
 
 
 def test_sentence_candidate_selection_is_independent_per_sentence():

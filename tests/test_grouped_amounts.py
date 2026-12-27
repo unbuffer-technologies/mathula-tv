@@ -123,7 +123,7 @@ def test_a_figure_after_a_zulu_prefix_is_code_switched_to_english_number_words()
     # any vowel-final prefix, not a list: the most common real shapes
     assert read("wathi u-60 wamaphesenti wamanzi") == "wathi u-sixty wamaphesenti wamanzi"
     assert read("ngo-7 ekuseni kuya ku-9 ebusuku") == "ngo-seven ekuseni kuya ku-nayn ebusuku"
-    assert read("izigidi eziyi-8 zamarandi") == "izigidi eziyi-eyteen zamarandi".replace("eyteen", "eyt")
+    assert read("izigidi eziyi-8 zamarandi") == "eight million rand"          # money is said in English (2026-12-19)
     assert read("unyaka wama-40 ikhona") == "unyaka wama-forty ikhona"
     assert read("i-COVID-19 yasabalala") == "i-COVID-19 yasabalala"                           # a name ending in a consonant is not a prefix
     assert read("izinga lesi-6 nowesi-10") == "izinga lesi-seeks nowesi-ten"                 # ordinals (-si) belong to the ordinal rule: owesi/lesi/sesi/yesi/kwesi all read the same way
@@ -185,7 +185,7 @@ def test_a_bare_figure_of_one_or_two_digits_is_code_switched_too():
     # human-reported 2026-11-11: "eSection 79" went to the voice as digits ("section seventhy nine")
     assert read("amakomidi eSection 79, neSection 80. Siyazi") == "amakomidi eSection seventy-nayn, neSection eighty. Siyazi"
     assert read("Act 12 yafakwa") == "Act twelve yafakwa"
-    assert read("kuya kwabantu aba-4 kanye 5 abantu") == "kuya kwabantu aba-four kanye fayiv abantu"
+    assert read("kuya kwabantu aba-4 kanye 5 abantu") == "kuya kwabantu abane kanye fayiv abantu"          # a count of 2-9 is the isiZulu word (by ear); a bare figure stays English
     assert read("31% kodwa") == "thethi-waan wamaphesenti, kodwa"
     # not figures of this rule
     assert read("R50 kuphela") == read("R50 kuphela")                                                              # an amount stays the amounts' rule

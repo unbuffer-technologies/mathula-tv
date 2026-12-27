@@ -5,7 +5,7 @@ from mathula_tv.native_dub import (
 )
 
 
-def test_tail_window_remains_four_blocks_with_locked_predecessor():
+def test_tail_window_holds_only_the_sentences_that_remain():
     groups = [
         {"group_id": f"g{i}", "speaker_id": "S", "source_text": f"E{i}"}
         for i in range(7)
@@ -17,9 +17,8 @@ def test_tail_window_remains_four_blocks_with_locked_predecessor():
     window = _temporal_sentence_semantic_window(
         groups, mutable_start=4, mutable_count=3, accepted=accepted
     )
-    assert [item["group_id"] for item in window["blocks"]] == ["g3", "g4", "g5", "g6"]
-    assert window["blocks"][0]["locked"] is True
-    assert window["blocks"][0]["zulu"] == "Z3"
+    assert [item["group_id"] for item in window["blocks"]] == ["g4", "g5", "g6"]
+    assert not any(item["locked"] for item in window["blocks"])
 
 
 # --- per-sentence independent selection ---------------------------------------------

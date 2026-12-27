@@ -91,7 +91,7 @@ def test_mouth_close_recast_margin_distinguishes_rescuable_lag() -> None:
     assert _timing_recast_direction(900, 1000, max_speed_percent=12, mouth_close_early_tolerance_ms=40, mouth_close_late_tolerance_ms=40) == "expand"
 
 
-def test_hard_sync_can_use_max_speed_inside_mouth_close_tolerance(tmp_path: Path) -> None:
+def test_hard_sync_passes_the_max_speed_to_land_on_the_mouth_close(tmp_path: Path) -> None:
     source = tmp_path / "source-tolerance.wav"
     output = tmp_path / "fit-tolerance.wav"
     _write_tone(source, 1160)
@@ -103,7 +103,7 @@ def test_hard_sync_can_use_max_speed_inside_mouth_close_tolerance(tmp_path: Path
         allowed_late_ms=40,
     )
     assert result["method"] == "ffmpeg_atempo"
-    assert float(result["speed_percent"]) <= 12.0
+    assert float(result["speed_percent"]) == pytest.approx(16.0, abs=0.5)          # the exact end is preferred to the 40 ms allowance: max_speed_percent only warns
     assert int(result["end_error_ms"]) <= 40
     assert result["mouth_close_sync_ok"] is True
 
@@ -140,16 +140,17 @@ def test_hard_sync_atempo_lands_inside_source_window(tmp_path: Path) -> None:
     assert int(result["final_duration_ms"]) >= 970
 
 
-def test_hard_sync_refuses_unnatural_speed_before_paraphrase(tmp_path: Path) -> None:
+def test_hard_sync_rushes_past_the_warning_threshold_and_never_refuses(tmp_path: Path) -> None:
     source = tmp_path / "source.wav"
     _write_tone(source, 1200)
-    with pytest.raises(RuntimeError, match="above the natural bound"):
-        _speed_fit_overflow_wav(
-            source_path=source,
-            output_path=tmp_path / "fit.wav",
-            target_duration_ms=1000,
-            max_speed_percent=12,
-        )
+    result = _speed_fit_overflow_wav(
+        source_path=source,
+        output_path=tmp_path / "fit.wav",
+        target_duration_ms=1000,
+        max_speed_percent=12,
+    )
+    assert float(result["speed_percent"]) == pytest.approx(20.0, abs=0.5)          # overlong speech is sped up, never a reason the pipeline stops
+    assert result["mouth_close_sync_ok"] is True
 
 
 def test_hard_sync_schedule_never_shifts_start_or_borrows_gap() -> None:

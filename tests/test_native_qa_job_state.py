@@ -61,8 +61,8 @@ def _wire_common(monkeypatch, tmp_path, job, qa_result):
     monkeypatch.setattr(cli, "Orchestrator", lambda settings: _App(settings, jobs))
     monkeypatch.setattr(
         cli,
-        "create_native_grok_backend",
-        lambda model, progress=None: SimpleNamespace(config=SimpleNamespace(deployment="grok-4.3")),
+        "create_native_gpt_backend",
+        lambda model, progress=None: SimpleNamespace(provider="azure-openai", config=SimpleNamespace(deployment="grok-4.3")),
     )
     monkeypatch.setattr(native_dub, "run_native_qa_back_translation", lambda **kwargs: qa_result)
     return jobs

@@ -354,7 +354,7 @@ def test_editorial_grok_replaces_legacy_huge_prompt_and_duplicate_transcripts():
     assert "full_rendered_transcript" not in joined
     assert "very_verbose_policy" not in joined
     assert "evidence_segments" in joined
-    assert body["max_tokens"] <= 3500
+    assert body["max_completion_tokens"] <= 3500
 
 
 def test_editorial_compact_prompt_explicitly_forbids_a_bare_candidates_array():

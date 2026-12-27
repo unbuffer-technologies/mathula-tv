@@ -14,10 +14,9 @@ def _rank(measured, window, target, early=40, late=40):
     )
 
 
-def test_safe_early_recast_beats_unrescuable_late_candidate():
-    # Real native_phrase_0001 geometry from the production log:
-    # canonical 49.250s is fatally late; round-1 recast 29.125s is early.
-    assert _rank(29_125, 38_640, 40_958) < _rank(49_250, 38_640, 40_958)
+def test_an_overlong_candidate_beats_an_early_one():
+    # Real native_phrase_0001 geometry: 49.250s is late, 29.125s is early.  Late audio can be sped up to the mouth-close; early audio would leave dead air.
+    assert _rank(49_250, 38_640, 40_958) < _rank(29_125, 38_640, 40_958)
 
 
 def test_closer_early_candidate_beats_more_extreme_early_candidate():
@@ -26,10 +25,9 @@ def test_closer_early_candidate_beats_more_extreme_early_candidate():
     assert _rank(29_125, 38_640, 40_958) < _rank(23_886, 38_640, 40_958)
 
 
-def test_zero_gap_safe_early_beats_unrescuable_late():
-    # native_phrase_0002 has zero late tolerance. The early recast must still
-    # outrank the original late candidate because early silence is containable.
-    assert _rank(34_493, 37_760, 40_026, late=0) < _rank(42_969, 37_760, 40_026, late=0)
+def test_an_overlong_candidate_beats_an_early_one_with_no_gap_after_it():
+    # native_phrase_0002 has zero late tolerance; speeding up still lands it, so it outranks the early one.
+    assert _rank(42_969, 37_760, 40_026, late=0) < _rank(34_493, 37_760, 40_026, late=0)
 
 
 def test_feasible_speed_fit_beats_early_fallback():
